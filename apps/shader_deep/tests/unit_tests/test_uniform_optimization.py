@@ -15,8 +15,10 @@ from pydantic import ValidationError
 from shader_deep.domain.shader_parameters import ParameterSpec, bake_uniforms, resolve_uniforms
 from shader_deep.domain.visual_review import PixelRegion
 from shader_deep.optimization import ProtectedRegion, optimize_uniforms
+from shader_deep.optimization.objective import display_samples, prepare_objective
 from shader_deep.optimization.records import selected_optimization
 from shader_deep.optimization.search import _minimize
+from tests.unit_tests.fixtures._review_fixture import transparent_gray2_png
 
 if TYPE_CHECKING:
     from collections.abc import Iterator, Mapping, Sequence
@@ -136,6 +138,74 @@ class ParameterTests(unittest.TestCase):
 
 
 class OptimizationTests(unittest.TestCase):
+    def test_only_local_targets_are_exempt_from_protection(self) -> None:
+        full = PixelRegion(left=0, top=0, right=8, bottom=8)
+        coarse = PixelRegion(left=1, top=1, right=7, bottom=7)
+        halves = [PixelRegion(left=0, top=0, right=4, bottom=4), PixelRegion(left=4, top=0, right=8, bottom=4)]
+        for targets, guard, linked, status in (
+            ([_TOP], coarse, False, "improved"),
+            ([_TOP], coarse, True, "structure_bottleneck"),
+            (halves, _TOP, False, "improved"),
+            ([], _TOP, False, "structure_bottleneck"),
+            ([full], _TOP, False, "structure_bottleneck"),
+            ([_TOP, _BOTTOM], _TOP, False, "structure_bottleneck"),
+        ):
+            renderer = _SyntheticRenderer(linked_halves=linked)
+            with self.subTest(targets=targets, guard=guard, linked=linked), renderer.image({"u_brightness": 0.9}) as image:
+                result = optimize_uniforms(
+                    renderer,
+                    _CODE,
+                    _encode(image),
+                    8,
+                    8,
+                    0.0,
+                    specs=[_spec()],
+                    regions=targets,
+                    protected_regions=[ProtectedRegion(region=guard)],
+                    max_evaluations=16,
+                )
+                self.assertEqual(result.status, status)
+
+    def test_4k_readback_budget_counts_actual_samples(self) -> None:
+        class LargeRenderer(_SyntheticRenderer):
+            def read_regions(
+                self,
+                uniforms: Mapping[str, UniformValue],
+                regions: Sequence[RegionBox],
+                *,
+                output_sizes: Sequence[tuple[int, int] | None] | None = None,
+                composite_scaled: bool = False,
+            ) -> tuple[bytes, ...]:
+                self.reads.append(dict(uniforms))
+                self.boxes = tuple(regions)
+                self.sizes = output_sizes
+                self.composite = composite_scaled
+                return (bytes((64, 64, 64, 255)) * (128 * 72),)
+
+        renderer = LargeRenderer()
+        with Image.new("RGB", (3840, 2160), (64, 64, 64)) as image:
+            reference = _encode(image)
+        result = optimize_uniforms(renderer, _CODE, reference, 3840, 2160, 0.0, specs=[_spec()])
+        self.assertEqual(result.status, "baseline_satisfied")
+        self.assertEqual(renderer.sizes, ((128, 72),))
+        self.assertEqual(renderer.boxes, ((0, 0, 3840, 2160),))
+        self.assertEqual(renderer.reads, [{"u_brightness": 0.25}])
+        self.assertTrue(renderer.composite)
+
+        local = PixelRegion(left=0, top=0, right=3840, bottom=2159)
+        result = optimize_uniforms(
+            renderer, _CODE, reference, 3840, 2160, 0.0, specs=[_spec()], regions=[local], protected_regions=[ProtectedRegion(region=local)]
+        )
+        self.assertEqual(result.status, "baseline_satisfied")
+        self.assertEqual(renderer.sizes, ((128, 72),))
+        self.assertEqual(renderer.boxes, ((0, 0, 3840, 2159),))
+
+        full = PixelRegion(left=0, top=0, right=3840, bottom=2160)
+        with self.assertRaisesRegex(ValueError, "readback is too large"):
+            optimize_uniforms(renderer, _CODE, reference, 3840, 2160, 0.0, specs=[_spec()], anchors=[full])
+        with self.assertRaisesRegex(ValueError, "readback is too large"):
+            optimize_uniforms(renderer, _CODE, reference, 3840, 2160, 0.0, specs=[_spec()], protected_regions=[ProtectedRegion(region=full)])
+
     def test_baseline_already_matches_reference_and_skips_remaining_trials(self) -> None:
         renderer = _SyntheticRenderer()
         baseline = {"u_brightness": 0.25}
@@ -181,6 +251,13 @@ class OptimizationTests(unittest.TestCase):
         )
         self.assertEqual(result.status, "improved")
         self.assertAlmostEqual(cast("float", result.uniforms["u_brightness"]), 128 / 255, delta=0.01)
+
+    def test_gray2_transparent_reference_scores_the_correct_render_lower_than_opaque(self) -> None:
+        region = PixelRegion(left=1, top=0, right=2, bottom=1)
+        with prepare_objective(transparent_gray2_png(), 4, 1, (region,), (), ()) as objective:
+            for alpha, expected_loss in ((0, 0.0), (255, 0.75)):
+                with self.subTest(alpha=alpha), display_samples(objective, (bytes((85, 85, 85, alpha)),)) as samples:
+                    self.assertEqual(objective.error(samples), expected_loss)
 
     def test_search_exports_protected_intermediate_improvements_and_winner(self) -> None:
         renderer = _SyntheticRenderer()

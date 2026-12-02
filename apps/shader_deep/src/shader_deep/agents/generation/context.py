@@ -283,15 +283,17 @@ def _build_generation_context(
     *,
     asset_root: Path | None = None,
     inputs: CapturedGenerationInputs | CapturedSceneInputs | CapturedPlanningInputs | None = None,
-    reference_copy: Path | None = None,
+    reference: tuple[Path, str] | None = None,
 ) -> GenerationContext:
     records = read_task(state, task_id)
     _validate_inputs(records, inputs)
     root = (asset_root if asset_root is not None else Path.cwd()).resolve()
     candidates = _candidates(records)
     images, cached = _image_materials(records, candidates, root, inputs)
-    if reference_copy is not None:
-        images = ((images[0][0], reference_copy), *images[1:])
+    if reference is not None:
+        path, url = reference
+        images = ((images[0][0], path), *images[1:])
+        cached[path] = url
     metadata = _metadata(state, records, candidates, root, inputs)
     baseline = inputs.baseline if inputs is not None and not isinstance(inputs, (CapturedSceneInputs, CapturedPlanningInputs)) else None
     files = [*(inputs.files if inputs is not None else ()), *(str(path) for _, path in images)]

@@ -15,7 +15,7 @@ from shader_deep.workflows.review.publication import with_publication_seed
 if TYPE_CHECKING:
     from pydantic import JsonValue
 
-    from shader_deep.domain.review_items import CheckAnswer
+    from shader_deep.domain.review_items import BoundCheck, CheckAnswer
     from shader_deep.domain.visual_review import ReviewSubmission
     from shader_deep.infrastructure.storage.review_package import CapturedReviewSource
     from shader_deep.workflows.review.options import ReviewOptions
@@ -36,6 +36,8 @@ class ReviewSession:
         self._answers: dict[str, CheckAnswer] = {}
         self._revisions: tuple[CheckRevision, ...] = ()
         self.reason: str | None = None
+        self.active_batch: tuple[BoundCheck, ...] = ()
+        self.intermediate_batch = False
         self.model_calls = 0
         self.validation_errors = 0
         self.tool_refusals = 0
@@ -96,8 +98,20 @@ class ReviewSession:
             if self.model_calls >= self.options.max_model_calls:
                 self.state, self.reason = "stopped", "model_call_limit"
                 return False
+            pending = tuple(item for item in self.checks if item.unassessed is None and item.check_id not in self._answers)
+            calls_left = self.options.max_model_calls - self.model_calls
+            # 小预算调用方仍能在最后一次提交全部未答项.
+            size = max(4, (len(pending) + calls_left - 1) // calls_left)
+            self.active_batch = pending[:size]
+            self.intermediate_batch = len(pending) > size
             self.model_calls += 1
             return True
+
+    def visible_tools(self, allowed: frozenset[str]) -> frozenset[str]:
+        """中间批只能登记或停止, 最后一批恢复完整的评审提交与改判能力."""
+        if self.intermediate_batch:
+            return allowed & {"record_review_batch", "stop_review"}
+        return allowed - {"record_review_batch"}
 
     def _require_running(self) -> None:
         if self.state != "running":
@@ -135,8 +149,8 @@ class ReviewSession:
     def _revision_metadata(revisions: tuple[CheckRevision, ...]) -> dict[str, JsonValue]:
         return {"check_revisions": [revision.model_dump(mode="json") for revision in revisions]} if revisions else {}
 
-    def _save_answer(self, answer: CheckAnswer, revisions: tuple[CheckRevision, ...]) -> None:
-        updated = {**self._answers, answer.check_id: answer}
+    def _save_answers(self, answers: tuple[CheckAnswer, ...], revisions: tuple[CheckRevision, ...]) -> None:
+        updated = {**self._answers, **{answer.check_id: answer for answer in answers}}
         ordered = [item.model_dump(mode="json") for item in self._ordered_answers(updated)]
         # 旧未重评快照保留列表外形; 首次重评起, 一次原子替换同时提交新答案和完整审计.
         snapshot = {"check_answers": ordered, **self._revision_metadata(revisions)} if revisions else ordered
@@ -149,6 +163,22 @@ class ReviewSession:
             msg = "此协议只接受整份评审提交"
             raise ValueError(msg)
 
+    def record_batch(self, answers: tuple[CheckAnswer, ...]) -> dict[str, JsonValue]:
+        """校验整批答案并在一次文件替换中保存, 失败时保留先前各批."""
+        with self._lock:
+            self._require_check_protocol()
+            expected = {item.check_id for item in self.active_batch}
+            if not self.intermediate_batch or len(answers) != len(expected) or {answer.check_id for answer in answers} != expected:
+                code, msg = "wrong_check_batch", "必须逐一回答当前批次的所有 ID"
+                raise ReviewValidationError(code, "/answers", msg)
+            for answer in answers:
+                validate_check_answer(answer, self.checks)
+                if answer.check_id in self._answers and self._answers[answer.check_id] != answer:
+                    code, msg = "check_already_answered", "当前批次已经登记, 保留原有答案"
+                    raise ReviewValidationError(code, "/answers", msg)
+            self._save_answers(answers, self._revisions)
+            return {"status": "recorded", "check_ids": [item.check_id for item in self.active_batch]}
+
     def record_check(self, answer: CheckAnswer) -> dict[str, JsonValue]:
         """校验单项后写入答案快照, 拒绝后续工具改写已经登记的视觉判断."""
         with self._lock:
@@ -159,7 +189,7 @@ class ReviewSession:
                 code, msg = "check_already_answered", "该项已经登记, 保留原有答案"
                 raise ReviewValidationError(code, f"/answers/{answer.check_id}", msg)
             if previous is None:
-                self._save_answer(answer, self._revisions)
+                self._save_answers((answer,), self._revisions)
             return {"status": "recorded", "check_id": answer.check_id, "revision": self.answer_revisions[answer.check_id]}
 
     def revise_check(self, answer: CheckAnswer, expected_revision: int, reason: str, evidence: str) -> dict[str, JsonValue]:
@@ -176,7 +206,7 @@ class ReviewSession:
                 evidence=evidence,
                 model_call=self.model_calls,
             )
-            self._save_answer(answer, (*self._revisions, change))
+            self._save_answers((answer,), (*self._revisions, change))
             return {"status": "revised", "check_id": answer.check_id, "revision": change.revision}
 
     def finish(self, summary: str, limitations: tuple[str, ...] = (), *, answers: tuple[CheckAnswer, ...] = ()) -> dict[str, JsonValue]:

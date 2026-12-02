@@ -22,8 +22,6 @@ def _input_mode(parser: argparse.ArgumentParser, args: argparse.Namespace) -> ar
     if args.planning_report is not None:
         if args.inputs or args.report is not None or args.sketch is None or args.background is not None:
             parser.error("planning mode requires --planning-report and --sketch; the request and background come from the fixed planning package")
-        if args.visual_memory:
-            parser.error("--visual-memory 首版仅支持 PNG 和旧五库 --report 输入, 暂不支持 --planning-report")
         args.png, args.prompt = None, None
     elif args.report is not None:
         if len(args.inputs) != 1 or args.sketch is None or args.background is None:
@@ -113,6 +111,7 @@ def _planning_options(args: argparse.Namespace) -> GenerationOptions:
         time=constraints.time if args.time is None else args.time,
         max_attempts=args.max_attempts,
         output_dir=args.output_dir,
+        visual_memory=args.visual_memory,
         max_model_calls=args.max_model_calls,
         optimize_parameters=args.optimize_parameters is not False,
     )

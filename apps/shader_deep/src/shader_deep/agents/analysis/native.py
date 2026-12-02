@@ -21,7 +21,7 @@ from shader_deep.agents.draft_runtime import DraftToolGuard
 from shader_deep.domain.evidence import ImageRegion, Text  # noqa: TC001  # 工具 schema 在运行时解析类型.
 from shader_deep.domain.scene_observations import SceneObservationSubmission  # noqa: TC001  # 工具 schema 在运行时解析类型.
 from shader_deep.infrastructure.llm.messages import _message
-from shader_deep.infrastructure.llm.options import ResolvedModelOptions
+from shader_deep.infrastructure.llm.options import ResolvedModelOptions, reasoning_effort
 from shader_deep.infrastructure.llm.transport import _retryable, configure_analysis_model, validate_analysis_message
 
 if TYPE_CHECKING:
@@ -161,6 +161,7 @@ def build_analysis_agent(model: BaseChatModel, session: AnalysisSession, options
     session.record_runtime(
         {
             "model_id": identifier if isinstance(identifier, str) else None,
+            "reasoning_effort": reasoning_effort(model),
             "rule_sha256": hashes["SKILL.md"],
             "resource_sha256": hashes,
             "skill_bundle_sha256": hashlib.sha256(json.dumps(hashes, sort_keys=True).encode("utf-8")).hexdigest(),

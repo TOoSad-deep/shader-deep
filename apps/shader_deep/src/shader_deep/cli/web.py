@@ -11,7 +11,7 @@ from shader_deep.web.server import LocalServer
 
 def main() -> int:
     """运行本机页面, Ctrl+C 关闭服务并停止仍在运行的任务."""
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description="启动 Shader Deep Studio V2 本地工作台")
     parser.add_argument("--port", type=int, default=8765, help="本机监听端口 (默认 8765)")
     parser.add_argument("--output-dir", type=Path, default=Path("runs/web"), help="页面任务的制品目录")
     args = parser.parse_args()

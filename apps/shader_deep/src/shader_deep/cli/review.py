@@ -28,10 +28,10 @@ def _parser() -> argparse.ArgumentParser:
     modes.add_argument("--republish", type=Path, metavar="RUN_DIR", help="从原 V2 运行的接受快照恢复发布, 模型调用为零")
     parser.add_argument("--config", type=Path, help="评审 YAML 路径")
     parser.add_argument("--output-dir", type=Path, help="独立运行目录的父目录")
-    parser.add_argument("--max-model-calls", type=int, help="逻辑模型调用预算, 默认 3")
+    parser.add_argument("--max-model-calls", type=int, help="逻辑模型调用预算, 默认 12")
     parser.add_argument("--max-request-retries", type=int, help="传输错误的额外重试次数, 默认 2")
     parser.add_argument("--request-timeout-seconds", type=int, help="连接与读取等传输操作超时")
-    parser.add_argument("--max-output-tokens", type=int, help="单次请求输出预算, 默认 8192")
+    parser.add_argument("--max-output-tokens", type=int, help="覆盖按启动模型选择的单次输出 token 上限")
     parser.add_argument("--stream-model-responses", action=argparse.BooleanOptionalAction, help="完整接收后校验流式响应")
     parser.add_argument("--log-level", choices=("DEBUG", "INFO", "WARNING", "ERROR"), default="INFO", help="stderr 诊断级别")
     return parser

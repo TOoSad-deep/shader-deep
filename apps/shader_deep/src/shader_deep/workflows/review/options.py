@@ -2,8 +2,17 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
+
+from shader_deep.infrastructure.llm.client import configured_output_default
+
+DEFAULT_REVIEW_CALLS = 12
+
+
+def _default_output_tokens() -> int:
+    """按启动环境选用输出预算, 显式传入的上限始终优先."""
+    return configured_output_default(8192)
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -19,11 +28,11 @@ class ReviewOptions:
         output_dir: 独立评审运行目录的父目录.
     """
 
-    max_model_calls: int = 3
+    max_model_calls: int = DEFAULT_REVIEW_CALLS
     max_request_retries: int = 2
     request_timeout_seconds: int = 240
     stream_model_responses: bool = True
-    max_output_tokens: int = 8192
+    max_output_tokens: int = field(default_factory=_default_output_tokens)
     output_dir: Path | None = None
 
     def __post_init__(self) -> None:

@@ -4,16 +4,22 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import TYPE_CHECKING
+from unittest.mock import patch
 
 from PIL import Image
 
 from shader_deep.domain.visual_review import DIMENSION_IDS
+from shader_deep.infrastructure.llm.client import build_model
 from shader_deep.infrastructure.storage.planning_package import read_planning_package
 from shader_deep.workflows.optimization_workflow import GateADecision, GateBDecision, advance_workflow, read_workflow, start_workflow
 from tests.unit_tests.domain.test_scene_observations import scene_submission
 from tests.unit_tests.fixtures._generation_fixture import GenerationFixture, tool_results
 from tests.unit_tests.fixtures._planning_fixture import planning_report
 from tests.unit_tests.workflows.test_upstream_review_criteria import scene_task
+
+if TYPE_CHECKING:
+    from shader_deep.workflows.optimization_workflow import WorkflowState
 
 
 class WorkflowRoundTripTests(GenerationFixture):
@@ -64,8 +70,8 @@ class WorkflowRoundTripTests(GenerationFixture):
                 self.assertTrue(data["visual_memory_history"])
                 self.assertIn("vec4(0.", data["implementation"]["glsl"])
                 items = [
-                    {"issue_id": key, "source_ref": ref, "route": "code_structure", "target": "恢复基础色场", "evidence": ["该帧只输出黑色"]}
-                    for key, ref in data["issues_to_diagnose"].items()
+                    {"issue_id": key, "route": "code_structure", "target": "恢复基础色场", "evidence": ["该帧只输出黑色"]}
+                    for key in data["issues_to_diagnose"]
                 ]
                 return self.call("DiagnosisSubmission", {"items": items})
             message = self.render_then_finish(request)
@@ -101,11 +107,21 @@ class WorkflowRoundTripTests(GenerationFixture):
         self.assertEqual([row["action"] for row in trace if row["event"] == "gate_submitted"], ["generate_scene", "reroute", "rollback", "accept"])
 
     def test_diagnosis_tunes_unbound_uniform_and_protects_the_matched_pixels(self) -> None:
+        self._numeric_revision("automatic")
+
+    def test_manual_numeric_tuning_can_override_code_structure_diagnosis(self) -> None:
+        self._numeric_revision("manual")
+
+    def test_unboxed_match_regression_ends_automatic_tuning_at_gate_b(self) -> None:
+        self._numeric_revision("regression")
+
+    def _numeric_revision(self, scenario: str) -> None:
         package = read_planning_package(planning_report(self.root / "material"))
         drafts = self._drafts(package.report.model_dump(mode="json"))
         checks = [
             {"check": "左侧红色分量", "source_ref": "F8", "region": {"left": 0, "top": 0, "right": 16, "bottom": 24}, "tolerance": None},
-            {"check": "右侧底色", "source_ref": "F15", "region": {"left": 16, "top": 0, "right": 32, "bottom": 24}, "tolerance": None},
+            {"check": "整图主色", "source_ref": "F15", "region": {"left": 0, "top": 0, "right": 32, "bottom": 24}, "tolerance": None},
+            {"check": "全局外观要求", "source_ref": "user_requirement", "region": None, "tolerance": None},
         ]
         glsl = """
         uniform float uRed;
@@ -114,40 +130,25 @@ class WorkflowRoundTripTests(GenerationFixture):
         }
         """
         reviews = []
-
-        def review(request: dict) -> dict:
-            evidence = json.loads(request["messages"][-1]["content"][0]["text"])
-            answers = [{"check_id": row["check_id"], "rationale": "本地测试检查指定的左右像素区域"} for row in evidence["answerable_checks"]]
-            if not reviews:
-                answers[0]["findings"] = [
-                    {
-                        "region": "左半侧",
-                        "reference_observation": "目标红色分量为 160",
-                        "rendered_observation": "实际红色分量为 51",
-                        "severity": "major",
-                        "impact": "左侧偏蓝",
-                    }
-                ]
-            reviews.append(evidence)
-            return self.call("finish_review", {"answers": answers, "summary": "定向调参测试"})
+        diagnoses = []
 
         def diagnose(request: dict) -> dict:
             data = json.loads(request["messages"][-1]["content"])
             self.assertIsNone(data["implementation"]["parameter_specs"][0]["target_ref"])
             self.assertTrue(any(row["id"] == "M3" and row["method"] for row in data["available_mechanisms"]))
+            diagnoses.append(data)
             return self.call(
                 "DiagnosisSubmission",
                 {
                     "items": [
                         {
                             "issue_id": key,
-                            "source_ref": ref,
-                            "route": "numeric_tuning",
+                            "route": "code_structure" if scenario == "manual" else "numeric_tuning",
                             "target": "恢复左侧红色分量",
                             "evidence": ["uRed 只参与左半区域着色"],
-                            "parameter_names": ["uRed"],
+                            **({} if scenario == "manual" else {"parameter_names": ["uRed"]}),
                         }
-                        for key, ref in data["issues_to_diagnose"].items()
+                        for key in data["issues_to_diagnose"]
                     ]
                 },
             )
@@ -160,7 +161,7 @@ class WorkflowRoundTripTests(GenerationFixture):
                 fields = {identity: {"reason": "本例只核对左右颜色"} for identity in DIMENSION_IDS if identity != "color"}
                 return self.call("SceneCriteriaDraft", {**fields, "color": {"checks": checks}})
             if "finish_review" in names:
-                return review(request)
+                return self._numeric_review(request, reviews, scenario)
             if "DiagnosisSubmission" in names:
                 return diagnose(request)
             if tool_results(request):
@@ -171,20 +172,72 @@ class WorkflowRoundTripTests(GenerationFixture):
             )
 
         self.response = fixture
-        started = start_workflow(package.source.reference_path, "让左右颜色与参考图一致", output_dir=self.root / "workflows", max_output_tokens=1000)
-        self.assertEqual(started.phase, "gate_a", started.reason)
-        root = Path(started.directory)
-        result = advance_workflow(root, GateADecision(action="generate_scene", sketch_id="S1", alternative_index=0))
+        result = self._advance_numeric_revision(package.source.reference_path, scenario)
         self.assertEqual(result.phase, "gate_b", result.reason)
         self.assertEqual(len(reviews), 2)
+        self.assertEqual(len(diagnoses), 1)
+        self._assert_numeric_revision(result, scenario)
+
+    def _numeric_review(self, request: dict, reviews: list[dict], scenario: str) -> dict:
+        evidence = json.loads(request["messages"][-1]["content"][0]["text"])
+        answers = [{"check_id": row["check_id"], "rationale": "本地测试检查指定的左右像素区域"} for row in evidence["answerable_checks"]]
+        if not reviews:
+            answers[0]["findings"] = [
+                {
+                    "region": "左半侧",
+                    "reference_observation": "目标红色分量为 160",
+                    "rendered_observation": "实际红色分量为 51",
+                    "severity": "major",
+                    "impact": "左侧偏蓝",
+                }
+            ]
+        elif scenario == "regression":
+            answers[-1]["findings"] = [
+                {
+                    "region": "全图",
+                    "reference_observation": "无突兀色差",
+                    "rendered_observation": "色差被抹平",
+                    "severity": "major",
+                    "impact": "全局外观要求发生回归",
+                }
+            ]
+        reviews.append(evidence)
+        return self.call("finish_review", {"answers": answers, "summary": "定向调参测试"})
+
+    def _advance_numeric_revision(self, reference: Path, scenario: str) -> WorkflowState:
+        started = start_workflow(reference, "让左右颜色与参考图一致", output_dir=self.root / "workflows", max_output_tokens=1000)
+        self.assertEqual(started.phase, "gate_a", started.reason)
+        root = Path(started.directory)
+        model = build_model()
+        with (
+            patch("shader_deep.agents.generation.agent.build_model", side_effect=AssertionError("generation must use the injected model")),
+            patch("shader_deep.workflows.review.entry.build_model", side_effect=AssertionError("review must use the injected model")),
+        ):
+            result = advance_workflow(root, GateADecision(action="generate_scene", sketch_id="S1", alternative_index=0), model=model)
+            if scenario == "manual":
+                self.assertFalse(result.attempts)
+                choice = GateBDecision(action="reroute", route="numeric_tuning", reason="校正左侧红色分量", parameter_names=("uRed",))
+                result = advance_workflow(root, choice, model=model)
+        return result
+
+    def _assert_numeric_revision(self, result: WorkflowState, scenario: str) -> None:
+        root = Path(result.directory)
         before, after = result.candidates
         self.assertIsNotNone(before.diagnosis_path)
         self.assertTrue(before.major_issues)
         self.assertEqual(result.current_candidate, after)
-        self.assertEqual(after.verdict, "no_major_issue_observed")
+        if scenario == "regression":
+            self.assertEqual(after.verdict, "needs_revision")
+            self.assertEqual(len(after.regressions), 1)
+            self.assertTrue(after.regressions[0].startswith("user_requirement:"))
+            self.assertIn("已匹配检查回归", result.reason or "")
+        else:
+            self.assertEqual(after.verdict, "no_major_issue_observed")
         self.assertEqual(before.code_sha256, after.code_sha256)
         self.assertEqual(result.optimization["status"], "improved")
-        self.assertTrue(result.attempts[-1].automatic)
+        self.assertEqual(result.attempts[-1].automatic, scenario != "manual")
+        if scenario != "manual":
+            self.assertEqual(result.optimization["unprotected_matched_checks"], ["全局外观要求"])
         with Image.open(root / before.preview_path) as baseline, Image.open(root / after.preview_path) as tuned:
             self.assertEqual(baseline.crop((16, 0, 32, 24)).tobytes(), tuned.crop((16, 0, 32, 24)).tobytes())
             self.assertAlmostEqual(tuned.getpixel((8, 8))[0], 160, delta=2)

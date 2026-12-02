@@ -27,7 +27,7 @@ LEGACY = (
     "experiments",
     "runtime",
 )
-CURRENT = {"agents", "workflows", "domain", "infrastructure", "imaging", "rendering"}
+CURRENT = {"agents", "workflows", "domain", "infrastructure", "imaging", "rendering", "optimization", "cli", "web"}
 INLINE_LINK = re.compile(r"!?\[[^\]\n]*\]\(\s*(<[^>\n]+>|[^\s)]+)(?:\s+[\"'][^\n]*[\"'])?\s*\)")
 REFERENCE = re.compile(r"^\s*\[([^\]]+)\]:\s*(<[^>\n]+>|\S+)")
 REFERENCE_USE = re.compile(r"!?\[([^\]\n]+)\]\[([^\]\n]*)\]")
@@ -51,6 +51,8 @@ def _forbidden(layer: str, module: str) -> bool:
     application = module.startswith(PACKAGE + ".")
     if layer in {"domain", "rendering"}:
         return framework or (application and not _within(module, f"{PACKAGE}.{layer}"))
+    if layer == "optimization":
+        return framework or any(_within(module, f"{PACKAGE}.{name}") for name in (*LEGACY, "agents", "workflows", "cli", "web"))
     return layer in CURRENT and any(_within(module, f"{PACKAGE}.{name}") for name in LEGACY)
 
 

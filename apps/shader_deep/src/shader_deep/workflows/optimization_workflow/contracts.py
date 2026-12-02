@@ -44,7 +44,17 @@ class ComparisonPlan(ReviewModel):
 class GateADecision(_ProbeDecision):
     """选择整图方案、可选局部试验及人工审核后的冻结标准."""
 
-    action: Literal["generate_scene", "run_probe", "compare_plans", "select_comparison", "archive", "revise_observation", "replan", "retry_criteria"]
+    action: Literal[
+        "generate_scene",
+        "run_probe",
+        "compare_plans",
+        "select_comparison",
+        "archive",
+        "revise_observation",
+        "replan",
+        "retry_criteria",
+        "retry_observation",
+    ]
     sketch_id: Text | None = None
     alternative_index: _Index | None = None
     probes: tuple[PlannedProbeSelection, ...] = Field(default=(), max_length=2)
@@ -55,6 +65,9 @@ class GateADecision(_ProbeDecision):
 
     @model_validator(mode="after")
     def _selection(self) -> Self:
+        if self.action == "retry_observation" and self.model_fields_set - {"action", "expected_revision", "reason"}:
+            msg = "Observation retry uses the original reference and remaining workflow budget"
+            raise ValueError(msg)
         if self.action == "retry_criteria" and self.model_fields_set - {"action", "expected_revision", "reason"}:
             msg = "Criteria retry uses the existing observation, planning and budget"
             raise ValueError(msg)
@@ -84,21 +97,31 @@ class GateADecision(_ProbeDecision):
 class GateBDecision(_ProbeDecision):
     """接受、修订、改派、回滚或归档, 由控制面校验可执行路线."""
 
-    action: Literal["accept", "revise", "reroute", "rollback", "archive"]
+    action: Literal["accept", "revise", "reroute", "rollback", "archive", "retry_review", "retry_diagnosis"]
     route: RevisionRoute | None = None
     candidate_id: Text | None = None
     reason: Text | None = None
     time: FiniteTime | None = None
     disputed_ids: tuple[Text, ...] = ()
+    parameter_names: tuple[Text, ...] = ()
     probe_override: RiskProbe | None = None
 
     @model_validator(mode="after")
     def _selection(self) -> Self:
+        if self.action in {"retry_review", "retry_diagnosis"} and self.model_fields_set - {"action", "candidate_id", "expected_revision"}:
+            msg = "重试只使用当前候选、原帧和已冻结标准"
+            raise ValueError(msg)
         if self.action == "reroute" and (self.route is None or self.reason is None):
             msg = "Manual rerouting requires route and reason"
             raise ValueError(msg)
         if self.action == "revise" and self.route is not None:
             msg = "Use reroute with a reason to override the recommended revision"
+            raise ValueError(msg)
+        if self.parameter_names and (self.action, self.route) != ("reroute", "numeric_tuning"):
+            msg = "显式参数仅用于人工改派数值调参"
+            raise ValueError(msg)
+        if len(set(self.parameter_names)) != len(self.parameter_names):
+            msg = "人工调参的参数名不可重复"
             raise ValueError(msg)
         if self.probe_id is not None and self.probe_override is not None:
             msg = "Select an existing planned probe or provide a new probe binding"
@@ -205,6 +228,8 @@ class WorkflowState(ReviewModel):
     width: Annotated[int, Field(strict=True, gt=0)]
     height: Annotated[int, Field(strict=True, gt=0)]
     time: FiniteTime = 0.0
+    visual_memory: bool = False
+    observation_retry_available: bool = False
     round: _Index = 0
     max_rounds: Annotated[int, Field(strict=True, ge=1, le=5)] = 4
     max_model_calls: Annotated[int, Field(strict=True, ge=1)] = 100
@@ -248,6 +273,37 @@ class WorkflowState(ReviewModel):
     manual_best_candidate_id: Text | None = None
     reason: str | None = None
     inflight: str | None = None
+    pending_stage: str | None = Field(default=None, exclude_if=lambda value: value is None)
+
+    @property
+    def _settled_without_budget(self) -> bool:
+        exhausted = self.budget_stop or not self.remaining_model_calls or not self.remaining_output_tokens or self.remaining_total_tokens == 0
+        return bool(exhausted and not self.inflight and not self.pending_stage and self.pending_probe is None)
+
+    def _reviewed_scene(self, candidate: WorkflowCandidate | None) -> bool:
+        return bool(
+            candidate
+            and candidate.scope == "scene"
+            and candidate.probe is None
+            and candidate.review_path
+            and candidate.review_sha256
+            and candidate.verdict
+            and candidate.scene_criteria_sha256 == self.frozen_criteria_sha256
+            and candidate.planning_path == self.planning_path
+        )
+
+    @property
+    def review_only_gate(self) -> bool:
+        """额度无法支持模型请求时, 当前已评审整图仍可由人决定交付或归档."""
+        return self._settled_without_budget and self._reviewed_scene(self.current_candidate)
+
+    @property
+    def comparison_only_gate(self) -> bool:
+        """已评审整图对照耗尽额度后, 只允许选择对照结果或归档."""
+        if not self._settled_without_budget or not self.comparison_path or not self.comparison_candidate_ids:
+            return False
+        reviewed = {item.id for item in self.candidates if self._reviewed_scene(item)}
+        return reviewed.issuperset(self.comparison_candidate_ids)
 
     def escalation_routes(self) -> dict[str, tuple[RevisionRoute, RevisionRoute]]:
         """按当前候选、标准和仍未解决的检查项恢复有效升级路线."""

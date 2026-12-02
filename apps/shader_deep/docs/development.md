@@ -41,11 +41,12 @@ uv build --out-dir /private/tmp/shader-deep-dist
 uv run --no-sync python scripts/check_distribution.py /private/tmp/shader-deep-dist/shader_deep_app-0.1.0-py3-none-any.whl
 uv lock --check
 uv run --no-sync python -m shader_deep.cli.analysis --help
+uv run --no-sync python -m shader_deep.cli.workflow --help
 uv run --no-sync python main.py --help
 ```
 
-默认 YAML 位于包内 `resources/analysis.yaml`, 主 Agent 编排 skill 位于 `resources/skills/native-orchestration/SKILL.md`, WebGL2 脚本位于 `rendering/webgl2.js`. 修改资源位置时同步维护 `pyproject.toml` 的 package-data, 并从构建出的 wheel 检查资源与当前公开入口. 仅在可编辑安装中运行成功不足以证明安装包完整.
+默认 YAML 位于包内 `resources/analysis.yaml`, 观察、规划和视觉评审条目分别位于 `resources/skills/scene-observer/SKILL.md`、`resources/skills/scene-planner/SKILL.md` 和 `resources/skills/visual-review/items.md`, WebGL2 脚本位于 `rendering/webgl2.js`. 修改资源位置时同步维护 `pyproject.toml` 的 package-data, 并从构建出的 wheel 检查资源与当前公开入口. 仅在可编辑安装中运行成功不足以证明安装包完整.
 
-上面的 wheel 文件名以实际构建输出为准. `check_distribution.py` 只用于本仓库构建的包, 在临时解包目录执行导入及 CLI 帮助检查, 使用当前环境已有依赖, 不安装包或调用真实模型.
+上面的 wheel 文件名以实际构建输出为准. `check_distribution.py` 只用于本仓库构建的包, 检查评审和工作流命令的注册, 并在临时解包目录检查领域层与优化层的导入隔离、公开 API 及 CLI 帮助. 检查使用当前环境已有依赖, 不安装包或调用真实模型.
 
 禁止读取真实 `.env` 来运行普通测试. 真实模型评估与图片视觉验收需要单独的明确范围, 不由代码结构重构自动触发.

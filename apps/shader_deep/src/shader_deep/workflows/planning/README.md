@@ -4,6 +4,8 @@
 
 [session.py](session.py) 管理草稿版本、主模型调用预算、最新完整已见回执、接受快照和终态。模型历史、摘要及会话内文件由 SDK 管理。
 
+固定请求与最终 execution 的 `draft_diagnostics` 保留最新草稿的 M/S 业务问题总数与最多四类代表路径。首次保存前为空，问题数归零后仍需通过完整回读与正式提交。
+
 finish_planning 只接受已完整回读且正式领域校验合法的最新草稿。accepted 状态在结果快照写入成功后登记。预算耗尽、主动停止和模型普通文字结束会保留草稿与原因。
 
 至少一套 S 没有上游必要观察缺口与本方案 gaps 时，正式发布为 completed。其余合法接受规划为 partial。正式包发布失败时公开结果为 failed，已有接受正文继续保留。
@@ -20,10 +22,14 @@ finish_planning 只接受已完整回读且正式领域校验合法的最新草�
 
 [options.py](options.py) 提供有限调用和传输配置，[configuration.py](configuration.py) 读取包内 planning.yaml 或显式 YAML。CLI 显式参数覆盖 YAML，YAML 的相对输出目录基于配置文件所在目录。
 
-规划默认最多 20 次主模型调用，每次请求输出上限为 32,768 token。`--max-output-tokens` 可显式覆盖该上限。推理 effort 沿用模型服务配置，未指定时采用提供方默认。该输出上限控制单次请求的资源规模，实际消耗以 SDK 返回的 usage 为准。
+规划默认最多 20 次主模型调用，每次请求输出上限为 32,768 token。`--max-output-tokens` 可显式覆盖该上限。推理 effort 读取模型客户端的生效配置。OpenRouter 的 GLM-5.3-Flash 默认使用 low，显式环境配置优先；其他模型沿用已有配置。接受草稿前截断的回复不会执行工具，完整工作流会记录规划阶段和当时的全局剩余额度。该输出上限控制单次请求的资源规模，实际消耗以 SDK 返回的 usage 为准。
 
 OpenRouter 的多数提供方将推理 token 与可见正文共同计入请求输出预算。Chat Completions 使用 `max_tokens` 表达这一预算，推理占满时可能返回 `finish_reason="length"`。详见 [OpenRouter 推理 token 文档](https://openrouter.ai/docs/guides/best-practices/reasoning-tokens)。
 
 `request_timeout_seconds` 控制连接、读取、写入和连接池等待等传输操作的超时。活跃 SSE 可以持续返回数据，因此完整响应的墙钟时间可以超过该值。
 
 验证通过 API、真实 SDK 图与无网络模型执行保存、局部修订、回读、接受及失败交付。工程命令见[开发指南](../../../../docs/development.md)。
+
+自动整理评审标准时，数值约束和容差应直接引用用户要求的完整语句。模型在观察中估算的宽度、位置和角度只提供核对线索；草案改为要求在两图中分别核对相应部位。区域矩形仅供取样。人工在门禁中编辑的标准和历史已冻结版本按其原文读取。
+
+自动整理评审标准时，数值约束和容差应直接引用用户要求的完整语句。模型在观察中估算的宽度、位置和角度只提供核对线索；草案改为要求在两图中分别核对相应部位。区域矩形仅供取样。人工在门禁中编辑的标准和历史已冻结版本按其原文读取。

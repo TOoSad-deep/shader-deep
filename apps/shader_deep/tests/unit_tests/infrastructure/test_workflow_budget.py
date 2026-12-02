@@ -15,9 +15,10 @@ import httpx2
 from openai import APIConnectionError
 
 from shader_deep.infrastructure.llm.budget import ModelBudgetExhaustedError, RequestBudget, TokenBalance, meter_requests
-from shader_deep.infrastructure.llm.client import build_model
+from shader_deep.infrastructure.llm.client import build_model, workflow_role_output_limit
 from shader_deep.infrastructure.llm.transport import configure_analysis_model
 from shader_deep.workflows.options import AnalysisOptions
+from shader_deep.workflows.review import ReviewOptions
 from tests.unit_tests.infrastructure.test_config import OPENROUTER
 
 _USAGE = {"prompt_tokens": 450, "completion_tokens": 50, "total_tokens": 500}
@@ -31,10 +32,12 @@ def _completion_reply(request: httpx2.Request, *, usage: bool = True) -> httpx2.
     return httpx2.Response(200, json=payload, request=request)
 
 
-def _completed_stream_reply(request: httpx2.Request) -> httpx2.Response:
+def _completed_stream_reply(request: httpx2.Request, *, usage: bool = True) -> httpx2.Response:
     choice = {"index": 0, "delta": {"role": "assistant", "content": "ok"}, "finish_reason": "stop"}
     base = {"id": "local", "model": "fixture", "created": 0, "object": "chat.completion.chunk"}
-    chunks = [{**base, "choices": [choice]}, {**base, "choices": [], "usage": _USAGE}]
+    chunks = [{**base, "choices": [choice]}]
+    if usage:
+        chunks.append({**base, "choices": [], "usage": _USAGE})
     frames = "".join("data: " + json.dumps(chunk) + "\n\n" for chunk in chunks)
     return httpx2.Response(200, content=(frames + "data: [DONE]\n\n").encode(), headers={"content-type": "text/event-stream"}, request=request)
 
@@ -53,6 +56,34 @@ def _stream_reply(_client: object, request: httpx2.Request, **_kwargs: object) -
 
 
 class WorkflowBudgetTests(unittest.TestCase):
+    def test_two_unconfirmed_glm_requests_leave_the_default_workflow_able_to_send_and_settle(self) -> None:
+        sent: list[int] = []
+        meter = RequestBudget(TokenBalance(256_000, None, 0, 0, 0, 0), None, lambda _: None)
+
+        def reply(_client: httpx2.Client, request: httpx2.Request, **_kwargs: object) -> httpx2.Response:
+            sent.append(json.loads(request.content)["max_tokens"])
+            if len(sent) == 1:
+                msg = "连接中断, 计费情况未知"
+                raise httpx2.ReadError(msg, request=request)
+            return _completed_stream_reply(request, usage=json.loads(request.content)["messages"][-1]["content"] == "下一个带回执的请求")
+
+        with (
+            meter_requests(meter),
+            patch.dict(os.environ, {**OPENROUTER, "OPENROUTER_MODEL": "z-ai/glm-5.3-flash"}, clear=True),
+            patch("httpx2.Client.send", autospec=True, side_effect=reply),
+        ):
+            options = ReviewOptions()
+            limit = workflow_role_output_limit(options.max_output_tokens, None)
+            client = configure_analysis_model(build_model(), ReviewOptions(max_output_tokens=limit))
+            with self.assertRaises(APIConnectionError):
+                client.invoke("传输中断")
+            client.invoke("响应没有用量")
+            client.invoke("下一个带回执的请求")
+        self.assertEqual(options.max_output_tokens, 131_072)
+        self.assertEqual(sent, [65_536] * 3)
+        self.assertEqual(meter.balance, TokenBalance(124_878, None, 450, 50, 3, 2))
+        self.assertIsNone(meter.exhausted)
+
     def test_each_transport_reserves_before_sending_and_settles_confirmed_usage(self) -> None:
         for stream in (False, True):
             with self.subTest(stream=stream):

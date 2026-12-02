@@ -19,10 +19,12 @@
 | 全图 E/F/R 字段、归属和结构引用 | [观察合同](src/shader_deep/domain/scene_observations.py)、[实施记录](docs/work-items/single-agent-observations-20261110.md) |
 | 单规划角色、工具、规则、输入或终态 | [规划角色](src/shader_deep/agents/planning/README.md)、[规划工作流](src/shader_deep/workflows/planning/README.md) |
 | 独立评审、范围模板、标准绑定、视觉结论或报告包 | [评审角色](src/shader_deep/agents/review/README.md)、[评审工作流](src/shader_deep/workflows/review/README.md)、[指标准则](docs/visual-review-rubric.md) |
+| 阶段推进、门禁 A/B、修订、回滚或工作流预算 | [整体优化工作流](src/shader_deep/workflows/optimization_workflow/README.md) |
 | 新 M/S、备选、两类 gaps 或规划包 | [规划合同](src/shader_deep/domain/scene_planning.py)、[规划包](src/shader_deep/infrastructure/storage/planning_package.py)、[业务设计](docs/work-items/five-library-planning-contract-20261111.md) |
 | 五库字段、引用或合并含义 | [五库领域](src/shader_deep/domain/five_libraries/README.md); 详细业务定义查[数据设计](docs/analysis-five-libraries.md) |
 | 模型配置、输出预算、原始工具参数或网络传输 | [模型适配](src/shader_deep/infrastructure/llm/README.md) |
 | 报告包、证据文件、生成输入捕获或保存格式 | [文件存储](src/shader_deep/infrastructure/storage/README.md) |
+| 评测基准测试集、素材索引、题单与防泄漏加载 | [测试集指南](benchmarks/README.md)、[基准合同](src/shader_deep/domain/benchmark.py)、[加载器](src/shader_deep/infrastructure/storage/benchmark_dataset.py) |
 | 生成、渲染、视觉记忆、两方案比较或两元素整图组合 | [生成架构](docs/generation-architecture.md); 从本次涉及的执行分支进入 |
 
 模块 README 说明当前实现, ADR 记录仍有效的设计取舍, `docs/work-items/` 保存对应任务的计划、进度与验证证据. 查历史演变时再读[原生切换记录](docs/work-items/deep-agents-native-plan-20261028.md)、[旧执行清理](docs/work-items/analysis-legacy-cleanup-20261028.md)或相关生成记录; 已完成计划不覆盖当前源码与约定.
@@ -38,7 +40,8 @@
 ## 应用范围
 
 - 当前提供四个独立入口。`shader-deep-analyze` 交付全图 E/F/R，`shader-deep-plan` 组织整图 M/S，`shader-deep` 执行生成与渲染，`shader-deep-review` 按固定标准评审指定参考和渲染 PNG。
-- 规划消费固定观察版本，调用方通过明确的 S 与可选一项备选接入整图生成。独立视觉评审和持续决策按具体任务设计。
+- `shader-deep-workflow` 和本地网页贯通观察、规划、生成与评审。门禁 A 确认方案和标准，门禁 B 审核候选与交付。运行状态由 `workflows/optimization_workflow/` 管理。
+- 规划消费固定观察版本，调用方通过明确的 S 与可选一项备选接入整图生成。
 - 优先完成需求范围内的最小改动。应用问题先在本包解决；涉及 SDK 或其他包时，再读取对应目录的约定并说明跨包修改原因。
 - 优先使用 Deep Agents 现有能力. 新增模块或自定义框架机制前, 简要说明已有模块/框架无法满足的具体需求, 避免为假设中的瓶颈增加通用抽象.
 - 保留现有公开入口及兼容包装，包括 `main.py`、`generate_shader`、`generate_task`、`run_shader`、`run_generation`、`run_analysis` 和 `run_analysis_task`。签名变更遵循根目录的兼容要求。
@@ -58,6 +61,8 @@
 | `src/shader_deep/infrastructure/` | 模型客户端、网络恢复、配置读取、存储和追踪 |
 | `src/shader_deep/imaging/` | 固定参考图、裁剪、统计与剖面 |
 | `src/shader_deep/rendering/` | 独立 WebGL2 渲染器及浏览器端脚本 |
+| `src/shader_deep/optimization/` | 数值寻优、像素目标和保护约束 |
+| `src/shader_deep/web/` | 本地工作台、任务与工作流决策的 HTTP 接口 |
 | `src/shader_deep/resources/` | 随安装包发布的默认 YAML |
 | `tests/unit_tests/`、`tests/integration_tests/` | 按职责组织的无网络业务测试、真实浏览器集成测试 |
 
@@ -88,7 +93,7 @@
 
 ## 生成与渲染约定
 
-- 生成默认仅开放 `render_shader`、`finish_shader` 和 `stop_generation`; `visual_memory=True` 时增加 `list_materials`、`read_materials`. 可见工具与执行白名单同步限制, 记忆模式首版限 PNG/既有任务及旧五库报告单方案, planning/scene 输入拒绝开启. 材料与请求选材职责见[生成架构](docs/generation-architecture.md#按需视觉记忆).
+- 生成基本工具为 `render_shader`、`finish_shader` 和 `stop_generation`。按需视觉记忆增加 `list_materials` 和 `read_materials`，参数优化启用时另开放 `optimize_uniforms`。可见工具与执行白名单同步。各入口的视觉记忆默认值和选材规则见[生成架构](docs/generation-architecture.md#按需视觉记忆)。
 - `stop_generation` 记录非空受阻原因、允许引用的候选和补充输入/另试方案建议, 返回 `blocked`, 不自动派发任务或选择候选. 同批工具按顺序执行, 终态后的工具不能重开会话.
 - 渲染宽度、高度、时间和预算由程序固定。渲染失败也消耗尝试次数；模型调用次数单独计数，避免纯文本回复或无效调用形成无限循环。
 - 生成关闭自动模型摘要. `max_model_calls` 显式值优先, 省略时原模式为 `max_attempts + 2`, 记忆模式为 12; 图步数、剩余额度和运行记录使用同一解析值, SDK 有限网络重试不计入逻辑轮数. 报告模式未指定的宽高取自本轮固定原图, 旧 PNG 模式默认值保持不变.

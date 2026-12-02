@@ -37,7 +37,7 @@
 - 字段结构错误拒绝保存; 领域引用问题允许保留草稿, finish 前完成修复. 最新完整草稿经回读并实际进入后续主请求后才可 finish. IO 与非预期异常进入运行失败, 不伪装成字段错误.
 - 原始短 ID 由模型按定位诊断局部修订, 程序不猜测重映射; F 主要归属由嵌套位置派生. 没有 M/S 规划或证据维护负担.
 - 主模型调用预算与 SDK 摘要、网络重试不同. 不将逻辑轮数描述为所有 HTTP 请求的总上限.
-- 模型只记录安全 model_name. rule_sha256 标识主文件, resource_sha256 标识各资源, skill_bundle_sha256 标识整组资源; 旧 examples_sha256 仅存在于历史运行.
+- 模型记录安全 model_name 及请求配置的 reasoning_effort; 未指定 effort 时为 null. rule_sha256 标识主文件, resource_sha256 标识各资源, skill_bundle_sha256 标识整组资源; 旧 examples_sha256 仅存在于历史运行.
 - resource_read_results 只记录受控资源路径及工具返回状态, 不存文件正文. 资源预置、工具成功返回和模型理解是不同事实; 该指标不证明阅读完整或语义遵循.
 
 旧 [observations.py](observations.py) 的证据工具仍供旧证据合同验证使用, 不挂载到新观察角色.

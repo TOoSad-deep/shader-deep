@@ -25,15 +25,15 @@
 | 调整输出预算优先级 | `options.py`; 显式来源由[工作流配置](../../workflows/configuration.py)记录 |
 | 处理提供方 Schema 或推理协议差异 | `openrouter.py` 与 `AnalysisChatOpenAI` 的请求/响应适配 |
 | 处理截断、歧义 JSON 或流式结束 | `validate_analysis_message`、`decode_object`、`StreamTerminal` |
-| 修改重试次数或图调用上限 | 修改角色所用框架中间件, 不在这里增加任务重派循环 |
+| 修改瞬断重试或图调用上限 | 角色图的 `ModelRetryMiddleware`、标准草拟与诊断所用的 `invoke_with_transport_retry` |
 
 ## 关键约定
 
 - 配置优先级为 `OPENROUTER_*` → `DS_MICU_*` → `MICU_*`. 首个任一项非空的组必须完整, 不跨组借用地址或凭据; `.env` 由启动命令加载.
 - 输出预算依次采用阶段 CLI、通用 CLI、显式阶段值、通用值. YAML/CLI 来源必须随原值核对, 不能让过期标签改变覆盖顺序.
-- 分析客户端关闭 SDK 内部重试, 由角色的 `ModelRetryMiddleware` 承担有限请求重试. 独立生成客户端沿用自己的重试策略。整体工作流通过 [budget.py](budget.py) 在每次实际请求前预留 token，并关闭底层 SDK 隐式重试.
+- 分析客户端关闭 SDK 内部重试，由角色中间件处理有限请求重试。整体工作流关闭底层 SDK 隐式重试，生成经由角色中间件重试，标准草拟和诊断经由 `invoke_with_transport_retry` 退避重试。每次实际请求由 [budget.py](budget.py) 独立预留和结算 token，同一轮传输重试只计一次逻辑调用。独立生成沿用 SDK 的重试策略。
 - 并行请求因在途预留暂时缺少额度时，等活跃请求结束后再检查余额。缺少有效回执的请求结束后，持久账本仍保留其全部预留。
-- 保存原始工具参数, 拒绝截断、重复键、缺少正常结束标记或身份歧义. 流式解析器补出的 JSON 不能直接成为可执行参数.
+- 保存原始工具参数, 拒绝截断、重复键、缺少正常结束标记或身份歧义。完整响应先校验结束标记; 若标记为 stop/tool_calls 而工具参数 JSON 非法, 记录角色、工具名、实际标记和行列号, 不记录参数正文. 流式解析器补出的 JSON 不能直接成为可执行参数.
 - 评审角色向 OpenRouter 显式绑定严格工具, 适配层移除严格 schema 的默认值注解.
 - OpenRouter 的普通和预算客户端统一移除外发字符串 Schema 的非空白查找正则 `\S`，保留长度、ID 正则和本地校验。各工具沿用调用方绑定的 strict 设置，使用分析传输适配的角色继续启用原有的严格工具策略。推理块保留原消息归属和稳定元数据。
 - data URL 提供真实图片字节, 路径或 JSON 中的图像说明不能代替多模态内容块.
@@ -41,3 +41,5 @@
 ## 验证入口
 
 [配置](../../../../tests/unit_tests/infrastructure/test_config.py)、[阶段预算](../../../../tests/unit_tests/workflows/test_phase_configuration.py)、[原始响应](../../../../tests/unit_tests/infrastructure/test_native_transport.py)、[OpenRouter](../../../../tests/unit_tests/infrastructure/test_openrouter_transport.py). 普通检查使用无网络夹具; 真实服务验证需单独限定范围. 命令与文档维护见[开发指南](../../../../docs/development.md)和[同步约定](../../../../AGENTS.md#文档同步).
+
+OpenRouter 的 GLM-5.3-Flash 同时使用推理与工具。应用默认将这款模型的推理强度设为 `low`，可用 `OPENROUTER_REASONING_EFFORT` 显式覆盖。模型支持的强度与默认值来自[模型目录](https://openrouter.ai/api/v1/models)。

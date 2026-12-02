@@ -26,6 +26,15 @@ class ModelOptions(Protocol):
         ...
 
 
+def reasoning_effort(model: object) -> str | None:
+    """读取请求将传给模型的推理等级, 网关 extra_body 优先."""
+    effort = getattr(model, "reasoning_effort", None)
+    body = getattr(model, "extra_body", None)
+    if isinstance(body, dict) and isinstance(body.get("reasoning"), dict):
+        effort = body["reasoning"].get("effort", effort)
+    return effort if isinstance(effort, str) else None
+
+
 class RoleOptions(ModelOptions, Protocol):
     """阶段输出值与显式配置来源."""
 

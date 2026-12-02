@@ -129,6 +129,28 @@ class NativeReviewTests(unittest.TestCase):
                         self.assertIsNone(session.submission)
                         self.assertEqual(session.finalize().status, "blocked")
 
+    def test_long_review_checkpoints_valid_batches_before_final_acceptance(self) -> None:
+        request = review_request()
+        dimensions = tuple(
+            dim.model_copy(update={"required_checks": tuple(f"轮廓细节 {n}" for n in range(17))}) if dim.id == "shape" else dim
+            for dim in request.dimensions
+        )
+        session = self.make_session(max_model_calls=12, request=request.model_copy(update={"dimensions": dimensions, "protocol": "visual_review_v2"}))
+        ids = [item.check_id for item in session.checks]
+        answers = [{"check_id": key, "rationale": "参考与候选轮廓相符"} for key in ids]
+        # 恶意或意外的错批不可污染结果, 重试仍从原来的四项开始.
+        replies = [review_call("record_review_batch", {"answers": answers[4:8]}, "invalid")]
+        replies += [review_call("record_review_batch", {"answers": answers[n : n + 4]}, str(n)) for n in range(0, 16, 4)]
+        replies.append(review_call("finish_review", {"answers": answers[16:], "summary": "已核对全部项目"}, "finish"))
+        model = ReviewModel(responses=replies)
+        self.invoke(model, session)
+        self.assertEqual(session.finalize().status, "completed")
+        self.assertEqual([a.check_id for a in session.check_answers], ids)
+        sent = [[c["check_id"] for c in review_context(messages)["answerable_checks"]] for messages in model.requests]
+        self.assertEqual(sent, [ids[:4], ids[:4], ids[4:8], ids[8:12], ids[12:16], ids[16:]])
+        saved = json.loads((session.directory / "results/check_answers.json").read_text())
+        self.assertEqual([a["check_id"] for a in saved], ids[:16])
+
     def test_v2_checks_can_be_batched_and_finish_in_one_model_call(self) -> None:
         request = review_request(required=("shape", "color")).model_copy(update={"protocol": "visual_review_v2"})
         for asynchronous in (False, True):

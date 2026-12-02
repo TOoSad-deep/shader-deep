@@ -1,0 +1,85 @@
+{
+  "tasks": [
+    {
+      "id": "T-C2-01",
+      "asset_id": "C2-01",
+      "primary_category": "C2",
+      "secondary_tags": [],
+      "complexity": "S1",
+      "eval_mode": "appearance",
+      "generation_prompt": "使用单 Pass GLSL 复现浅底居中的薄荷色无字胶囊按钮与柔和外晕, 准确还原胶囊比例、半圆端点、下半部内阴影以及沿外轮廓向外衰减的绿色柔晕.",
+      "eval_times": [0.0],
+      "acceptance": {
+        "review_scope": "scene",
+        "focus": "对照胶囊的轴线、下半部内阴影和轮廓外侧的绿色衰减.",
+        "must_have_checks": [
+          "胶囊长宽比、圆端曲率及居中位置与参考一致",
+          "下半部微弱内阴影与轮廓外侧绿色柔和外晕的宽度及方向吻合"
+        ],
+        "excluded_checks": [],
+        "focus_dimensions": ["shape", "layout", "color", "surface"]
+      }
+    },
+    {
+      "id": "T-C2-07",
+      "asset_id": "C2-07",
+      "primary_category": "C2",
+      "secondary_tags": [],
+      "complexity": "S2",
+      "eval_mode": "appearance",
+      "generation_prompt": "使用单 Pass GLSL 复现三层同心错位开口圆弧图形, 准确还原三组圆弧的共同圆心、半径梯度、线宽、开口角度与相对朝向.",
+      "eval_times": [0.0],
+      "acceptance": {
+        "review_scope": "scene",
+        "focus": "观察三组圆弧的半径、线宽、圆心与开口方向.",
+        "must_have_checks": [
+          "三组同心圆弧的半径层级、线宽和圆心对齐准确",
+          "每层圆弧的开口朝向与弧长比例与参考一致, 边缘干净抗锯齿"
+        ],
+        "excluded_checks": [],
+        "focus_dimensions": ["content", "shape", "layout", "relations"]
+      }
+    },
+    {
+      "id": "T-C2-13",
+      "asset_id": "C2-13",
+      "primary_category": "C2",
+      "secondary_tags": ["C1"],
+      "complexity": "S2",
+      "eval_mode": "appearance",
+      "generation_prompt": "使用单 Pass GLSL 复现多色液滴平滑粘连（Metaball）图案, 准确还原主要圆形叶瓣的分布、粘连处的凹弧平滑过渡与多色融合表现.",
+      "eval_times": [0.0],
+      "acceptance": {
+        "review_scope": "scene",
+        "focus": "观察圆形叶瓣之间的凹弧过渡与外轮廓切线的连续性.",
+        "must_have_checks": [
+          "主要叶瓣的相对布局、大小比例及粘连凹弧平滑连续",
+          "多色叶瓣融合处的色带过渡自然, 外轮廓边界清晰无锯齿"
+        ],
+        "excluded_checks": [],
+        "focus_dimensions": ["shape", "color", "relations"]
+      }
+    },
+    {
+      "id": "T-C2-15",
+      "asset_id": "C2-15",
+      "primary_category": "C2",
+      "secondary_tags": ["C1"],
+      "complexity": "S3",
+      "eval_mode": "appearance",
+      "generation_prompt": "使用单 Pass GLSL 复现暗色背景上三张错位叠放的圆角卡片（后层青色、中层紫色、前层铜色）, 准确还原各卡片的倾角、圆角轮廓、随形窄亮边、遮挡顺序以及前层投向后层的柔和阴影.",
+      "eval_times": [0.0],
+      "acceptance": {
+        "review_scope": "scene",
+        "focus": "检查青、紫、铜色卡片的叠放顺序, 关注被遮住的亮边以及前层投在后层的软影.",
+        "must_have_checks": [
+          "青、紫、铜三张圆角卡片的叠放前后关系、倾角与相对位置正确",
+          "每张卡片的窄亮边紧贴各自圆角轮廓且在被遮挡区正确中断",
+          "前层卡片投射在后层与暗色背景上的柔影方向与软硬过渡合理"
+        ],
+        "excluded_checks": [],
+        "focus_dimensions": ["content", "layout", "shape", "color", "relations"]
+      }
+    }
+  ]
+}

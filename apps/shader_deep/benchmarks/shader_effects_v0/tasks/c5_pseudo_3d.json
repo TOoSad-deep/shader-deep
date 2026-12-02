@@ -1,0 +1,129 @@
+{
+  "tasks": [
+    {
+      "id": "T-C5-10",
+      "asset_id": "C5-10",
+      "primary_category": "C5",
+      "secondary_tags": ["C1", "C2"],
+      "complexity": "S3",
+      "eval_mode": "appearance",
+      "generation_prompt": "使用单 Pass GLSL 复现粉紫至深蓝过渡的纵深扇形几何折面壁纸, 准确还原从左下收拢交点向外展开的折带布局、立体棱边高光、相邻折面的受光对比以及表面低多边形三角折面明暗层次.",
+      "eval_times": [0.0],
+      "acceptance": {
+        "review_scope": "scene",
+        "focus": "从收拢的交点向外跟踪折面的走向, 检查相邻面的受光差.",
+        "must_have_checks": [
+          "从左下交点放射展开的主扇形折带布局与纵深叠层顺序一致",
+          "紫粉到深蓝的色场过渡、折带边缘亮线以及三角切面明暗差异表现清晰"
+        ],
+        "excluded_checks": [],
+        "focus_dimensions": ["layout", "shape", "color", "surface", "relations"]
+      }
+    },
+    {
+      "id": "T-C5-13",
+      "asset_id": "C5-13",
+      "primary_category": "C5",
+      "secondary_tags": [],
+      "complexity": "S2",
+      "eval_mode": "mechanism",
+      "generation_prompt": "使用单 Pass GLSL 复现蓝灰渐变背景上的清漆蓝色球体与解析灯箱反射（解析射线求交或光线步进均可）, 并显式暴露 uniform float lightShiftX;（默认 0.0, 范围 [-2.0, 2.0]）用于横向平移主光源位置, 使修改 lightShiftX 时球面的明暗交界线与主高光随之物理联动.",
+      "eval_times": [0.0],
+      "uniform_specs": [
+        {
+          "name": "lightShiftX",
+          "type": "float",
+          "default": 0.0,
+          "min": -2.0,
+          "max": 2.0
+        }
+      ],
+      "variant_probes": [
+        {
+          "label": "同一球体 · 改变主光横向方向",
+          "reference_path": "media/C5/C5-13-light.png",
+          "reference_sha256": "7e645c783672913ed879859e7989ae1b5cdd6a71aacd1be6403d83e5dccb473d",
+          "base_uniforms": {
+            "lightShiftX": 0.0
+          },
+          "alternate_uniforms": {
+            "lightShiftX": 1.3
+          },
+          "expected_effect": "当 lightShiftX 从 0.0 改为 1.3 时, 球体主高光与明暗交界线横向右移, 球体轮廓与背景保持稳定."
+        }
+      ],
+      "acceptance": {
+        "review_scope": "scene",
+        "focus": "比较球面的明暗交界、宽反射带和窄高光, 并验证改变 lightShiftX 后主光联动.",
+        "must_have_checks": [
+          "球体轮廓圆整居中, 具备清晰的明暗交界、宽带灯箱反射与锐利清漆高光",
+          "正确声明并响应 uniform float lightShiftX, 切换至 1.3 时高光与受光面同步横向移动"
+        ],
+        "excluded_checks": [
+          "不限定球体求交或光线步进的具体算法实现"
+        ],
+        "focus_dimensions": ["shape", "color", "surface"]
+      }
+    },
+    {
+      "id": "T-C5-14",
+      "asset_id": "C5-14",
+      "primary_category": "C5",
+      "secondary_tags": [],
+      "complexity": "S2",
+      "eval_mode": "appearance",
+      "generation_prompt": "使用单 Pass GLSL 复现暖沙色渐变背景上的倾斜暖铜色金属环面（Torus）, 准确还原椭圆内孔透视、环面内圈自阴影以及金属高光沿管状曲面曲率转弯的连续反射带.",
+      "eval_times": [0.0],
+      "acceptance": {
+        "review_scope": "scene",
+        "focus": "检查椭圆孔的透视、内圈阴影, 以及金属高光如何随曲率转弯.",
+        "must_have_checks": [
+          "倾斜环面的外轮廓、椭圆内孔透视比例与管径厚度准确",
+          "暖铜色金属质感、外圈主高光与内圈凹处阴影及次高光连续自然"
+        ],
+        "excluded_checks": [],
+        "focus_dimensions": ["shape", "color", "surface"]
+      }
+    },
+    {
+      "id": "T-C5-15",
+      "asset_id": "C5-15",
+      "primary_category": "C5",
+      "secondary_tags": [],
+      "complexity": "S3",
+      "eval_mode": "appearance",
+      "generation_prompt": "使用单 Pass GLSL 复现柔和青绿背景上 5 根倾斜错位排列的 3D 青瓷胶囊阵列, 准确还原各胶囊的相对高度、前后遮挡与间隙、明暗差异以及圆柱面向半球顶部过渡的高光反射.",
+      "eval_times": [0.0],
+      "acceptance": {
+        "review_scope": "scene",
+        "focus": "比较相邻胶囊的高度、遮挡和高光朝向, 检查圆柱面向半球端部的过渡.",
+        "must_have_checks": [
+          "5 根胶囊的倾斜角度、错位阶梯高度及相对间距与参考一致",
+          "柱面纵向高光带与半球顶部高光自然衔接, 明暗层次体现相邻遮挡"
+        ],
+        "excluded_checks": [],
+        "focus_dimensions": ["content", "layout", "shape", "color", "relations"]
+      }
+    },
+    {
+      "id": "T-C5-16",
+      "asset_id": "C5-16",
+      "primary_category": "C5",
+      "secondary_tags": ["C1"],
+      "complexity": "S3",
+      "eval_mode": "appearance",
+      "generation_prompt": "使用单 Pass GLSL 复现深紫竖屏背景上的 3D 扭转金属缎带锁屏主体, 准确还原缎带沿竖轴的扭转截面变化、边缘倒角轮廓以及紫冷光与暖金高光在扭曲曲面上的流动反射带.",
+      "eval_times": [0.0],
+      "acceptance": {
+        "review_scope": "scene",
+        "focus": "沿缎带追踪截面转向、折返轮廓和反射带由窄变宽的位置.",
+        "must_have_checks": [
+          "竖屏构图中扭转缎带的整体 S 形/螺旋轮廓、顶部收窄折返与底部展开比例准确",
+          "冷紫缘光与下部暖金高光随曲面法线连续变化, 呈现光滑金属立体感"
+        ],
+        "excluded_checks": [],
+        "focus_dimensions": ["layout", "shape", "color", "surface"]
+      }
+    }
+  ]
+}

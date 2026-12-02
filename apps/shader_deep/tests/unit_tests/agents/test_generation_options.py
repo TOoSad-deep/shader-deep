@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import importlib
 import io
+import json
 import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -16,6 +17,8 @@ from shader_deep.agents.generation.contracts import GenerationOutcome
 from shader_deep.agents.generation.options import GenerationOptions
 from shader_deep.domain.blackboard import new_blackboard
 from shader_deep.domain.tasks import CandidateRecord
+from shader_deep.workflows.optimization_workflow import read_workflow
+from tests.unit_tests.agents.test_context import PNG
 
 
 class GenerationOptionsTests(TestCase):
@@ -98,14 +101,15 @@ class GenerationOptionsCliTests(TestCase):
         self.assertIn("max_model_calls", stderr)
         run.assert_not_called()
 
-    def test_planning_mode_rejects_memory_before_execution(self) -> None:
+    def test_planning_mode_can_explicitly_enable_memory(self) -> None:
         with (
-            patch("shader_deep.cli.generation.run_generation_from_planning") as run,
-            self.assertRaises(SystemExit) as caught,
+            patch("shader_deep.cli.generation.read_planning_package") as read,
+            patch("shader_deep.cli.generation.run_generation_from_planning", return_value=self.outcome) as run,
         ):
-            self.cli("--planning-report", "report", "--sketch", "S1", "--visual-memory")
-        self.assertEqual(caught.exception.code, 2)
-        run.assert_not_called()
+            read.return_value.source.constraints = GenerationOptions(width=40, height=30, time=0.5)
+            status, stdout, _ = self.cli("--planning-report", "report", "--sketch", "S1", "--visual-memory")
+        self.assertEqual((status, stdout), (0, "rendered shader\n"))
+        self.assertTrue(run.call_args.kwargs["options"].visual_memory)
 
     def test_planning_mode_forwards_independent_model_budget(self) -> None:
         with (
@@ -119,3 +123,25 @@ class GenerationOptionsCliTests(TestCase):
         self.assertFalse(options.visual_memory)
         self.assertEqual(options.resolved_max_model_calls, 7)
         self.assertEqual((options.width, options.height, options.time), (40, 30, 0.5))
+
+    def test_workflow_memory_default_and_opt_out_survive_reloading(self) -> None:
+        reference = self.root / "input.png"
+        reference.write_bytes(PNG)
+        workflow = importlib.import_module("shader_deep.cli.workflow")
+        for enabled, flags in ((True, []), (False, ["--no-visual-memory"])):
+            with self.subTest(enabled=enabled):
+                stdout = io.StringIO()
+                args = ["shader-deep-workflow", "start", str(reference), "目标", "--output-dir", str(self.root / "runs"), *flags]
+                with (
+                    patch.object(sys, "argv", args),
+                    patch("shader_deep.workflows.optimization_workflow.entry._upstream", side_effect=lambda context, **_: context.state),
+                    contextlib.redirect_stdout(stdout),
+                ):
+                    self.assertEqual(workflow.main(), 0)
+                directory = Path(json.loads(stdout.getvalue())["directory"])
+                self.assertIs(read_workflow(directory).visual_memory, enabled)
+        path = directory / "workflow.json"
+        legacy = json.loads(path.read_bytes())
+        del legacy["visual_memory"]
+        path.write_text(json.dumps(legacy), encoding="utf-8")
+        self.assertFalse(read_workflow(directory).visual_memory)

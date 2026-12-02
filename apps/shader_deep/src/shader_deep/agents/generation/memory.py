@@ -12,8 +12,9 @@ from langchain.messages import HumanMessage
 from pydantic import BaseModel, ConfigDict, StrictInt
 
 from shader_deep.agents.generation.context import _candidates, _metadata, _validate_inputs
-from shader_deep.agents.generation.history import RenderHistoryReference, project_history
+from shader_deep.agents.generation.history import RenderHistoryReference, _completed_calls, project_history
 from shader_deep.domain.blackboard import read_task
+from shader_deep.infrastructure.storage.generation_planning_inputs import CapturedPlanningInputs
 from shader_deep.infrastructure.storage.vista import list_images, read_image
 from shader_deep.infrastructure.storage.visual_memory import MaterialOrigin, MaterialRegion, MaterialSource, VisualMemory
 
@@ -111,17 +112,23 @@ class GenerationMemory:
         task_id: 当前生成任务.
         run_dir: 本轮独立运行目录.
         asset_root: 原业务制品根目录.
-        inputs: 已捕获的报告输入, 普通任务时为空.
+        inputs: 已捕获的报告或规划输入, 普通任务时为空.
     """
 
-    def __init__(self, state: BlackboardState, task_id: str, run_dir: Path, asset_root: Path, inputs: CapturedGenerationInputs | None) -> None:
+    def __init__(
+        self, state: BlackboardState, task_id: str, run_dir: Path, asset_root: Path, inputs: CapturedGenerationInputs | CapturedPlanningInputs | None
+    ) -> None:
         """固定允许访问的任务材料, 建立可回读引用."""
         self.store = VisualMemory(run_dir, task_id)
+        self._planning = isinstance(inputs, CapturedPlanningInputs)
         self.task_id, self.run_dir = task_id, run_dir
         self.candidates: dict[str, CandidateMaterials] = {}
         self.rendered_calls: dict[str, RenderHistoryReference] = {}
+        self.optimization_calls: dict[str, str] = {}
+        self.new_optimizations: set[str] = set()
         self.pending: dict[str, tuple[str, list[MaterialContent]]] = {}
         self.full_candidates: set[str] = set()
+        self.first_previews: list[str] = []
         self.latest: str | None = None
         self.failure: str | None = None
         self.read_count = 0
@@ -154,15 +161,21 @@ class GenerationMemory:
             resolved = target
         return self.store.register(resolved, kind=kind, label=label, source=source).id
 
-    def _inputs(self, records: TaskRecords, root: Path, inputs: CapturedGenerationInputs | None) -> str:
+    def _inputs(self, records: TaskRecords, root: Path, inputs: CapturedGenerationInputs | CapturedPlanningInputs | None) -> str:
         reference = Path(inputs.reference_path) if inputs is not None else root / records.target.reference_path
         reference_id = self._input(reference, "image", "reference")
+        report = None if isinstance(inputs, CapturedPlanningInputs) else inputs
         for candidate in _candidates(records):
-            self._candidate_input(candidate, root, inputs)
-        if inputs is not None:
-            self._report_inputs(inputs, reference)
+            self._candidate_input(candidate, root, report)
+        if isinstance(inputs, CapturedPlanningInputs):
+            if self.store.get(reference_id).sha256 != inputs.binding.reference_sha256:
+                msg = "固定规划参考图与捕获时的字节不一致"
+                raise ValueError(msg)
+            self._planning_inputs(inputs, reference)
+        elif report is not None:
+            self._report_inputs(report, reference)
         # 固定材料在模型启动前验证; 后续仍以已登记副本为准.
-        self.store.read(reference_id)
+        self.read_default(reference_id)
         if self.baseline is not None:
             baseline = self.candidates[self.baseline]
             self.store.read(baseline.code)
@@ -171,6 +184,24 @@ class GenerationMemory:
             if baseline.render_record is not None:
                 self.store.read(baseline.render_record)
         return reference_id
+
+    def _planning_inputs(self, inputs: CapturedPlanningInputs, reference: Path) -> None:
+        binding = asdict(inputs.binding)
+        del binding["schema_version"]
+        origin = MaterialOrigin(**binding)
+        previews = {item.preview_path: f"已验证局部片段 {index} 的真实预览" for index, item in enumerate(inputs.verified_snippets, start=1)}
+        if inputs.revision is not None and inputs.revision.preview_path is not None:
+            previews[inputs.revision.preview_path] = "本轮固定修订基线预览"
+        kinds: dict[str, MaterialKind] = {".glsl": "code", ".png": "image", ".json": "json"}
+        for filename in inputs.files:
+            path = Path(filename)
+            if path == reference:
+                continue
+            label = previews.get(filename) or f"规划资料 {path.parent.name}/{path.name}"
+            source = MaterialSource(type="input", task_id=self.task_id, role=label, origin=origin)
+            record = self.store.register(path, kind=kinds.get(path.suffix, "text"), label=label, source=source)
+            if filename in previews:
+                self.first_previews.append(record.id)
 
     def _candidate_input(self, candidate: CandidateRecord, root: Path, inputs: CapturedGenerationInputs | None) -> None:
         baseline = inputs.baseline if inputs is not None else None
@@ -223,18 +254,24 @@ class GenerationMemory:
             "status": "rendered" if error is None else "render_error",
             "error": error,
         }
+        render_record_id = None
         if parameter_path is not None:
+            render_record_id = self.store.register(parameter_path, kind="json", label=f"候选 {candidate_id} 的实际渲染参数", source=source).id
             payload["parameterized_render"] = json.loads(parameter_path.read_text(encoding="utf-8"))
+            payload["render_record_material_id"] = render_record_id
         stem = preview.stem if preview is not None else code.stem
         result_path = code.with_name(f"{stem}-render.json")
         result_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
         result_id = self.store.register(result_path, kind="json", label=f"候选 {candidate_id} 的渲染结果", source=source).id
-        self.candidates[candidate_id] = CandidateMaterials(code=code_id, preview=preview_id, result=result_id)
+        self.candidates[candidate_id] = CandidateMaterials(code=code_id, preview=preview_id, result=result_id, render_record=render_record_id)
         if error is None:
             self.latest = candidate_id
         else:
             self.failure = candidate_id
-        return {"code_material_id": code_id, "preview_material_id": preview_id, "result_material_id": result_id}
+        references = {"code_material_id": code_id, "preview_material_id": preview_id, "result_material_id": result_id}
+        if render_record_id is not None:
+            references["render_record_material_id"] = render_record_id
+        return references
 
     def bind_render(self, call_id: str, response: str) -> None:
         """将已执行工具调用与返回的真实材料 ID 关联."""
@@ -246,8 +283,31 @@ class GenerationMemory:
             code_material_id=payload["code_material_id"],
             result_material_id=payload["result_material_id"],
             preview_material_id=payload.get("preview_material_id"),
+            render_record_material_id=payload.get("render_record_material_id"),
             status=payload["status"],
         )
+
+    def bind_optimization(self, call_id: str, response: str) -> None:
+        """保留一次完整的优化反馈, 此后在请求历史中仅保留回看入口."""
+        payload = json.loads(response)
+        if "optimization_material_id" not in payload:
+            return
+        keys = (
+            "status",
+            "candidate_id",
+            "code_material_id",
+            "preview_material_id",
+            "result_material_id",
+            "render_record_material_id",
+            "optimization_material_id",
+        )
+        self.optimization_calls[call_id] = json.dumps({key: payload[key] for key in keys if key in payload}, ensure_ascii=False)
+        self.new_optimizations.add(call_id)
+
+    def record_optimization(self, path: Path) -> str:
+        """登记单次优化的测量结果及拐点材料引用."""
+        source = MaterialSource(type="output", task_id=self.task_id, operation="optimize_uniforms")
+        return self.store.register(path, kind="json", label=f"数值优化结果 {path.stem}", source=source).id
 
     def read_materials(self, items: list[ReadMaterialRequest], call_id: str) -> str:
         """逐项读取并为下一逻辑轮暂存实际内容, 返回简短回执."""
@@ -280,7 +340,7 @@ class GenerationMemory:
         return receipt
 
     def _default_ids(self) -> list[str]:
-        identities = [self.reference]
+        identities = [self.reference, *self.first_previews]
         current = self.latest or self.baseline
         if current is not None:
             material = self.candidates[current]
@@ -289,6 +349,10 @@ class GenerationMemory:
             failed = self.candidates[self.failure]
             identities.extend(identity for identity in (failed.code, failed.result) if identity is not None)
         return list(dict.fromkeys(identities))
+
+    def read_default(self, identity: str) -> MaterialContent:
+        """读取固定规划或当前候选, 不把主动回看的展开限制用于既有默认上下文."""
+        return self.store.read_required(identity) if self._planning else self.store.read(identity)
 
     def _mark_full(self, content: MaterialContent) -> None:
         record = content.record
@@ -313,16 +377,19 @@ class GenerationMemory:
         }
         blocks: list[str | dict[str, object]] = [{"type": "text", "text": json.dumps(payload, ensure_ascii=False, indent=2)}]
         for identity in defaults:
-            content = self.store.read(identity)
+            content = self.read_default(identity)
             blocks.extend(_blocks(content))
             self._mark_full(content)
-        views = self._read_views(set(defaults))
+        views = self._read_views(set(defaults), _completed_calls(messages, "read_materials"))
         context = HumanMessage(content=blocks, id=f"generation-context:{self.task_id}")
-        return [context, *project_history(messages, rendered_calls=self.rendered_calls, read_contents=views)]
+        archived = {key: value for key, value in self.optimization_calls.items() if key not in self.new_optimizations}
+        return [context, *project_history(messages, rendered_calls=self.rendered_calls, read_contents=views, optimization_receipts=archived)]
 
-    def _read_views(self, displayed: set[str]) -> dict[str, list[str | dict[str, object]]]:
+    def _read_views(self, displayed: set[str], completed: set[str]) -> dict[str, list[str | dict[str, object]]]:
         views: dict[str, list[str | dict[str, object]]] = {}
         for call_id, (receipt, contents) in self.pending.items():
+            if call_id not in completed:
+                continue
             blocks: list[str | dict[str, object]] = [{"type": "text", "text": receipt}]
             for content in contents:
                 if content.record.id in displayed:
@@ -337,6 +404,8 @@ class GenerationMemory:
     def consumed(self) -> None:
         """成功模型轮次之后释放临时读取内容并开始新的读取额度."""
         self.pending.clear()
+        self.first_previews.clear()
+        self.new_optimizations.clear()
         self.failure = None
         self.read_count = 0
 
@@ -344,5 +413,5 @@ class GenerationMemory:
         """交付前按材料身份校验所选源码与完整预览."""
         material = self.candidates[candidate_id]
         if material.preview is not None:
-            self.store.read(material.preview)
-        return self.store.read(material.code).text or ""
+            self.read_default(material.preview)
+        return self.read_default(material.code).text or ""

@@ -1,0 +1,76 @@
+.live-studio {min-height: 0;}
+.live-studio [hidden] {display: none !important;}
+#studio-active {display: flex; flex: 1; min-height: 0; flex-direction: column;}
+.live-studio-empty {display: grid; place-items: center; flex: 1; padding: 2rem; text-align: center;}
+.live-studio-empty h1 {font-size: 1.5rem;}
+.live-studio-empty p {color: var(--muted); margin: .65rem 0 1.2rem;}
+.live-studio .pipeline-bar {grid-template-columns: minmax(0, 1fr);}
+.live-studio .pipeline-meta {flex-wrap: wrap;}
+.live-studio #studio-budget, .live-studio #gate-budget {min-width: 0; white-space: normal;}
+.live-studio #studio-budget summary, .live-studio #gate-budget summary {cursor: pointer;}
+.live-studio #studio-budget[open] > div, .live-studio #gate-budget[open] > div {margin-block-start: .3em; color: var(--ink);}
+.live-studio .pipeline-ident {flex: 1; overflow: hidden;}
+.live-studio .pipeline-ident .badge {flex-shrink: 0;}
+.live-studio .drawer-header {justify-content: flex-start;}
+.live-studio .drawer-header [aria-pressed="true"] {color: var(--violet); border-color: var(--violet-border);}
+.live-studio .drawer-body {max-height: 360px;}
+.live-studio .io-grid {margin-top: .5rem;}
+.live-file {display: flex; align-items: center; gap: 6px; min-width: 0;}
+.live-file .file-row {flex: 1; min-width: 0;}
+.live-file .mono {overflow-wrap: anywhere; min-width: 0; text-align: left;}
+.live-file-group {min-width: 0;}
+.live-code {padding: 10px; max-height: 320px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.55 var(--mono); background: var(--well);}
+.live-studio #workflow-panel {display: grid; gap: 10px; overflow-wrap: anywhere;}
+.live-studio #workflow-panel .panel-heading {display: grid; gap: 6px;}
+.live-studio #workflow-panel h2, .live-studio #studio-passive h2 {font-size: 15px;}
+.live-studio #workflow-panel h3, .live-studio .drawer-body h3 {font-size: 13px; margin: 8px 0 4px;}
+.live-studio #workflow-panel p, #studio-state-note {font-size: 12px; color: var(--ink-2); white-space: pre-wrap;}
+.live-studio #workflow-panel .file-links {display: flex; flex-wrap: wrap; gap: 6px;}
+.live-studio #workflow-panel .file-links a {color: var(--blue);}
+.live-studio #workflow-panel .error {color: var(--red);}
+.live-studio #gate-form {display: grid; gap: 6px;}
+.live-studio #gate-form label {display: block; font-size: 12px; color: var(--ink-2); margin: 5px 0;}
+.live-studio #gate-form input, .live-studio #gate-form select, .live-studio #gate-form textarea {width: 100%; font: inherit;}
+.live-studio #gate-form textarea {font: 12px/1.45 var(--mono);}
+.live-studio #gate-form details {margin: 8px 0;}
+.live-studio #gate-budget {font: 11px/1.5 var(--mono); white-space: normal;}
+.live-studio #gate-comparison img {max-width: 100%; max-height: 200px; object-fit: contain;}
+.live-studio #gate-diagnosis {white-space: pre-wrap; font: 12px/1.5 var(--mono);}
+.live-studio #gate-submit {background: var(--violet); color: #14121b; border-radius: 6px; padding: 8px; font-weight: 650;}
+#studio-handoffs {display: flex; flex-wrap: wrap; gap: 5px;}
+.live-file-dialog {width: min(780px, 94vw); max-height: 85vh; margin: auto; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); color: var(--ink); padding: 0;}
+.live-file-dialog::backdrop {background: rgb(10 10 16 / 70%);}
+.live-file-dialog h2 {flex: 1; min-width:0; font-size: 14px; overflow-wrap: anywhere;}
+#studio-file-content {padding: 12px; overflow: auto; max-height: 68vh;}
+#studio-file-content .live-code {max-height: none;}
+#studio-file-content img {max-width: 100%; object-fit: contain;}
+@media (max-width:1120px) {
+  .live-studio.studio-shell {grid-template-columns: 190px minmax(0, 1fr);}
+  .live-studio .studio-split {grid-template-columns: minmax(0, 1fr) minmax(240px, 32%);}
+}
+@media (max-width:860px) {
+  .live-studio.studio-shell {display: flex; flex-direction: column; overflow-y: auto;}
+  .live-studio .studio-sidebar {position: static; width: auto; box-shadow: none; max-height: 180px; flex: 0 0 auto; border-bottom: 1px solid var(--line);}
+  .live-studio .studio-workspace, #studio-active, .live-studio .studio-split, .live-studio .studio-stage,
+  .live-studio .cockpit-col, .live-studio .cockpit-scroll {display: block; height: auto; min-height: auto; overflow: visible;}
+  .live-studio .studio-sidebar .sidebar-list {display: grid; grid-template-columns: repeat(auto-fit,minmax(145px,1fr));}
+  .live-studio .io-grid {grid-template-columns: minmax(0,1fr);}
+  .live-studio .cockpit-col {border-left: none;}
+}
+.live-structures {display: grid; grid-template-columns: repeat(auto-fit,minmax(150px,1fr)); gap: 6px; margin: 6px 0 12px;}
+.live-fact {padding: 6px 0; font-size:12px; border-bottom: 1px solid var(--line);}
+.live-fact p {color: var(--ink-2);}
+.live-code-compare {display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 10px;}
+.live-code-compare pre {width: 100%;}
+.live-studio #gate-checklist fieldset {margin: 5px 0; border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px;}
+.live-studio #gate-checklist label {display: flex; align-items: baseline; gap: 7px;}
+.live-studio #gate-checklist input[type="checkbox"] {width: auto; flex: 0 0 auto;}
+.live-studio #gate-checklist input[type="text"] {width: calc(100% - 90px); margin-right: 4px;}
+#studio-drawer-tabs {display: flex; align-items: center; flex-wrap: wrap; gap: 4px;}
+#studio-drawer-size {margin-left: auto;}
+.live-studio .studio-shell.nav-collapsed .studio-sidebar, .live-studio.nav-collapsed .studio-sidebar {visibility: hidden;}
+.live-studio.studio-shell.nav-collapsed {grid-template-columns: 0 minmax(0,1fr);}
+.live-studio .studio-split.cockpit-collapsed {grid-template-columns: minmax(0,1fr) 0;}
+@media (max-width:860px) {
+  .live-studio.studio-shell.nav-collapsed .studio-sidebar, .live-studio .studio-split.cockpit-collapsed .cockpit-col {display: none;}
+}

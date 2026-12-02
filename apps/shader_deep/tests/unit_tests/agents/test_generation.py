@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import base64
 import contextlib
 import io
 import json
+import os
 import sys
 import threading
 from dataclasses import replace
@@ -14,11 +16,14 @@ from unittest.mock import Mock, patch
 
 from langchain_core.tracers.context import collect_runs, tracing_v2_enabled
 from langsmith import Client
+from PIL import Image
 
 from shader_deep import cli
 from shader_deep.agents.generation.options import GenerationOptions
 from shader_deep.domain.blackboard import add_candidate, add_task
 from shader_deep.domain.tasks import CandidateRecord, TaskRecord
+from shader_deep.infrastructure.llm.budget import RequestBudget, TokenBalance, meter_requests
+from shader_deep.infrastructure.llm.client import build_model
 from shader_deep.rendering import RenderError
 from shader_deep.workflows.generation import GenerationIncompleteError, generate_shader, generate_task, run_generation
 from tests.unit_tests.agents.test_context import BASE_CODE, PNG
@@ -111,6 +116,31 @@ class GenerationTests(GenerationFixture):
         names = {item["function"]["name"] for item in self.requests[0]["tools"]}
         self.assertEqual(names, {"render_shader", "finish_shader", "stop_generation"})
 
+    def test_plain_generation_uses_the_same_reference_after_source_is_replaced(self) -> None:
+        reference = self.root / "reference.PNG"
+        expected = "data:image/png;base64," + base64.b64encode(reference.read_bytes()).decode("ascii")
+
+        def respond(request: dict[str, object]) -> dict[str, object]:
+            image = next(
+                block["image_url"]["url"]
+                for message in request["messages"]
+                if isinstance(message["content"], list)
+                for block in message["content"]
+                if block["type"] == "image_url"
+            )
+            self.assertEqual(image, expected)
+            if len(self.requests) == 1:
+                with Image.new("RGB", (2, 1), "blue") as replacement:
+                    replacement.save(reference)
+            return self.render_then_finish(request)
+
+        self.response = respond
+        outcome = run_generation(self.state, "G1", asset_root=self.root, options=self.options)
+        self.assertEqual((outcome.stop_reason, len(self.requests)), ("completed", 2))
+        snapshot = json.loads((outcome.run_dir / "run.json").read_text())
+        self.assertEqual(Path(snapshot["inputs"]["reference"]).read_bytes(), PNG)
+        self.assertNotEqual(reference.read_bytes(), PNG)
+
     def test_parameter_mode_reports_missing_spec_then_accepts_plain_shader(self) -> None:
         def respond(request: dict[str, object]) -> dict[str, object]:
             if not tool_results(request):
@@ -191,6 +221,56 @@ class GenerationTests(GenerationFixture):
         self.assertEqual(outcome.model_calls, 3)
         self.assertEqual(outcome.attempts, 0)
         self.assertEqual(ThreadBoundRenderer.renders, [])
+
+    def test_metered_glm_generation_can_request_a_full_shader_within_remaining_budget(self) -> None:
+        for available, ceiling in ((100_000, 65_536), (4096, 4096)):
+            self.requests.clear()
+            budget = RequestBudget(TokenBalance(available, None, 0, 0, 0, 0), None, lambda _balance: None)
+            with self.subTest(available=available), patch.dict(os.environ, {"MICU_MODEL": "glm-5.3-flash"}), meter_requests(budget):
+                outcome = run_generation(self.state, "G1", asset_root=self.root, options=self.options)
+            self.assertEqual(outcome.stop_reason, "completed")
+            self.assertEqual(self.requests[0]["max_completion_tokens"], ceiling)
+            self.assertEqual(budget.balance.output, available - 2)
+
+    def test_metered_generation_keeps_explicit_provider_ceiling(self) -> None:
+        budget = RequestBudget(TokenBalance(100_000, None, 0, 0, 0, 0), None, lambda _balance: None)
+        with patch.dict(os.environ, {"MICU_MODEL": "glm-5.3-flash"}), meter_requests(budget):
+            model = build_model().model_copy(update={"extra_body": {"max_tokens": 80_000}})
+            with patch("shader_deep.agents.generation.agent.build_model", return_value=model):
+                run_generation(self.state, "G1", asset_root=self.root, options=self.options)
+        self.assertEqual(self.requests[0]["max_completion_tokens"], 80_000)
+
+    def test_truncated_reply_neither_retries_nor_dispatches_even_parseable_tools(self) -> None:
+        self.response = lambda _request: {**self.call("render_shader", {"glsl_code": BASE_CODE}), "_fixture_finish_reason": "length"}
+        outcome = run_generation(self.state, "G1", asset_root=self.root, options=self.options)
+        self.assertEqual(len(self.requests), 1)
+        self.assertEqual(outcome.stop_reason, "blocked")
+        self.assertEqual(outcome.attempts, 0)
+        self.assertIsNone(outcome.selected_candidate)
+        record = json.loads((outcome.run_dir / "run.json").read_bytes())
+        blocked = record["blackboard"]["results"][f"{outcome.run_dir.name}-blocked"]
+        self.assertIn("输出上限", blocked["summary"])
+        self.assertEqual(blocked["recommendation"], "try_another_scheme")
+
+    def test_consecutive_empty_replies_stop_after_one_recovery_turn(self) -> None:
+        self.response = lambda _request: {"role": "assistant", "content": " "}
+        outcome = run_generation(self.state, "G1", asset_root=self.root, options=self.options)
+        self.assertEqual(outcome.stop_reason, "blocked")
+        self.assertEqual(outcome.model_calls, 2)
+        self.assertEqual(outcome.attempts, 0)
+        self.assertIn("工具调用配置", outcome.state["results"][f"{outcome.run_dir.name}-blocked"].summary)
+
+    def test_empty_replies_separated_by_a_render_can_finish(self) -> None:
+        def respond(request: dict[str, object]) -> dict[str, object]:
+            if len(self.requests) in {1, 3}:
+                return {"role": "assistant", "content": ""}
+            return self.render_then_finish(request)
+
+        self.response = respond
+        outcome = run_generation(self.state, "G1", asset_root=self.root, options=self.options)
+        self.assertEqual(outcome.stop_reason, "completed")
+        self.assertEqual(outcome.attempts, 1)
+        self.assertEqual(outcome.model_calls, 4)
 
     def test_render_attempt_limit_is_enforced_by_code(self) -> None:
         self.response = lambda _request: self.call("render_shader", {"glsl_code": BASE_CODE})

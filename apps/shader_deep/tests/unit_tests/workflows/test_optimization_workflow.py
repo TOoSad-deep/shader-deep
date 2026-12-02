@@ -6,12 +6,16 @@ import json
 import shutil
 import tempfile
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import TYPE_CHECKING
 from unittest.mock import patch
 
 from langchain_core.language_models.fake_chat_models import FakeListChatModel
+from langgraph.checkpoint.memory import InMemorySaver
+from langsmith import tracing_context
+from PIL import Image
 from pydantic import ValidationError
 
 from shader_deep.agents.generation.contracts import GenerationOutcome
@@ -28,6 +32,7 @@ from shader_deep.infrastructure.storage.planning_package import read_planning_pa
 from shader_deep.infrastructure.storage.review_package import read_review_package
 from shader_deep.infrastructure.storage.snapshots import write_snapshot
 from shader_deep.infrastructure.storage.vista import read_history_json, read_image
+from shader_deep.studio import graph as studio_graph
 from shader_deep.workflows.diagnosis import FindingDiagnosis, RevisionProposal
 from shader_deep.workflows.numeric_revision import NumericRevision
 from shader_deep.workflows.optimization_workflow import GateADecision, GateBDecision, advance_workflow, read_workflow, start_workflow
@@ -70,6 +75,136 @@ class OptimizationWorkflowTests(unittest.TestCase):
         self.enterContext(patch("shader_deep.workflows.optimization_workflow.stages.draft_scene_review_criteria", return_value=scene_task()))
         self.enterContext(patch("shader_deep.workflows.optimization_workflow.entry.run_generation_from_planning", side_effect=self.generate))
         self.enterContext(patch("shader_deep.workflows.review.entry._invoke", side_effect=self.accept_checks))
+
+    def test_workflow_observer_limits_unconfirmed_exposure_and_reports_a_truncated_response(self) -> None:
+        def truncated(_reference: Path, _request: str, *, options: AnalysisOptions, **_kwargs: object) -> AnalysisOutcome:
+            self.assertEqual((options.max_output_tokens, options.request_timeout_seconds, options.max_model_calls), (65_536, 240, 4))
+            directory = create_run_directory(options.output_dir)
+            write_snapshot(
+                directory / "result.json",
+                {"error": "ValueError: Analysis response reached output limit; no tools executed", "execution": {"model_calls": 1}},
+            )
+            return AnalysisOutcome(state=new_blackboard(), task_id="A1", summary_result=None, run_dir=directory, stop_reason="failed")
+
+        with (
+            patch.dict("os.environ", {"OPENROUTER_MODEL": "z-ai/glm-5.3-flash"}, clear=True),
+            patch("shader_deep.workflows.optimization_workflow.stages.run_analysis", side_effect=truncated),
+        ):
+            result = start_workflow(self.reference, _REQUEST, output_dir=self.root / "runs", max_model_calls=4)
+        self.assertEqual(result.phase, "blocked")
+        self.assertIn("观察模型的单次回复达到输出上限", result.reason or "")
+        self.assertEqual(result.remaining_model_calls, 3)
+
+    def test_truncated_plan_reports_remaining_workflow_budget(self) -> None:
+        def truncated(_observation: Path, _request: str, *, options: PlanningOptions, **_kwargs: object) -> PlanningOutcome:
+            directory = create_run_directory(options.output_dir)
+            model = workflow_model(FakeListChatModel(responses=["无完整用量回执"]))
+            model.invoke("规划请求")
+            return PlanningOutcome(
+                run_dir=directory,
+                report_dir=None,
+                status="failed",
+                error="ValueError: Planning response reached output limit; no tools executed",
+                execution={"model_calls": 1},
+            )
+
+        with patch("shader_deep.workflows.optimization_workflow.stages.run_planning", side_effect=truncated):
+            for budget, exhausted in [(58, True), (65_536, False)]:
+                with self.subTest(budget=budget):
+                    result = start_workflow(self.reference, _REQUEST, output_dir=self.root / "runs", max_output_tokens=budget)
+                    self.assertEqual(result.phase, "blocked" if exhausted else "gate_a")
+                    self.assertIsNone(result.planning_path)
+                    self.assertIn("规划模型的单次回复", result.reason)
+                    self.assertIn(f"全局剩余可分配输出额度 {result.remaining_output_tokens} token", result.reason)
+                    self.assertEqual(result.remaining_output_tokens == 0, exhausted)
+
+    def test_first_planning_call_limit_can_replan_from_published_observations(self) -> None:
+        def stop_plan(_observation: Path, _request: str, *, options: PlanningOptions, **_kwargs: object) -> PlanningOutcome:
+            return PlanningOutcome(
+                run_dir=create_run_directory(options.output_dir),
+                report_dir=None,
+                status="failed",
+                error="model_call_limit",
+                execution={"model_calls": 20},
+            )
+
+        with patch("shader_deep.workflows.optimization_workflow.stages.run_planning", side_effect=stop_plan):
+            first = start_workflow(self.reference, _REQUEST, output_dir=self.root / "runs")
+        self.assertEqual(first.phase, "gate_a")
+        self.assertIsNone(first.planning_path)
+        self.assertIsNone(first.criteria_path)
+        self.assertIn("重新规划", first.reason or "")
+        resumed = advance_workflow(Path(first.directory), GateADecision(action="replan", expected_revision=first.revision))
+        self.assertEqual(resumed.phase, "gate_a")
+        self.assertEqual(resumed.observation_path, first.observation_path)
+        self.assertEqual(resumed.observation_versions, first.observation_versions)
+        self.assertIsNotNone(resumed.planning_path)
+        self.assertIsNotNone(resumed.criteria_path)
+        self.assertLess(resumed.remaining_model_calls, first.remaining_model_calls)
+
+    def test_initial_connection_failure_offers_observation_retry_without_resetting_budget(self) -> None:
+        def disconnected(_reference: Path, _request: str, *, options: AnalysisOptions, **_kwargs: object) -> AnalysisOutcome:
+            directory = create_run_directory(options.output_dir)
+            write_snapshot(directory / "result.json", {"error": "OpenAIConnectionError: Connection error.", "execution": {"model_calls": 1}})
+            return AnalysisOutcome(state=new_blackboard(), task_id="A1", summary_result=None, run_dir=directory, stop_reason="failed")
+
+        with patch("shader_deep.workflows.optimization_workflow.stages.run_analysis", side_effect=disconnected):
+            first = start_workflow(self.reference, _REQUEST, output_dir=self.root / "runs")
+            exhausted = start_workflow(self.reference, _REQUEST, output_dir=self.root / "runs", max_model_calls=1)
+        self.assertEqual((exhausted.phase, exhausted.observation_retry_available), ("blocked", False))
+        self.assertEqual((first.phase, first.observation_retry_available), ("gate_a", True))
+        resumed = advance_workflow(Path(first.directory), GateADecision(action="retry_observation", expected_revision=first.revision))
+        self.assertEqual((resumed.phase, resumed.observation_retry_available), ("gate_a", False))
+        self.assertIsNotNone(resumed.criteria_path)
+        self.assertLess(resumed.remaining_model_calls, first.remaining_model_calls)
+        with self.assertRaisesRegex(ValueError, "initial model connection"):
+            advance_workflow(Path(first.directory), GateADecision(action="retry_observation", expected_revision=resumed.revision))
+
+    def test_studio_runs_real_stages_and_resumes_without_repeating_a_decision(self) -> None:
+        studio = self.root / "studio"
+        inputs = studio / "inputs"
+        inputs.mkdir(parents=True)
+        shutil.copyfile(self.reference, inputs / "reference.png")
+        self.enterContext(patch("shader_deep.studio._ROOT", studio))
+        self.enterContext(tracing_context(enabled=False))
+        graph = studio_graph.copy(update={"checkpointer": InMemorySaver()})
+        config = {"configurable": {"thread_id": "studio-main"}}
+        request = {"operation": {"action": "start", "reference_png": "reference.png", "request": _REQUEST}}
+        steps = list(graph.stream(request, config, stream_mode="updates"))
+        self.assertEqual(
+            [next(iter(step)) for step in steps], ["prepare_reference", "observe_reference", "plan_scene", "draft_review_criteria", "gate_a"]
+        )
+        run = studio / "workflows" / steps[-1]["gate_a"]["run_id"]
+        waiting = read_workflow(run)
+        self.assertEqual((waiting.phase, waiting.remaining_model_calls), ("gate_a", 97))
+        decision = {"action": "generate_scene", "sketch_id": "S1", "expected_revision": waiting.revision}
+        operation = {"operation": {"action": "advance", "run_id": run.name, "decision": decision}}
+        list(graph.stream(operation, config, stream_mode="updates", interrupt_before=["generate_shader"]))
+        pending = read_workflow(run)
+        self.assertEqual(pending.pending_stage, "generate_shader")
+        with self.assertRaisesRegex(ValueError, "still at generate_shader"):
+            advance_workflow(run, GateBDecision(action="accept", expected_revision=pending.revision))
+        generated = list(graph.stream(None, config, stream_mode="updates"))
+        self.assertEqual([next(iter(step)) for step in generated], ["generate_shader", "review_candidate", "gate_b"])
+        ready = read_workflow(run)
+        self.assertEqual((ready.phase, ready.remaining_model_calls, ready.pending_stage), ("gate_b", 94, None))
+        with self.assertRaisesRegex(ValueError, "state changed"):
+            advance_workflow(run, GateBDecision(action="accept", expected_revision=waiting.revision))
+        operation["operation"]["decision"] = {"action": "accept", "expected_revision": ready.revision}
+        accepted = list(graph.stream(operation, config, stream_mode="updates"))
+        self.assertEqual([next(iter(step)) for step in accepted], ["read_gate_decision", "gate_b", "deliver_shader"])
+        self.assertEqual(read_workflow(run).phase, "completed")
+        self.assertTrue((run / "delivery" / "shader.glsl").is_file())
+
+    def test_animated_reference_is_rejected_before_the_workflow_starts(self) -> None:
+        path = self.root / "animated.png"
+        with Image.new("RGB", (8, 8), "red") as first, Image.new("RGB", (8, 8), "blue") as second:
+            first.save(path, save_all=True, append_images=[second], duration=100)
+        runs = self.root / "runs"
+        with self.assertRaisesRegex(ValueError, "静态 PNG"):
+            start_workflow(path, _REQUEST, output_dir=runs)
+        self.assertFalse(runs.exists())
+        self.assertFalse(self.requested_revisions)
 
     def observe(
         self, _reference: Path, _request: str, *, options: AnalysisOptions, revision: AnalysisRevision | None, **_kwargs: object
@@ -149,6 +284,7 @@ class OptimizationWorkflowTests(unittest.TestCase):
             state = advance_workflow(root, GateBDecision(action="accept"))
         self.assertEqual(state.current_candidate.scope, "scene")
         self.assertEqual(state.current_candidate.time, 2.5)
+        self.assertTrue(generate.call_args.kwargs["options"].visual_memory)
         (snippet,) = generate.call_args.kwargs["verified_snippets"]
         self.assertEqual(snippet.binding.time, 2.5)
 
@@ -244,10 +380,200 @@ class OptimizationWorkflowTests(unittest.TestCase):
         self.assertEqual(compared.remaining_model_calls, start.remaining_model_calls - 6)
         chosen = compared.comparison_candidate_ids[1]
         ready = advance_workflow(root, GateADecision(action="select_comparison", candidate_id=chosen))
+        self.assertEqual((ready.comparison_path, ready.comparison_candidate_ids), (None, ()))
+        self.assertTrue((root / compared.comparison_path).is_file())
+        trace = [json.loads(line) for line in (root / "workflow-trace.jsonl").read_text().splitlines()]
+        selection = next(row for row in trace if row["event"] == "comparison_selected")
+        self.assertEqual((selection["comparison"], selection["candidate"]), (compared.comparison_path, chosen))
         self.assertEqual((ready.phase, ready.current_candidate.id, ready.alternative_index, ready.round), ("gate_b", chosen, 0, 1))
         self.assertEqual(ready.remaining_model_calls, compared.remaining_model_calls)
         accepted = advance_workflow(root, GateBDecision(action="accept"))
         self.assertEqual(accepted.phase, "completed")
+
+    def test_last_model_call_keeps_reviewed_scene_available_for_local_delivery(self) -> None:
+        start = start_workflow(self.reference, _REQUEST, output_dir=self.root / "runs", max_model_calls=6)
+        root = Path(start.directory)
+        ready = advance_workflow(root, GateADecision(action="generate_scene", sketch_id="S1"))
+        self.assertEqual((ready.phase, ready.remaining_model_calls), ("gate_b", 0))
+        self.assertIsNotNone(ready.current_candidate.review_sha256)
+        with self.assertRaisesRegex(ValueError, "模型额度已用尽"):
+            advance_workflow(root, GateBDecision(action="reroute", route="code_structure", reason="再试"))
+        done = advance_workflow(root, GateBDecision(action="accept", candidate_id=ready.current_candidate.id, expected_revision=ready.revision))
+        self.assertEqual((done.phase, done.request_attempts), ("completed", ready.request_attempts))
+        self.assertEqual((root / done.delivery_path / "preview.png").read_bytes(), (root / ready.current_candidate.preview_path).read_bytes())
+
+    def test_old_budget_stop_keeps_its_history_until_explicit_verified_delivery(self) -> None:
+        ready = self.generate_one()
+        root = Path(ready.directory)
+        reason = "Global token budget cannot fund another model request"
+        blocked = _save(
+            ready.model_copy(
+                update={
+                    "phase": "blocked",
+                    "revision": ready.revision + 1,
+                    "remaining_output_tokens": 0,
+                    "budget_stop": reason,
+                    "reason": reason,
+                }
+            )
+        )
+        self.assertEqual(read_workflow(root), blocked)
+        action = GateBDecision(action="accept", candidate_id=ready.current_candidate.id, expected_revision=blocked.revision)
+        source = root / ready.current_candidate.code_path
+        original = source.read_bytes()
+        source.write_bytes(original + b"// tampered")
+        with self.assertRaises(ValueError):
+            advance_workflow(root, action)
+        self.assertFalse((root / "delivery").exists())
+        source.write_bytes(original)
+        done = advance_workflow(root, action)
+        self.assertEqual((done.phase, done.remaining_output_tokens, done.request_attempts), ("completed", 0, ready.request_attempts))
+
+    def test_archived_reviewed_scene_is_not_reopened_by_budget_recovery(self) -> None:
+        ready = self.generate_one()
+        root = Path(ready.directory)
+        reason = "Global token budget cannot fund another model request"
+        _save(ready.model_copy(update={"remaining_output_tokens": 0, "budget_stop": reason}))
+        archived = advance_workflow(root, GateBDecision(action="archive", reason=reason))
+        self.assertEqual(read_workflow(root).phase, "blocked")
+        self.assertEqual(archived.reason, reason)
+
+    def test_low_comparison_budget_keeps_gate_a_available_for_a_single_plan(self) -> None:
+        decision = GateADecision.model_validate(
+            {"action": "compare_plans", "sketch_id": "S1", "comparison_plan": {"sketch_id": "S1", "alternative_index": 0}}
+        )
+        for remaining in (3, 4, 5):
+            with self.subTest(remaining=remaining):
+                start = start_workflow(self.reference, _REQUEST, output_dir=self.root / "runs", max_model_calls=remaining + 3)
+                root = Path(start.directory)
+                with self.assertRaisesRegex(ValueError, "至少需要 6 次"):
+                    advance_workflow(root, decision)
+                self.assertEqual(read_workflow(root), start)
+                self.assertEqual(list(root.glob("criteria-frozen-*.json")), [])
+                single = advance_workflow(root, GateADecision(action="generate_scene", sketch_id="S1"))
+                self.assertEqual(single.current_candidate.verdict, "no_major_issue_observed")
+
+        start = start_workflow(self.reference, _REQUEST, output_dir=self.root / "runs", max_model_calls=9)
+        with (
+            patch("shader_deep.workflows.generation_comparison._run_session", side_effect=self.compared_render),
+            patch("shader_deep.workflows.generation_comparison.build_model", return_value=SimpleNamespace(model_name="offline")),
+        ):
+            full = advance_workflow(Path(start.directory), decision)
+        self.assertEqual((full.remaining_model_calls, len(full.comparison_candidate_ids)), (0, 2))
+        self.assertEqual(full.phase, "gate_a")
+        root = Path(full.directory)
+        with self.assertRaisesRegex(ValueError, "选择|归档"):
+            advance_workflow(root, GateADecision(action="replan"))
+        chosen = full.comparison_candidate_ids[1]
+        ready = advance_workflow(root, GateADecision(action="select_comparison", candidate_id=chosen))
+        self.assertEqual((ready.phase, ready.current_candidate.id, ready.remaining_model_calls), ("gate_b", chosen, 0))
+        self.assertEqual(ready.request_attempts, full.request_attempts)
+        final = advance_workflow(root, GateBDecision(action="accept", candidate_id=chosen, reason="确认流程交付"))
+        self.assertEqual(final.phase, "completed")
+        self.assertEqual(final.request_attempts, full.request_attempts)
+        self.assertEqual((root / final.delivery_path / "preview.png").read_bytes(), (root / ready.current_candidate.preview_path).read_bytes())
+
+    def test_interrupted_switch_to_a_new_plan_cannot_deliver_the_previous_candidate(self) -> None:
+        ready = self.generate_one()
+        root = Path(ready.directory)
+        previous = ready.current_candidate
+        advance_workflow(root, GateBDecision(action="reroute", route="planning_limit", reason="改用备选方法"))
+        with (
+            patch("shader_deep.workflows.optimization_workflow.entry._start_generation", side_effect=KeyboardInterrupt),
+            self.assertRaises(KeyboardInterrupt),
+        ):
+            advance_workflow(root, GateADecision(action="generate_scene", sketch_id="S1", alternative_index=0))
+        switched = read_workflow(root)
+        self.assertEqual((switched.phase, switched.alternative_index, switched.current_candidate), ("gate_b", 0, None))
+        with self.assertRaises(ValueError):
+            advance_workflow(root, GateBDecision(action="accept", candidate_id=previous.id))
+        # 已落盘的旧版中断快照仍可能指向上一方案, 即使同时提供正确的状态版本和候选 ID 也不能交付.
+        legacy = _save(switched.model_copy(update={"current_candidate": previous}))
+        with self.assertRaises(ValueError):
+            advance_workflow(root, GateBDecision(action="accept", expected_revision=legacy.revision, candidate_id=previous.id))
+        self.assertFalse((root / "delivery").exists())
+        restored = advance_workflow(root, GateBDecision(action="rollback", candidate_id=previous.id))
+        self.assertEqual(restored.planning_path, previous.planning_path)
+        self.assertEqual(advance_workflow(root, GateBDecision(action="accept", candidate_id=previous.id)).phase, "completed")
+
+    def test_retry_diagnosis_uses_existing_review_and_stops_at_manual_gate(self) -> None:
+        def mismatch(session: ReviewSession, _usage: object) -> None:
+            session.model_calls = 1
+            finding = CheckFinding(region="圆内", reference_observation="暗", rendered_observation="亮", severity="major", impact="颜色方向相反")
+            answers = tuple(
+                CheckAnswer(check_id=row.check_id, rationale="已对照双图", findings=(finding,) if i == 0 else ())
+                for i, row in enumerate(session.checks)
+            )
+            session.finish("候选需要修订", answers=answers)
+
+        self.enterContext(patch("shader_deep.workflows.review.entry._invoke", side_effect=mismatch))
+        ready = start_workflow(self.reference, _REQUEST, output_dir=self.root / "runs")
+        root = Path(ready.directory)
+        target = "shader_deep.workflows.optimization_workflow.candidates.run_diagnosis"
+        with patch(target, side_effect=ValueError("归因未覆盖问题")):
+            failed = advance_workflow(root, GateADecision(action="generate_scene", sketch_id="S1"))
+        candidate = failed.current_candidate
+        self.assertEqual((failed.phase, candidate.diagnosis_path), ("gate_b", None))
+        package = read_review_package(root / candidate.review_path)
+        issue = package.report.action_summary.major_issues[0]
+        item = FindingDiagnosis(issue_id=issue.id, source_ref="F8", route="code_structure", evidence=("同区域差异",), target="核对圆盘颜色")
+        proposal = RevisionProposal(review_sha256=package.content_sha256, items=(item,), protected_regions=(), model_calls=1)
+        decision = GateBDecision(action="retry_diagnosis", candidate_id=candidate.id, expected_revision=failed.revision)
+        with patch(target, return_value=proposal):
+            repaired = advance_workflow(root, decision)
+        self.assertEqual((repaired.round, repaired.remaining_model_calls), (failed.round, failed.remaining_model_calls - 1))
+        self.assertEqual((repaired.current_candidate.id, repaired.current_candidate.review_sha256), (candidate.id, package.content_sha256))
+        self.assertTrue((root / repaired.current_candidate.diagnosis_path).is_file())
+        with self.assertRaisesRegex(ValueError, "缺少归因"):
+            advance_workflow(root, GateBDecision(action="retry_diagnosis", candidate_id=candidate.id))
+
+    def test_retry_review_uses_the_same_candidate_frame_criteria_and_remaining_budget(self) -> None:
+        start = start_workflow(self.reference, _REQUEST, output_dir=self.root / "runs", time=2.5, max_rounds=1)
+        root = Path(start.directory)
+
+        def interrupted(session: ReviewSession, _usage: object) -> None:
+            session.model_calls = 1
+            msg = "temporary review failure"
+            raise RuntimeError(msg)
+
+        with patch("shader_deep.workflows.review.entry._invoke", side_effect=interrupted):
+            failed = advance_workflow(root, GateADecision(action="generate_scene", sketch_id="S1"))
+        original = failed.current_candidate
+        self.assertIsNone(original.review_path)
+        self.assertIn("temporary review failure", failed.reason)
+        retry = GateBDecision(action="retry_review", candidate_id=original.id, expected_revision=failed.revision)
+        with patch("shader_deep.workflows.optimization_workflow.entry.run_generation_from_planning") as generation:
+            reviewed = advance_workflow(root, retry)
+        generation.assert_not_called()
+        current = reviewed.current_candidate
+        self.assertEqual((current.id, current.time, current.preview_sha256), (original.id, 2.5, original.preview_sha256))
+        report = read_review_package(root / current.review_path)
+        self.assertEqual(report.source.workflow_criteria.criteria_sha256, original.criteria_sha256)
+        self.assertEqual(report.source.request.conditions.rendered_time, current.time)
+        self.assertEqual((reviewed.remaining_model_calls, reviewed.round, reviewed.reason), (failed.remaining_model_calls - 1, 1, None))
+        with self.assertRaisesRegex(ValueError, "缺少正式评审"):
+            advance_workflow(root, GateBDecision(action="retry_review", candidate_id=original.id))
+        self.assertEqual(read_workflow(root), reviewed)
+        self.assertEqual(advance_workflow(root, GateBDecision(action="accept", candidate_id=current.id)).phase, "completed")
+
+    def test_explicit_numeric_parameters_require_manual_numeric_route_and_valid_specs(self) -> None:
+        for action, route in (("accept", None), ("revise", None), ("reroute", "code_structure")):
+            with self.subTest(action=action, route=route), self.assertRaisesRegex(ValidationError, "显式参数仅用于人工改派数值调参"):
+                GateBDecision(action=action, route=route, reason="检查后圆亮度", parameter_names=("u_gain",))
+        ready = self.generate_one()
+        root = Path(ready.directory)
+        decision = GateBDecision(action="reroute", route="numeric_tuning", reason="检查后圆亮度", parameter_names=("u_missing",))
+        with self.assertRaisesRegex(ValueError, "候选未声明参数: u_missing"):
+            advance_workflow(root, decision)
+        self.assertEqual(read_workflow(root), ready)
+
+    def test_observation_reroute_requests_existing_observation_ids(self) -> None:
+        ready = self.generate_one()
+        root = Path(ready.directory)
+        decision = GateBDecision(action="reroute", route="observation_error", reason="复核整图要求", disputed_ids=("user_requirement",))
+        with self.assertRaisesRegex(ValueError, "disputed_ids.*E/F/R"):
+            advance_workflow(root, decision)
+        self.assertEqual(read_workflow(root), ready)
 
     def test_gate_comparison_reuses_only_snippets_common_to_both_choices(self) -> None:
         package = read_planning_package(self.fixture)
@@ -281,7 +607,7 @@ class OptimizationWorkflowTests(unittest.TestCase):
             (snippet,) = invocation.kwargs["inputs"].verified_snippets
             self.assertEqual(json.loads(snippet.metadata_json)["binding"]["target_ids"], ["F8"])
 
-    def test_token_exhaustion_archives_the_reviewed_sibling_from_a_parallel_comparison(self) -> None:
+    def test_token_exhaustion_preserves_the_reviewed_sibling_from_a_parallel_comparison(self) -> None:
         def render(
             state: object, task: str, root: Path, options: object, *, run_dir: Path, inputs: CapturedPlanningInputs, **_kwargs: object
         ) -> GenerationOutcome:
@@ -302,13 +628,19 @@ class OptimizationWorkflowTests(unittest.TestCase):
         ):
             advance_workflow(root, decision)
         archived = read_workflow(root)
-        self.assertEqual((archived.phase, archived.remaining_output_tokens, archived.request_attempts), ("blocked", 0, 1))
+        self.assertEqual((archived.phase, archived.remaining_output_tokens, archived.request_attempts), ("gate_a", 0, 1))
         self.assertEqual(archived.comparison_candidate_ids, (archived.best_candidate.id,))
         record = json.loads((root / archived.comparison_path).read_bytes())
         self.assertIn("ModelBudgetExhaustedError", record["items"][1]["error"])
         best = archived.best_candidate
         self.assertEqual(read_review_package(root / best.review_path).content_sha256, best.review_sha256)
         self.assertEqual(read_history_json(root, archived.vista_history_record)["best_candidate"], best.id)
+        with self.assertRaisesRegex(ValueError, "reviewed candidate"):
+            advance_workflow(root, GateADecision(action="select_comparison", candidate_id="failed-alternative"))
+        ready = advance_workflow(root, GateADecision(action="select_comparison", candidate_id=best.id))
+        self.assertEqual(ready.phase, "gate_b")
+        final = advance_workflow(root, GateBDecision(action="accept", candidate_id=best.id, reason="接受已评审整图"))
+        self.assertEqual((final.phase, final.request_attempts), ("completed", 1))
 
     def test_explicit_scene_stop_archives_its_reason_while_a_render_limit_returns_to_gate_b(self) -> None:
         for reason, phase in (("blocked", "blocked"), ("attempt_limit", "gate_b")):
@@ -357,7 +689,7 @@ class OptimizationWorkflowTests(unittest.TestCase):
                 )
                 self.assertTrue((root / "workflow-trace.jsonl").read_bytes().startswith(prior_trace))
                 archived = advance_workflow(root, GateADecision(action="archive", reason=state.reason))
-                with self.assertRaisesRegex(ValueError, "unfrozen first criteria"):
+                with self.assertRaisesRegex(ValueError, "unfrozen criteria.*invalid model output"):
                     advance_workflow(root, retry)
                 self.assertEqual(archived, read_workflow(root))
 
@@ -396,6 +728,25 @@ class OptimizationWorkflowTests(unittest.TestCase):
             (trace[-1]["event"], trace[-1]["previous_draft"], trace[-1]["new_draft"], trace[-1]["reason"]),
             ("criteria_redrafted", state.criteria_path, ready.criteria_path, reason),
         )
+
+    def test_gate_a_redraft_rejects_a_plan_bound_to_another_request_before_spending_budget(self) -> None:
+        request = read_planning_package(self.fixture).source.request
+        draft = scene_task().model_copy(update={"requirements": request})
+        generator = "shader_deep.workflows.optimization_workflow.stages.draft_scene_review_criteria"
+        with patch(generator, return_value=draft):
+            state = start_workflow(self.reference, request, output_dir=self.root / "runs", max_model_calls=10)
+        root = Path(state.directory)
+        plan_path = root / state.planning_path
+        original = root / "original-plan"
+        shutil.move(plan_path, original)
+        plan = read_planning_package(original)
+        other_request = replace(plan.source, request="不同的用户请求")
+        write_planning_package(plan_path, other_request, plan.report)
+        choice = GateADecision(action="retry_criteria", reason="加入明确的验收描述")
+        with patch(generator) as organize, self.assertRaisesRegex(ValueError, "original reference, observation and planning package"):
+            advance_workflow(root, choice)
+        organize.assert_not_called()
+        self.assertEqual(read_workflow(root), state)
 
     def test_criteria_retry_recovers_invalid_model_sources_and_regions(self) -> None:
         request = read_planning_package(self.fixture).source.request
@@ -462,6 +813,10 @@ class OptimizationWorkflowTests(unittest.TestCase):
         self.assertEqual(read_history_json(root, history["previous"])["phase"], "gate_b")
         image, shader, render = read_image(root / "vista", accepted.best_candidate.vista_record)
         self.assertEqual((image, shader), ((delivery / "preview.png").read_bytes(), (delivery / "shader.glsl").read_bytes()))
+        replay = json.loads((delivery / "acceptance.json").read_text())["render"]
+        self.assertEqual((replay["width"], replay["height"], replay["time"]), (ready.width, ready.height, render["time"]))
+        self.assertEqual((delivery / replay["shader"]).read_bytes(), shader)
+        self.assertEqual(json.loads((delivery / replay["uniforms"]).read_text()), render["uniforms"])
         self.assertEqual(render, {"time": 0.0, "uniforms": {"u_gain": 0.75}})
         review = read_history_json(root, accepted.best_candidate.vista_review_record)
         self.assertEqual(review["verdict"], "no_major_issue_observed")
@@ -816,3 +1171,12 @@ class OptimizationWorkflowTests(unittest.TestCase):
             advance_workflow(root, choice)
         (snippet,) = generate.call_args.kwargs["verified_snippets"]
         self.assertEqual(snippet.binding.target_ids, ("F8",))
+
+    def test_stage_error_on_last_model_call_blocks_workflow_instead_of_stranding_gate(self) -> None:
+        ready = self.generate_one()
+        root = Path(ready.directory)
+        _save(ready.model_copy(update={"remaining_model_calls": 1}))
+        with patch("shader_deep.workflows.optimization_workflow.entry.run_generation_from_planning", side_effect=RuntimeError("模型响应中断")):
+            result = advance_workflow(root, GateBDecision(action="reroute", route="code_structure", reason="修订结构"))
+        self.assertEqual((result.phase, result.remaining_model_calls, result.inflight), ("blocked", 0, None))
+        self.assertIn("budget exhausted", result.reason or "")

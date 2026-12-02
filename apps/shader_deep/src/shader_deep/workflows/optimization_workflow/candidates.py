@@ -18,7 +18,7 @@ from shader_deep.workflows.optimization_workflow.history import archive_render, 
 from shader_deep.workflows.optimization_workflow.stages import _calls, _read_frozen
 from shader_deep.workflows.optimization_workflow.storage import _fingerprint, _relative
 from shader_deep.workflows.review import run_workflow_review
-from shader_deep.workflows.review.options import ReviewOptions
+from shader_deep.workflows.review.options import DEFAULT_REVIEW_CALLS
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -28,8 +28,6 @@ if TYPE_CHECKING:
     from shader_deep.infrastructure.storage.review_package import ReviewPackage
     from shader_deep.workflows.optimization_workflow.contracts import WorkflowState
     from shader_deep.workflows.optimization_workflow.stages import _Context
-
-_REVIEW_CALLS = 3
 
 
 def _candidate(
@@ -217,7 +215,9 @@ def _issue_keys(package: ReviewPackage) -> dict[str, str]:
     return keys
 
 
-def _review_findings(context: _Context, candidate: WorkflowCandidate, package: ReviewPackage) -> WorkflowCandidate:
+def _review_findings(
+    context: _Context, candidate: WorkflowCandidate, package: ReviewPackage, *, numeric_baseline: WorkflowCandidate | None = None
+) -> WorkflowCandidate:
     report = package.report
     keys = _issue_keys(package)
     major = tuple(keys[item.id] for item in report.action_summary.major_issues)
@@ -225,6 +225,7 @@ def _review_findings(context: _Context, candidate: WorkflowCandidate, package: R
     correct = {item.check_id for item in report.check_answers or () if not item.findings and item.unassessed_reason is None}
     matching = tuple(f"{item.source_ref or 'user_requirement'}:{item.check_id}" for item in report.criteria.checks if item.check_id in correct)
     previous = _base_best(context, candidate)
+    expected = dict.fromkeys(key for baseline in (previous, numeric_baseline) if baseline is not None for key in baseline.matched_checks)
     return candidate.model_copy(
         update={
             "review_path": _relative(context.directory, package.directory),
@@ -236,7 +237,7 @@ def _review_findings(context: _Context, candidate: WorkflowCandidate, package: R
             "remaining_issues": pending,
             "evidence_gaps": {key: gap.kind for key, gap in package.evidence_gaps.items()},
             "minor_issue_count": report.action_summary.minor_issue_count,
-            "regressions": tuple(item for item in previous.matched_checks if item not in matching) if previous is not None else (),
+            "regressions": tuple(key for key in expected if key not in matching),
         }
     )
 
@@ -256,24 +257,31 @@ def _resampling(package: ReviewPackage) -> tuple[bool, tuple[PixelRegion, ...]] 
 
 
 def _review_once(
-    context: _Context, candidate: WorkflowCandidate, criteria: BoundReviewCriteria, *, expand: bool, samples: tuple[PixelRegion, ...] = ()
+    context: _Context,
+    candidate: WorkflowCandidate,
+    criteria: BoundReviewCriteria,
+    *,
+    expand: bool,
+    samples: tuple[PixelRegion, ...] = (),
+    numeric_baseline: WorkflowCandidate | None = None,
 ) -> tuple[WorkflowCandidate, ReviewPackage | None]:
     record = _material(context, candidate)
     manifest, _ = context.observation()
     outcome = context.invoke(
         "review expansion" if expand or samples else "review",
-        _REVIEW_CALLS,
+        DEFAULT_REVIEW_CALLS,
         lambda calls: run_workflow_review(
             context.reference(),
             Path(record.preview_path or ""),
             criteria,
-            options=ReviewOptions(max_model_calls=calls, output_dir=context.directory / "review"),
+            options=context.review_options(calls=calls, output_dir=context.directory / "review"),
             reference_measurements=manifest.reference_measurements,
             optimization_regions=candidate.optimization_regions,
             source=ReviewSource(candidate_id=candidate.id, run_id=Path(candidate.run_path).name),
             expand_views=expand,
             resample_regions=samples,
             rendered_time=candidate.time,
+            model=context.model,
         ),
         lambda outcome, reserv: _calls(outcome.execution.get("model_calls"), reserv),
     )
@@ -281,19 +289,23 @@ def _review_once(
         context.update(reason=outcome.error or f"Review ended {outcome.status}; see {_relative(context.directory, outcome.run_dir)}")
         return candidate, None
     package = read_review_package(outcome.report_dir)
-    result = _review_findings(context, candidate, package)
+    result = _review_findings(context, candidate, package, numeric_baseline=numeric_baseline)
     _save_candidate(context, result)
+    if context.state.reason is not None:
+        context.update(reason=None)
     return result, package
 
 
-def _review(context: _Context, candidate: WorkflowCandidate) -> WorkflowCandidate:
+def _review(context: _Context, candidate: WorkflowCandidate, *, numeric_baseline: WorkflowCandidate | None = None) -> WorkflowCandidate:
     criteria = candidate.probe.criteria if candidate.probe is not None else _read_frozen(context)
-    candidate, package = _review_once(context, candidate, criteria, expand=False)
-    return _supplement_review(context, candidate, package)
+    candidate, package = _review_once(context, candidate, criteria, expand=False, numeric_baseline=numeric_baseline)
+    return _supplement_review(context, candidate, package, numeric_baseline=numeric_baseline)
 
 
-def _supplement_review(context: _Context, candidate: WorkflowCandidate, package: ReviewPackage | None) -> WorkflowCandidate:
-    if package is None or candidate.supplemented_review_path is not None:
+def _supplement_review(
+    context: _Context, candidate: WorkflowCandidate, package: ReviewPackage | None, *, numeric_baseline: WorkflowCandidate | None = None
+) -> WorkflowCandidate:
+    if package is None or candidate.supplemented_review_path is not None or (numeric_baseline is not None and candidate.regressions):
         return candidate
     repair = _resampling(package)
     if repair is not None and context.state.remaining_model_calls:
@@ -301,7 +313,7 @@ def _supplement_review(context: _Context, candidate: WorkflowCandidate, package:
         criteria = candidate.probe.criteria if candidate.probe is not None else _read_frozen(context)
         candidate = candidate.model_copy(update={"supplemented_review_path": _relative(context.directory, package.directory)})
         _save_candidate(context, candidate)
-        candidate, _ = _review_once(context, candidate, criteria, expand=expand, samples=samples)
+        candidate, _ = _review_once(context, candidate, criteria, expand=expand, samples=samples, numeric_baseline=numeric_baseline)
     return candidate
 
 

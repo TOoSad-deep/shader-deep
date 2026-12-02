@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import re
 from typing import TYPE_CHECKING, Annotated, Self
 
 from langchain_core.exceptions import OutputParserException
@@ -25,8 +26,10 @@ from shader_deep.domain.visual_review import (
     ReviewRequest,
     Text,
 )
+from shader_deep.infrastructure.llm.budget import budget_active
 from shader_deep.infrastructure.llm.client import build_model
 from shader_deep.infrastructure.llm.messages import _message
+from shader_deep.infrastructure.llm.transport import invoke_with_transport_retry
 from shader_deep.infrastructure.storage.observation_package import read_observation_package
 from shader_deep.infrastructure.storage.planning_inputs import package_asset, reference_size
 
@@ -48,7 +51,10 @@ ORGANIZER_PROMPT = (
     "例如输入中的 F7 若描述圆形且能看见轮廓, 对应字段可填 "
     '"shape":{"checks":[{"check":"圆的外轮廓连续闭合","source_ref":"F7","region":null,"tolerance":null}]}。'
     "实际提交时使用这张图的事实和输入已有的 E/F/R ID。直接来自用户的要求可用 user_requirement。"
-    "region 为原图左上原点、右下不含的像素矩形, 无法定位填 null。tolerance 仅取用户已给定的容差, 其余填 null。"
+    "check 先写对象与属性, 要求独立对照原图和渲染。例如比较两图中每层弧线沿法向的宽度、两端点的位置。"
+    "观察文本中的坐标、宽度、角度、RGB 等均可能是估计, 不把估计或自行设置的容差写成验收标准。"
+    "用户确实给出具体数值时, 可直接复制整条要求作为 check。tolerance 仅逐字复制用户给出的容差要求, 含对象、方向及单位; 否则填 null。"
+    "region 只用于定位取样区, 为原图左上原点、右下不含的矩形, 无法定位填 null。"
     "某维没有适用检查时只写具体 reason, 例如仅有单个物体时可填 "
     '"relations":{"reason":"画面只有一个独立物体, 没有遮挡或相邻关系可比"}。'
     "每个字段都需写完整的可核查要求或具体排除理由。"
@@ -207,9 +213,73 @@ def draft_scene_review_criteria(
     return criteria
 
 
+# 只识别明确的量测语法。数量、源 ID、版本号及 3D 等标签仍按原文比较。
+_NUMBER = r"[+-]?\d+(?:\.\d+)?"
+_SERIES = rf"{_NUMBER}(?:\s*(?:→|~|\uFF5E|/|至|-)\s*{_NUMBER})*"
+_TRIPLE = rf"{_NUMBER}\s*[,，]\s*{_NUMBER}(?:\s*[,，]\s*{_NUMBER}){{0,2}}"  # noqa: RUF001  # 识别全角坐标分隔符.
+_MEASUREMENT = re.compile(
+    rf"(?P<color>\#[a-f0-9]{{3}}(?:[a-f0-9]{{3}}(?:[a-f0-9]{{2}})?)?(?![a-f0-9])|rgba?\s*[≈=:(（]*\s*{_TRIPLE}[)）]?)"  # noqa: RUF001
+    rf"|(?P<point>[（(]\s*(?:约\s*)?{_TRIPLE}\s*[）)])"  # noqa: RUF001  # 左右括号保留中英文位置表示.
+    rf"|(?P<axis>(?<![a-z0-9_])[xy])\s*[≈=]?\s*{_SERIES}"
+    rf"|(?P<value>{_SERIES})\s*(?P<unit>px|pixels?|像素|°|度|[%％])",  # noqa: RUF001  # 识别全角百分号.
+    flags=re.IGNORECASE,
+)
+_ASSERTION = re.compile(rf"[±≤≥≈=<>]+\s*{_SERIES}|(?:大?约)\s*{_NUMBER}(?:\s*(?:→|~|/|至|-)\s*{_NUMBER})+")
+_CLAUSE_END = re.compile(r"[。！？;；!?\n]+|\.(?=\s|$)|[，,](?!\s*[-+]?\d)")  # noqa: RUF001  # 核对原文, 须支持全角标点与数值元组.
+
+
+def _request_clauses(request: str) -> set[str]:
+    """仅认可完整原句或以显式标点分隔的完整要求, 防止在数字或否定词内部命中."""
+    return {part.strip() for part in [request, *_CLAUSE_END.split(request)] if part.strip()}
+
+
+def _compare_value(match: re.Match[str]) -> str:
+    if match["color"] is not None:
+        return "[两图取色值]"
+    if match["point"] is not None:
+        return "[两图坐标]"
+    if match["axis"] is not None:
+        return match["axis"] + "[两图坐标]"
+    return f"[两图实测值,{match['unit']}]"
+
+
+def _reference_check(check: str, claims: set[str]) -> str:
+    """保留对象、数量、方向及限定语, 仅将无出处的测量表达转为双图测量."""
+    if check in claims:
+        return check
+    # 先处理有单位的量测和坐标。残留的显式比较式/估值包含裸数时也不沿用。
+    pieces = []
+    for original in re.split(f"({_CLAUSE_END.pattern})", check):
+        part = original
+        if part.strip() not in claims:
+            part = _MEASUREMENT.sub(_compare_value, part)
+            part = _ASSERTION.sub("[两图实测值]", part)
+            part = re.sub(r"(?:大?约|[±≤≥≈=<>]+)\s*(?=\[两图)", "", part)
+        pieces.append(part)
+    compared = "".join(pieces)
+    return f"分别对照参考图与候选: {compared}" if compared != check else check
+
+
+def _ground_draft(draft: SceneCriteriaDraft, request: str) -> SceneCriteriaDraft:
+    """仅处理新生成的标准; 人工门禁输入及从磁盘载入的冻结标准保持原义."""
+    dimensions = []
+    labels = {}
+    claims = _request_clauses(request)
+    for row in draft.dimensions:
+        raw = tuple(_reference_check(check, claims) for check in row.required_checks)
+        # 多个不同的估计值有可能指向同一种比较; 保留每项各自的来源与采样区绑定。
+        checks = tuple(f"{check} [核查项 {i}]" if raw.count(check) > 1 else check for i, check in enumerate(raw, 1))
+        labels.update({(row.id, old): new for old, new in zip(row.required_checks, checks, strict=True)})
+        tolerances = tuple(text for text in row.tolerances if text in claims)
+        dimensions.append(row.model_copy(update={"required_checks": checks, "tolerances": tolerances}))
+    regions = tuple(item.model_copy(update={"check": labels[item.dimension, item.check]}) for item in draft.required_regions)
+    return SceneCriteriaDraft(dimensions=tuple(dimensions), required_regions=regions)
+
+
 def _compile_criteria(
     draft: SceneCriteriaDraft, request: str, previous: ReviewRequest | None, affected: set[str], width: int, height: int
 ) -> ReviewRequest:
+    draft = _ground_draft(draft, request)
     if previous is not None:
         return _merge_criteria(previous, draft, affected, width, height)
     return ReviewRequest(
@@ -283,7 +353,8 @@ def _scene_coverage(regions: tuple[RequiredRegion, ...], width: int, height: int
 def _organize(model: BaseChatModel, message: HumanMessage) -> SceneCriteriaDraft:
     options = {"method": "function_calling", "strict": True} if isinstance(model, ChatOpenAI) else {}
     runner = model.with_structured_output(convert_to_openai_tool(_SceneCriteriaSlots, strict=True), **options)
-    output = runner.invoke([SystemMessage(content=ORGANIZER_PROMPT), message])
+    messages = [SystemMessage(content=ORGANIZER_PROMPT), message]
+    output = invoke_with_transport_retry(lambda: runner.invoke(messages), max_retries=2 if budget_active() else 0)
     if isinstance(output, dict) and "dimensions" in output:
         # 既有离线模型或旧集成返回的逐维合同仍须通过原有完整校验.
         return SceneCriteriaDraft.model_validate(output)
@@ -348,6 +419,9 @@ def derive_local_review_request(
         reference_region=target_region,
         rendered_region=target_region,
         conditions=scene.conditions,
+        samples=tuple(
+            sample for sample in scene.samples if target_region.covers(sample.reference_region) and target_region.covers(sample.rendered_region)
+        ),
         coverage=coverage,
     )
 

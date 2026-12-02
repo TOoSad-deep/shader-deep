@@ -3,11 +3,18 @@
 from __future__ import annotations
 
 import os
+from typing import TYPE_CHECKING
 
 from langchain_openai import ChatOpenAI
 
 from shader_deep.infrastructure.llm.budget import BudgetChatOpenAI, budget_active
 from shader_deep.infrastructure.llm.openrouter import OpenRouterChatOpenAI, is_openrouter
+
+if TYPE_CHECKING:
+    from langchain_core.language_models import BaseChatModel
+
+GLM_WORKFLOW_REQUEST_OUTPUT = 65_536
+GLM_FLASH_MODELS = frozenset({"z-ai/glm-5.3-flash", "glm-5.3-flash"})
 
 
 def require_env(name: str) -> str:
@@ -39,9 +46,51 @@ def _configuration_prefix() -> str:
     return "MICU"
 
 
-def _openrouter_body() -> dict[str, object]:
-    """传递显式推理及选路设置, 未配置时沿用提供方默认值."""
-    # 这里保留服务端默认推理行为, 只有用户显式设置才发送覆盖值.
+def model_configuration_status() -> dict[str, str | bool]:
+    """返回工作台可显示的模型名和配置完整性.
+
+    Returns:
+        当前组、模型名和必填项是否齐全. 不读取网络, 不返回凭据或服务地址.
+    """
+    group = _configuration_prefix()
+    model = os.getenv(f"{group}_MODEL", "").strip()
+    ready = all(os.getenv(f"{group}_{field}", "").strip() for field in ("MODEL", "BASE_URL", "API_KEY"))
+    return {"group": group, "model": model, "ready": ready}
+
+
+def configured_output_default(fallback: int) -> int:
+    """返回本应用已核实的模型单次输出默认值, 其余模型使用调用方给定的预算."""
+    model = os.getenv(f"{_configuration_prefix()}_MODEL", "").strip()
+    return 131_072 if model in GLM_FLASH_MODELS else fallback
+
+
+def workflow_role_output_limit(default: int, model: BaseChatModel | None) -> int:
+    """为工作流构造观察/评审默认配置, 缩小一次传输失败可占用的输出额度.
+
+    Args:
+        default: 独立角色已解析的默认单次上限.
+        model: 工作流注入的模型, 省略时按当前有效配置组选择.
+
+    Returns:
+        显式客户配置的上限或工作流默认上限; 全局账本在发送时再按余额裁剪.
+    """
+    if isinstance(model, ChatOpenAI):
+        limits = [model.max_tokens]
+        for fields in (model.extra_body or {}, model.model_kwargs):
+            limits.extend(fields.get(key) for key in ("max_tokens", "max_completion_tokens"))
+        explicit = [value for value in limits if type(value) is int and value > 0]
+        if explicit:
+            return min(explicit)
+        name = model.model_name
+    elif model is None:
+        name = os.getenv(f"{_configuration_prefix()}_MODEL", "").strip()
+    else:
+        return default
+    return min(default, GLM_WORKFLOW_REQUEST_OUTPUT) if name in GLM_FLASH_MODELS else default
+
+
+def _openrouter_body(model: str) -> dict[str, object]:
+    """传递推理与选路设置, 优先使用显式配置."""
     provider: dict[str, object] = {"require_parameters": True}
     sorting = os.getenv("OPENROUTER_PROVIDER_SORT", "").strip()
     if sorting:
@@ -51,6 +100,9 @@ def _openrouter_body() -> dict[str, object]:
         provider["sort"] = sorting
     body: dict[str, object] = {"provider": provider}
     effort = os.getenv("OPENROUTER_REASONING_EFFORT", "").strip()
+    if not effort and model in GLM_FLASH_MODELS:
+        # 网关缺省为 max; 工具调用与推理共用单次输出额度.
+        effort = "low"
     if effort:
         if effort not in {"max", "xhigh", "high", "medium", "low", "minimal", "none"}:
             msg = "Invalid OPENROUTER_REASONING_EFFORT"
@@ -85,5 +137,5 @@ def build_model() -> ChatOpenAI:
         api_key=require_env(f"{prefix}_API_KEY"),
         use_responses_api=False,
         # OpenRouter 只路由到支持实际请求参数的提供方, 防止静默忽略工具配置.
-        extra_body=_openrouter_body() if prefix == "OPENROUTER" else None,
+        extra_body=_openrouter_body(model) if prefix == "OPENROUTER" else None,
     )

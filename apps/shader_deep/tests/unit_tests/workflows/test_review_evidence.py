@@ -282,6 +282,32 @@ class WorkflowReviewEvidenceTests(unittest.TestCase):
         url = blocks[index]["image_url"]["url"]
         return Image.open(BytesIO(base64.b64decode(url.split(",", 1)[1])))
 
+    def test_sparse_shape_difference_reaches_the_reviewer_at_original_scale(self) -> None:
+        with Image.new("RGB", (256, 128), "white") as image:
+            image.save(self.candidate)
+            ImageDraw.Draw(image).rectangle((192, 32, 223, 47), fill="red")
+            image.save(self.reference)
+        criteria = freeze_workflow_review(self.request)
+        model = self.finish_model(criteria)
+        outcome = run_workflow_review(self.reference, self.candidate, criteria, options=self.options, model=model)
+        self.assertEqual(outcome.status, "completed", outcome.error)
+        paragraphs = [
+            block["text"]
+            for message in model.requests[0]
+            if isinstance(message.content, list)
+            for block in message.content
+            if isinstance(block, dict) and block.get("type") == "text"
+        ]
+        focus = next(text for text in paragraphs if "局部核验图" in text)
+        self.assertIn("(128,0)-(256,128)", focus)
+        self.assertIn("512/0 px", focus)
+        with self.model_view(model, 2) as comparison:
+            reference_point = (192 - 128, 32 + 22)
+            self.assertEqual(comparison.getpixel(reference_point), (255, 0, 0))
+            self.assertEqual(comparison.getpixel((reference_point[0] + 128, reference_point[1])), (255, 255, 255))
+            self.assertEqual(comparison.getpixel((reference_point[0] + 256, reference_point[1])), (255, 255, 255))
+            self.assertEqual(comparison.getpixel((reference_point[0] + 256 - 1, reference_point[1])), (0, 0, 0))
+
     def test_same_and_swapped_images_keep_role_bars_and_raw_pairing(self) -> None:
         criteria = freeze_workflow_review(self.request)
         for reference, candidate, first_color, second_color in (

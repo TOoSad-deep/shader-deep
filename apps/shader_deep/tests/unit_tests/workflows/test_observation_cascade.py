@@ -13,13 +13,14 @@ from shader_deep.domain.evidence import ImageRegion
 from shader_deep.domain.review_items import CheckAnswer
 from shader_deep.domain.scene_observations import ReferenceMeasurement
 from shader_deep.domain.scene_planning import ObservationRevisionRequest, RiskProbe
-from shader_deep.domain.visual_review import EvidenceGap, PixelRegion
+from shader_deep.domain.visual_review import EvidenceGap, PixelRegion, RequiredRegion, ReviewCoverage
 from shader_deep.infrastructure.storage.observation_package import write_observation_package
 from shader_deep.infrastructure.storage.planning_package import read_planning_package
 from shader_deep.infrastructure.storage.review_package import read_review_package
-from shader_deep.workflows.diagnosis import DiagnosisSubmission, FindingDiagnosis
+from shader_deep.workflows.diagnosis import DiagnosisInput
 from shader_deep.workflows.optimization_workflow import GateADecision, GateBDecision, advance_workflow, start_workflow
 from shader_deep.workflows.optimization_workflow.probes import _local_standard
+from shader_deep.workflows.optimization_workflow.stages import _criteria_retry_available
 from shader_deep.workflows.planning.cascade import PlanningRevision, observation_impact
 from shader_deep.workflows.planning.entry import run_planning
 from shader_deep.workflows.planning.review_criteria import (
@@ -108,11 +109,18 @@ class ObservationCascadeTests(unittest.TestCase):
         self.assertFalse(stable.planning)
         self.assertFalse(stable.changed_metadata)
 
-    def test_observation_reroute_seeds_the_real_planner_and_keeps_unrelated_approved_checks(self) -> None:
+    def test_later_round_retries_invalid_criteria_and_keeps_unrelated_approved_checks(self) -> None:
         setup = workflow_fixture.OptimizationWorkflowTests()
         self.addCleanup(setup.doCleanups)
         setup.setUp()
-        old = setup.generate_one()
+        canvas = PixelRegion(left=0, top=0, right=32, bottom=24)
+        front = RequiredRegion(dimension="color", check="保留前圆填充", region=PixelRegion(left=1, top=2, right=7, bottom=8))
+        coverage = ReviewCoverage(reference_window=canvas, rendered_window=canvas, required_regions=(front,))
+        with patch(
+            "shader_deep.workflows.optimization_workflow.stages.draft_scene_review_criteria",
+            return_value=scene_task().model_copy(update={"coverage": coverage}),
+        ):
+            old = setup.generate_one()
         directory = Path(old.directory)
         source = read_planning_package(directory / old.planning_path).source
         observations = source.observations
@@ -128,7 +136,11 @@ class ObservationCascadeTests(unittest.TestCase):
             else row.model_dump(mode="json")
             for row in draft.dimensions
         ]
-        organizer = NativeRoutingModel(responses=[call("SceneCriteriaDraft", {"dimensions": dims})])
+        invalid = {
+            "dimensions": dims,
+            "required_regions": [{"dimension": "color", "check": "核对后圆冷色", "region": {"left": 0, "top": 0, "right": 33, "bottom": 24}}],
+        }
+        organizer = NativeRoutingModel(responses=[call("SceneCriteriaDraft", invalid), call("SceneCriteriaDraft", {"dimensions": dims})])
         with (
             patch(
                 "shader_deep.workflows.optimization_workflow.stages.run_planning",
@@ -139,14 +151,69 @@ class ObservationCascadeTests(unittest.TestCase):
                 side_effect=lambda *args, **kwargs: draft_scene_review_criteria(*args, **{**kwargs, "model": organizer}),
             ),
         ):
-            state = advance_workflow(directory, GateBDecision(action="reroute", route="observation_error", reason="核实后圆", disputed_ids=("F8",)))
+            failed = advance_workflow(directory, GateBDecision(action="reroute", route="observation_error", reason="核实后圆", disputed_ids=("F8",)))
+            self.assertEqual((failed.phase, failed.round, failed.criteria_path), ("gate_a", 2, None))
+            self.assertIn("必查区域须位于固定参考 PNG 内", failed.reason or "")
+            self.assertTrue(_criteria_retry_available(failed))
+            with self.assertRaisesRegex(ValueError, "no artifact"):
+                advance_workflow(directory, GateADecision(action="generate_scene", sketch_id="S1"))
+            state = advance_workflow(directory, GateADecision(action="retry_criteria"))
         self.assertEqual(state.phase, "gate_a", state.reason)
+        self.assertIsNone(state.reason)
+        self.assertEqual(state.round, failed.round)
+        self.assertEqual(state.remaining_model_calls, failed.remaining_model_calls - 1)
+        self.assertEqual((state.observation_path, state.planning_path), (failed.observation_path, failed.planning_path))
+        self.assertEqual(state.candidates, old.candidates)
         self.assertEqual(state.changed_observation_ids, ("F8",))
         self.assertEqual(set(state.observation_cascades[-1].affected_sources), {"F8", "E2", "R2", "R9"})
         self.assertEqual(read_planning_package(directory / state.planning_path).source.observations.features[0].description, "后圆冷色渐变")
         self.assertEqual(len(planner.requests), 2)
+        self.assertEqual(len(organizer.requests), 2)
         self.assertIn("保留前圆填充", (directory / state.criteria_path).read_text())
         self.assertNotIn("不能替换前圆", (directory / state.criteria_path).read_text())
+        self._check_scoped_redraft(directory, state.criteria_path, dims, front)
+        resumed = advance_workflow(directory, GateADecision(action="generate_scene", sketch_id="S1"))
+        self.assertEqual((resumed.phase, resumed.round), ("gate_b", 3))
+        self.assertEqual(resumed.current_candidate.observation_path, state.observation_path)
+
+    def _check_scoped_redraft(self, directory: Path, criteria_path: str, dimensions: list[dict[str, object]], front: RequiredRegion) -> None:
+        revision = [{**row, "required_checks": ["细化后圆过渡", "重写无关前圆"]} if row["id"] == "color" else row for row in dimensions]
+        organizer = NativeRoutingModel(responses=[call("SceneCriteriaDraft", {"dimensions": revision})])
+        with patch("shader_deep.workflows.optimization_workflow.stages.draft_scene_review_criteria", wraps=draft_scene_review_criteria):
+            result = advance_workflow(directory, GateADecision(action="retry_criteria", reason="细化本轮后圆标准"), model=organizer)
+        self.assertNotEqual(result.criteria_path, criteria_path)
+        self.assertIsNotNone(result.criteria_path)
+        content = (directory / result.criteria_path).read_text()
+        self.assertIn("保留前圆填充", content)
+        self.assertIn("细化后圆过渡", content)
+        self.assertNotIn("重写无关前圆", content)
+        self.assertEqual(json.loads(content)["coverage"]["required_regions"], [front.model_dump(mode="json")])
+
+    def test_gate_a_redraft_after_empty_criteria_cascade_invokes_model_with_reason(self) -> None:
+        setup = workflow_fixture.OptimizationWorkflowTests()
+        self.addCleanup(setup.doCleanups)
+        setup.setUp()
+        old = setup.generate_one()
+        directory = Path(old.directory)
+        dispute = GateBDecision(action="reroute", route="observation_error", reason="复核背景说明", disputed_ids=("F8",))
+        reopened = advance_workflow(directory, dispute)
+        self.assertEqual(reopened.phase, "gate_a")
+        self.assertEqual(reopened.observation_cascades[-1].affected_criteria_sources, ())
+        updated_draft = scene_task().model_copy(update={"requirements": reopened.request})
+        dims = [
+            row.model_copy(update={"required_checks": ("按人工理由细化后圆亮度", "保留前圆填充")}).model_dump(mode="json")
+            if row.id == "color"
+            else row.model_dump(mode="json")
+            for row in updated_draft.dimensions
+        ]
+        organizer = NativeRoutingModel(responses=[call("SceneCriteriaDraft", {"dimensions": dims})])
+        with patch("shader_deep.workflows.optimization_workflow.stages.draft_scene_review_criteria", wraps=draft_scene_review_criteria):
+            redrafted = advance_workflow(directory, GateADecision(action="retry_criteria", reason="细化颜色检查描述"), model=organizer)
+        self.assertEqual((redrafted.phase, redrafted.reason), ("gate_a", None))
+        self.assertEqual(len(organizer.requests), 1)
+        self.assertEqual(redrafted.remaining_model_calls, reopened.remaining_model_calls - 1)
+        self.assertNotEqual(redrafted.criteria_path, reopened.criteria_path)
+        self.assertIn("按人工理由细化后圆亮度", (directory / redrafted.criteria_path).read_text(encoding="utf-8"))
 
     def test_gate_review_collects_missing_pixels_once_and_sends_context_gaps_to_the_human(self) -> None:
         setup = workflow_fixture.OptimizationWorkflowTests()
@@ -168,12 +235,12 @@ class ObservationCascadeTests(unittest.TestCase):
                 answers[0] = answers[0].model_copy(update={"unassessed_reason": "需要额外证据", "evidence_gap": gap})
             session.finish("按项核查", answers=tuple(answers))
 
-        def diagnose(data: dict, _model: object) -> DiagnosisSubmission:
+        def diagnose(data: dict, _model: object) -> DiagnosisInput:
             items = [
-                FindingDiagnosis(issue_id=identity, source_ref=source, route="code_structure", target="更改结构", evidence=("测试替身建议",))
-                for identity, source in data["issues_to_diagnose"].items()
+                {"issue_id": identity, "route": "code_structure", "target": "更改结构", "evidence": ["测试替身建议"]}
+                for identity in data["issues_to_diagnose"]
             ]
-            return DiagnosisSubmission(items=tuple(items))
+            return DiagnosisInput.model_validate({"items": items})
 
         start = start_workflow(setup.reference, "复现参考图", output_dir=setup.root / "runs")
         directory = Path(start.directory)

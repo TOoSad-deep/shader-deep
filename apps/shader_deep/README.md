@@ -111,7 +111,7 @@ make browsers
 
 使用 OpenRouter 时填写 `OPENROUTER_MODEL`、`OPENROUTER_BASE_URL` 和 `OPENROUTER_API_KEY`, 地址为 `https://openrouter.ai/api/v1`。模型须支持图像输入及工具调用, ID 以 [OpenRouter 模型目录](https://openrouter.ai/models)为准。客户端使用 Chat Completions 并要求提供方支持实际请求参数; 分析适配层发送网关 `max_tokens`, 并保留、汇集和回传工具调用历史中的 `reasoning_details`。流式和非流式请求均保留原始工具参数的执行前检查。
 
-可选 `OPENROUTER_REASONING_EFFORT` 显式控制推理强度, 未配置时沿用模型默认; 所选值必须受模型支持, 必须推理的模型不能设为 `none`。OpenRouter 重复的相同 SSE 结束标记会去重, 冲突或缺失标记仍被拒绝, 不降低工具执行的完整性检查。
+可选 `OPENROUTER_REASONING_EFFORT` 显式控制推理强度, 未配置时 GLM-5.3-Flash 使用 low 为工具输出留出空间, 其他模型沿用提供方设置; 所选值必须受模型支持, 必须推理的模型不能设为 `none`。OpenRouter 重复的相同 SSE 结束标记会去重, 冲突或缺失标记仍被拒绝, 不降低工具执行的完整性检查。
 
 可选 `OPENROUTER_PROVIDER_SORT` 使用 `price`、`throughput` 或 `latency` 优先选路, 未配置时沿用网关默认。分析请求为函数工具声明 `strict: true`, 保留原 Schema 中动态选择字典的键和值约束; 提供方返回仍须经过本地字段、引用与业务校验, 严格模式不替代这些检查。
 
@@ -137,11 +137,29 @@ LANGSMITH_PROJECT=shader-deep
 
 非默认区域的账户需要设置对应的 `LANGSMITH_ENDPOINT`; 多工作区密钥可能还需 `LANGSMITH_WORKSPACE_ID`。设置 `LANGSMITH_TRACING=false` 可关闭原生环境追踪。未配置时生成流程仍可正常运行。配置方式见 [LangSmith 官方文档](https://docs.langchain.com/langsmith/trace-with-langchain)。
 
+### 在 LangSmith Studio 运行本地工作流
+
+在本目录运行以下命令。CLI 只为本地 Agent Server 加载，服务读取现有 `.env` 并监听本机回环地址。
+
+```sh
+mkdir -p runs/studio/inputs
+uv run --no-sync --env-file .env --with 'langgraph-cli[inmem]' \
+  langgraph dev --host 127.0.0.1 --port 2024 --no-browser --no-reload
+```
+
+打开 [本地 Studio](https://smith.langchain.com/studio/?baseUrl=http%3A%2F%2F127.0.0.1%3A2024)，选择 `shader_deep_workflow`。把静态 PNG 放入 `runs/studio/inputs/`，在 Studio 的图模式提交 JSON。开始任务的示例为 `{"operation":{"action":"start","reference_png":"reference.png","request":"复现参考图"}}`。可在 `operation` 中填写 `max_model_calls` 设置模型调用预算。
+
+图模式逐节点执行准备原图、观察、规划、标准草拟、生成与渲染、独立评审、按需诊断和交付。两道门禁会返回当前状态等待人工提交下一次操作。对照、局部试验晋升和修订动作在各自的节点内调用对应业务流程。
+
+输出返回 `run_id`、`workflow` 和其中的 `revision`。可用 `{"operation":{"action":"inspect","run_id":"run-..."}}` 查看最新门禁和本地制品路径。审核制品后，用 `{"operation":{"action":"advance","run_id":"run-...","decision":{"action":"generate_scene","sketch_id":"S1","expected_revision":3}}}` 提交实际选定的方案与当前版本号。后续门禁沿用命令行的决策字段。制品保存在 `runs/studio/workflows/`。Studio 依赖本机服务，模型与追踪依照 `.env` 的目的地发送本次任务的数据。
+
+阶段执行期间 `pending_stage` 表示正在处理的节点。若服务中断且该线程无法继续，可查看已保存的制品，或用最新 `revision` 提交 `archive` 归档此次运行。过期的门禁决定会被拒绝。
+
 ## 运行
 
 ### 分阶段生成与验收
 
-从 PNG 启动带两道人工作业门禁的流程。第一次运行保存观察、方案及评审标准草案，并返回运行目录。
+从静态 PNG 启动带两道人工作业门禁的流程。入口先按正式评审的图像规则校验原图，通过后才开始观察。动画 PNG 请先选定要复现的一帧并导出为静态 PNG。第一次运行保存观察、方案及评审标准草案，并返回运行目录。
 
 ```sh
 uv run --no-sync --env-file .env python -m shader_deep.cli.workflow \
@@ -155,9 +173,9 @@ uv run --no-sync --env-file .env python -m shader_deep.cli.workflow \
   advance /path/to/run-directory decision.json
 ```
 
-生成后查看本轮候选、历史最佳候选、V2 评审及诊断。用 `status /path/to/run-directory` 查看最新状态。第二道门禁接受 `accept`、`revise`、`reroute`、`rollback` 和 `archive`。整图 `accept` 交付最终文件。参数化候选同时交付基线 GLSL、实参记录及可直接运行的单文件 GLSL。局部 `accept` 把通过评审的片段送回整图。网页可通过「图片 → 分阶段生成与验收」执行同一流程。
+生成后用 `status /path/to/run-directory` 查看本轮候选、V2 评审及诊断。候选已经渲染、评审临时失败时，可在门禁 B 向 `advance` 提交 `{"action":"retry_review"}`。工作流在同一帧按原标准重新评审，使用剩余模型额度，无须再生成。其余动作包括 `accept`、`revise`、`reroute`、`rollback` 和 `archive`。整图 `accept` 交付最终文件。参数化候选同时交付基线 GLSL、实参记录及可直接运行的单文件 GLSL。局部 `accept` 把通过评审的片段送回整图。网页可通过「图片 → 分阶段生成与验收」执行同一流程。
 
-流程默认最多 4 个大轮次、100 次逻辑调用和 256,000 个累计输出 token。可用 `--max-output-tokens` 调整额度。若要限制输入与输出总和，同时指定 `--max-total-tokens` 和部署中所有参与模型的最大单请求上下文容量 `--model-context-tokens`。像素误差用于参数搜索和回归保护，最终整图仍由人工确认。实现及验证记录见[流程优化实施](docs/work-items/workflow-optimization-implementation-20261125.md)。
+流程默认最多 4 个大轮次、100 次逻辑调用和 256,000 个累计输出 token。可用 `--max-output-tokens` 调整额度。若要限制输入与输出总和，同时指定 `--max-total-tokens` 和部署中所有参与模型的最大单请求上下文容量 `--model-context-tokens`。工作流生成默认使用按需视觉记忆，可在 `start` 时传 `--no-visual-memory` 关闭。像素误差用于参数搜索和回归保护，最终整图仍由人工确认。实现及验证记录见[流程优化实施](docs/work-items/workflow-optimization-implementation-20261125.md)。
 
 ### 本地可视化界面
 
@@ -167,17 +185,18 @@ uv run --no-sync --env-file .env python -m shader_deep.cli.workflow \
 make web
 ```
 
-然后打开 <http://127.0.0.1:8765>. 已有 `.env` 会由启动命令加载, 无需在网页填写密钥. 首次使用仍需先执行 `make sync`, 生成预览还需 `make browsers`.
+打开终端显示的本地地址, 默认 <http://127.0.0.1:8765>。这里是 **Studio V2 工作台**。首次使用请执行 `make sync` 和 `make browsers`, 按本文的模型配置说明准备 `.env`。服务从启动环境读取配置, 无需在网页输入密钥。只浏览工作台不会发起模型调用。
 
-界面支持上传 PNG、分阶段生成与验收、直接生成、单 Agent 全图观察，以及从旧完整五库报告选择草图或备选。页面显示日志、候选预览和下载链接。独立分析默认最多 20 次主模型判断。直接生成默认 512 × 512、时间 0 秒、最多渲染 3 次。分阶段流程使用原图尺寸。
+- **工作台**。点「新建运行」, 上传 PNG 并填写要求。完整工作流依次保存观察和规划, 在门禁 A 等你确认方案和标准, 生成并渲染候选, 在门禁 B 展示评审证据, 由你接收、修订、回滚或归档。可在阶段面板查看输入、输出、GLSL、PNG 和日志。单独运行观察、规划、生成或评审时, 可选择与该阶段兼容的历史报告包。使用局部试验时可先在参考图框选区域，再选择方案与探针。候选对照需有第二条有效路线。
+- **自由画布**。选择模板或连接节点, 为参考节点上传 PNG, 执行整图或选中节点及其依赖。节点显示本次实际输出的文件。历史、停止与 GLSL 沙盒使用同一服务。
+- **评测中心**。从基准题库选题组成批次, 在工作台处理各题的门禁, 再依据评测标准填写判分理由。能力矩阵按已判题目计算。题库使用仓库中的 [shader_effects_v0](benchmarks/README.md) 清单。配套媒体需要单独准备。可通过 `SHADER_DEEP_BENCHMARK_DIR` 指向完整清单目录, 媒体放在清单约定的位置。
+- **GLSL 沙盒**。输入代码或打开真实候选, 在浏览器中编译和调参, 比较参考图并导出 PNG、GLSL 和参数。同一标签页刷新后可恢复代码、参数和本地参考图；小图按预览区放大, 取样与导出使用原始尺寸。像素对照分别列出 RGB 和透明度误差。带回工作台的修订建议需在原任务中提交。
 
-首次标准草拟因模型输出校验失败而受阻时，可在原任务重试。门禁 A 冻结前也可填写理由重新草拟，均消耗原任务的剩余额度。门禁 B 展示所选候选的重大问题、待补证项和像素测量。有诊断指定的外置参数时，可以改派到数值调整。
+工作台将任务写入 `runs/web/web-*/`, 画布和评测分别使用同一输出目录下的 `canvas/` 和 `bench-batches/`。重新打开相同输出目录会恢复带索引的历史, 可继续已保存的门禁。服务意外中断后仍在工作的原子进程显示为「等待原进程退出」, 此时不会启动另一项工作台任务。原进程退出后, 缺少确认记录的结果标记为中断, 需要用户决定是否重新运行。旧任务缺少索引时, 可通过「新建运行」导入已发布的观察包或规划包。关闭浏览器后服务继续工作, 终端 Ctrl+C 会停止当前服务管理的执行。工作台和评测共用一个执行名额。画布另有一个运行名额, 同一画布内最多并行两个依赖已满足的节点。不同工作台服务需要独立的输出目录。
 
-同一服务同时只运行一个任务. 文件保存在 `runs/web/web-*/`, 原 CLI 产物位于各任务的 `output/run-*/`. 关闭或刷新浏览器不会取消任务; 终端 Ctrl+C 关闭服务并停止未完成任务. 页面历史只保留在本次服务会话, 重启后不自动恢复旧任务, 已落盘文件保留. 停止会终止本地任务, 不保证撤回模型提供方已接收的请求.
+本机服务仅监听回环地址, 写入操作要求同源页面令牌。经典界面仍可从环境面板打开, 地址为 `/classic`。设计讨论用的[离线交互原型](docs/prototypes/studio-v2.html)独立保留。
 
-服务仅监听 `127.0.0.1`，报告和下载范围限于本次服务会话的任务目录。实现与验证见[本地界面记录](docs/work-items/local-web-ui.md)。
-
-需要改端口或输出目录时:
+可用环境变量配置已安装的 `shader-deep-studio` 命令。若需要更改端口或输出目录, 在仓库中也可以直接启动模块:
 
 ```sh
 uv run --no-sync --env-file .env python -m shader_deep.cli.web --port 8766 --output-dir runs/web
@@ -426,7 +445,7 @@ uv run --no-sync --env-file .env shader-deep /absolute/path/reference.png "根�
   --visual-memory --max-model-calls 12 --max-attempts 3 --output-dir runs > output.glsl
 ```
 
-同样可用于旧完整五库 `--report` 单方案模式. 首版不支持 `--planning-report` 或整图组合输入开启记忆; 比较/组合保持各自原有行为.
+单方案 `--report` 与 `--planning-report` 也可使用 `--visual-memory`。独立方案比较和两元素整图组合使用各自的选材流程。
 
 记忆模式持续提供参考图、固定要求及已选方案, 默认展开最新成功候选; 旧材料通过目录和 ID 回读. 回看图像或正文只在紧接着的一轮展开, 原文件继续保存. 同一候选的代码、预览和结果保留关联, 完成仍要求本轮成功渲染且完整预览已经呈现; 局部裁剪不能代替整图资格.
 

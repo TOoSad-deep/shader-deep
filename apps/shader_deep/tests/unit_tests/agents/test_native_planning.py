@@ -167,7 +167,13 @@ class NativePlanningTests(unittest.TestCase):
                 {"name": "read_file", "args": {"file_path": "/draft/planning.json"}, "id": "read"},
             ],
         )
-        result = self.invoke(PlanningModel(responses=[call("save_planning_draft", {"report": report}), batch]), session)
+        model = PlanningModel(responses=[call("save_planning_draft", {"report": report}), batch])
+        result = self.invoke(model, session)
+        pending = fixed_context(model.requests[1])["draft_diagnostics"]
+        self.assertGreater(pending["issue_count"], 0)
+        self.assertIn("uncovered_target", [item["code"] for item in pending["examples"]])
+        self.assertEqual(fixed_context(model.requests[-1])["draft_diagnostics"], {"issue_count": 0, "examples": []})
+        self.assertEqual(session.execution()["draft_diagnostics"]["issue_count"], 0)
         self.assertEqual(session.finalize().status, "completed")
         self.assertEqual(session.submission.sketches[0].name, "共享圆形方案")
         self.assertEqual(len(list((session.directory / "draft/history").glob("*.json"))), 2)
@@ -237,6 +243,55 @@ class NativePlanningTests(unittest.TestCase):
         another = self.make_session()
         self.invoke(PlanningModel(responses=[AIMessage(content="规划已完成")]), another)
         self.assertEqual(another.finalize().status, "failed")
+
+    def test_ready_draft_can_be_explicitly_finished_after_plain_text(self) -> None:
+        session = self.make_session(max_model_calls=4)
+        model = PlanningModel(
+            responses=[
+                call("save_planning_draft", {"report": planning()}, "save"),
+                call("read_file", {"file_path": "/draft/planning.json"}, "read"),
+                AIMessage(content="规划已完成"),
+            ]
+        )
+        self.invoke(model, session)
+        self.assertEqual(session.finalize().status, "completed")
+        self.assertEqual(session.model_calls, 4)
+        self.assertEqual(session.seen_revision, session.accepted_revision)
+
+    def test_ready_draft_plain_text_neither_auto_accepts_nor_retries_indefinitely(self) -> None:
+        for limit, expected_calls in ((3, 3), (6, 4)):
+            with self.subTest(limit=limit):
+                session = self.make_session(max_model_calls=limit)
+                model = PlanningModel(
+                    responses=[
+                        call("save_planning_draft", {"report": planning()}, "save"),
+                        call("read_file", {"file_path": "/draft/planning.json"}, "read"),
+                        AIMessage(content="草稿已核对"),
+                        AIMessage(content="草稿已核对"),
+                    ]
+                )
+                self.invoke(model, session)
+                self.assertEqual(session.finalize().status, "failed")
+                self.assertEqual(session.model_calls, expected_calls)
+                self.assertIsNone(session.accepted_revision)
+
+    def test_closing_prompt_is_only_for_fully_read_valid_drafts(self) -> None:
+        invalid = planning()
+        invalid["mechanisms"] = []
+        save = call("save_planning_draft", {"report": planning()}, "save")
+        save_invalid = call("save_planning_draft", {"report": invalid}, "save")
+        read = call("read_file", {"file_path": "/draft/planning.json"}, "read")
+        text = AIMessage(content="草稿已完成")
+        for responses in (
+            [save, text],
+            [save_invalid, read, text],
+            [save, read, AIMessage(content="部分", response_metadata={"finish_reason": "length"})],
+        ):
+            with self.subTest(responses=responses):
+                session = self.make_session()
+                self.invoke(PlanningModel(responses=responses), session)
+                self.assertEqual(session.finalize().status, "failed")
+                self.assertEqual(session.model_calls, len(responses))
 
     def test_paginated_read_and_finish_wait_for_next_response(self) -> None:
         session = self.make_session()

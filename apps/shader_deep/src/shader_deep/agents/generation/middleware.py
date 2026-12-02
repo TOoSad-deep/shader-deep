@@ -14,6 +14,7 @@ from langchain.messages import AIMessage, HumanMessage, ToolMessage
 
 from shader_deep.agents.generation.context import _build_generation_context
 from shader_deep.agents.generation.tools import GenerationLimitError
+from shader_deep.infrastructure.llm.messages import png_data_url
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
@@ -52,23 +53,21 @@ class GenerationContextMiddleware(AgentMiddleware[AgentState[object], None, obje
             asset_root: 相对制品路径的根目录, 未提供时固定使用构造实例时的工作目录.
             inputs: 单方案或整图任务已捕获的固定材料; 未提供时沿用原文件加载方式.
             memory: 可选的本轮视觉记忆, 负责按需选材与请求历史投影.
-            reference_copy: 普通参数化任务固定的参考副本.
+            reference_copy: 普通 PNG 任务固定的参考副本.
         """
         self.get_state = get_state
         self.task_id = task_id
         self.asset_root = (asset_root if asset_root is not None else Path.cwd()).resolve()
         self.inputs = inputs
         self.memory = memory
-        self.reference_copy = reference_copy
+        self.reference = (reference_copy, png_data_url(reference_copy)) if reference_copy is not None and memory is None else None
 
     def _prepare(self, request: ModelRequest) -> ModelRequest:
         if self.memory is not None:
             # 投影仅复制 SDK 已支持的消息类型并补充 HumanMessage.
             return request.override(messages=cast("list[AnyMessage]", self.memory.prepare(list(request.messages))))
         # 每次调用 getter 取最新黑板, 包含上一轮工具刚登记的候选与错误.
-        context = _build_generation_context(
-            self.get_state(), self.task_id, asset_root=self.asset_root, inputs=self.inputs, reference_copy=self.reference_copy
-        )
+        context = _build_generation_context(self.get_state(), self.task_id, asset_root=self.asset_root, inputs=self.inputs, reference=self.reference)
         # override 仅修改本次请求, 材料消息不写入会话历史, 避免每轮重复累积.
         return request.override(messages=[context.message, *request.messages])
 
@@ -112,6 +111,7 @@ class GenerationLoopMiddleware(AgentMiddleware[AgentState[object], None, object]
         """
         self.session = session
         self.allowed_tools = tools
+        self.previous_empty = False
 
     def _prepare(self, request: ModelRequest) -> ModelRequest:
         session = self.session
@@ -137,6 +137,7 @@ class GenerationLoopMiddleware(AgentMiddleware[AgentState[object], None, object]
                     "attempts_remaining": session.options.max_attempts - session.attempts,
                     "model_calls_remaining": session.options.resolved_max_model_calls - session.model_calls,
                     "finishable_candidates": sorted(finishable),
+                    **({"candidate_pixel_comparisons": session.pixel_comparisons} if len(session.pixel_comparisons) > 1 else {}),
                 },
                 ensure_ascii=False,
             )
@@ -171,7 +172,24 @@ class GenerationLoopMiddleware(AgentMiddleware[AgentState[object], None, object]
             self.session.presented.update(self.session.successful & self.session.memory.full_candidates)
             self.session.memory.consumed()
             self.session.save()
-        return response
+        return self._check_response(response)
+
+    def _check_response(self, response: ModelResponse[object]) -> ModelResponse[object]:
+        """在图派发工具或外层再次调用模型前, 处理截断及连续空回复."""
+        message = next((item for item in reversed(response.result) if isinstance(item, AIMessage)), None)
+        if message is None:
+            return response
+        if message.response_metadata.get("finish_reason") == "length":
+            reason = "生成模型的单次回复达到输出上限 (finish_reason=length)。请缩小生成范围或选用更简洁的方案后重新运行。"
+        else:
+            empty = not (message.tool_calls or message.invalid_tool_calls or message.text.strip())
+            repeated = empty and self.previous_empty
+            self.previous_empty = empty
+            if not repeated:
+                return response
+            reason = "生成模型连续两次没有返回正文或工具调用。请检查模型服务的工具调用配置后重新运行。"
+        self.session.stop_generation(reason, "try_another_scheme", [])
+        return ModelResponse(result=[AIMessage(content=reason)])
 
     def wrap_tool_call(self, request: ToolCallRequest, handler: Callable[[ToolCallRequest], object]) -> ToolMessage:
         """拒绝模型调用本轮未开放的内置工具.
@@ -191,12 +209,10 @@ class GenerationLoopMiddleware(AgentMiddleware[AgentState[object], None, object]
         # 这些工具只返回字符串, 因此本流程的 handler 返回 ToolMessage.
         result = cast("ToolMessage", handler(request))
         call_id = request.tool_call["id"]
-        if (
-            self.session.memory is not None
-            and request.tool_call["name"] == "render_shader"
-            and result.status != "error"
-            and isinstance(call_id, str)
-            and isinstance(result.content, str)
-        ):
-            self.session.memory.bind_render(call_id, result.content)
+        memory = self.session.memory
+        if memory is not None and result.status != "error" and isinstance(call_id, str) and isinstance(result.content, str):
+            if request.tool_call["name"] == "render_shader":
+                memory.bind_render(call_id, result.content)
+            elif request.tool_call["name"] == "optimize_uniforms":
+                memory.bind_optimization(call_id, result.content)
         return result

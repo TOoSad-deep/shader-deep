@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>Shader Deep Studio · 工作台草稿</title>
+  <link rel="stylesheet" href="studio/workbench.css">
+  <link rel="stylesheet" href="studio/studio.css">
+</head>
+<body>
+  <header class="top">
+    <div class="top-inner">
+      <span class="brand"><span class="brand-mark" aria-hidden="true">S</span>Shader Deep</span>
+      <nav aria-label="工作区">
+        <button type="button" data-page="run" aria-current="page"><i class="nav-symbol stages-symbol" aria-hidden="true"></i>运行观察</button>
+        <button type="button" data-page="new"><i class="nav-symbol add-symbol" aria-hidden="true"></i>新建运行</button>
+        <button type="button" data-page="bench"><i class="nav-symbol suite-symbol" aria-hidden="true"></i>测试集</button>
+      </nav>
+      <span class="save-label" id="storage-status" role="status">本地运行记录</span><span class="draft"><i></i>交互草稿</span>
+    </div>
+  </header>
+  <main id="main"></main><noscript>请启用 JavaScript 查看本地工作台。</noscript><dialog id="viewer" aria-labelledby="dialog-title">
+    <header class="dialog-head"><div><div id="dialog-kind" class="tiny"></div><h2 id="dialog-title"></h2></div><button type="button" class="icon" id="close-viewer" aria-label="关闭详情">×</button></header>
+    <div id="dialog-body"></div>
+  </dialog>
+  <div id="notice" class="visually-hidden" aria-live="polite"></div>
+  <script src="studio/snapshot.js"></script>
+  <script src="studio/workbench.js"></script>
+  <script src="studio/inspector.js"></script>
+  <script src="studio/studio.js"></script>
+</body>
+</html>

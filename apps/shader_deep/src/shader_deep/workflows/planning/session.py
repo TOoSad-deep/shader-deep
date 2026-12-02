@@ -96,6 +96,7 @@ class PlanningSession:
                 ),
                 "generation_constraints": self.source.constraints.model_dump(mode="json"),
                 "draft_revision": self.draft.revision,
+                "draft_diagnostics": self.draft.diagnostics,
                 "state": self.state,
                 "model_calls_remaining": max(0, self.options.max_model_calls - self.model_calls),
             }
@@ -117,6 +118,7 @@ class PlanningSession:
                 "reference_sha256": self.source.observation_manifest.reference.sha256,
                 "draft_path": "draft/planning.json" if self.draft.revision else None,
                 "draft_revision": self.draft.revision,
+                "draft_diagnostics": self.draft.diagnostics,
                 "seen_revision": self.seen_revision,
                 "accepted_revision": self.accepted_revision,
                 "accepted_snapshot": "results/planning.json" if self.submission else None,

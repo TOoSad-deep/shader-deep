@@ -95,8 +95,7 @@ def optimize_candidate(
         params=CandidateParameters(specs=params.specs, uniforms=result.uniforms),
         extra={"optimization": details},
     )
-    _record_optimization(session, details)
-    return answer
+    return _record_optimization(session, details, response=answer)
 
 
 def _record_turning_point(
@@ -110,13 +109,16 @@ def _record_turning_point(
     receipt = json.loads(
         record_candidate(session, point_id, code, point_path, None, params=CandidateParameters(specs=params.specs, uniforms=point.uniforms))
     )
-    materials = {key: receipt[key] for key in ("code_material_id", "preview_material_id", "result_material_id") if key in receipt}
+    materials = {key: value for key, value in receipt.items() if key.endswith("_material_id")}
     return {"candidate_id": point_id, "evaluation": point.evaluation, "error": point.error, "uniforms": point.uniforms, **materials}
 
 
-def _record_optimization(session: RenderSession, details: dict[str, object]) -> str:
+def _record_optimization(session: RenderSession, details: dict[str, object], *, response: str | None = None) -> str:
     details["attempts_remaining"] = session.options.max_attempts - session.attempts
     path = session.run_dir / f"optimization-{session.attempts:03d}.json"
     write_snapshot(path, details, temporary_suffix=".json.tmp")
     session.save()
-    return json.dumps(details, ensure_ascii=False)
+    if session.memory is None:
+        return response if response is not None else json.dumps(details, ensure_ascii=False)
+    payload = json.loads(response) if response is not None else details
+    return json.dumps({**payload, "optimization_material_id": session.memory.record_optimization(path)}, ensure_ascii=False)

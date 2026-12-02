@@ -36,8 +36,10 @@ from shader_deep.domain.visual_review import (
     validate_bound_criteria,
     validate_review_submission,
 )
-from shader_deep.imaging.png16 import BIT_DEPTH, crop_png16, decode_png16
-from shader_deep.imaging.png_chunks import copy_png_color_chunks, expand_low_depth_gray, is_low_depth_gray, png_chunks, png_color_chunks
+from shader_deep.imaging.png16 import BIT_DEPTH, decode_png16
+from shader_deep.imaging.png_chunks import expand_low_depth_gray, is_low_depth_gray, png_chunks, png_color_chunks
+from shader_deep.imaging.png_crop import crop_png
+from shader_deep.imaging.review_comparison import review_difference_window
 from shader_deep.imaging.review_evidence import classify_review_gaps, inherit_workflow_samples, label_review_png, measure_review_evidence
 from shader_deep.infrastructure.storage.planning_inputs import content_sha256, parse_json
 
@@ -123,7 +125,17 @@ class CapturedReviewSource:
         """工作流盲评使用图外角色栏, 正式包继续使用原始图像字节."""
         if self.workflow_criteria is None:
             return self.images
-        return _images(dict(self.contents), self.request, role_bars=True)
+        contents = dict(self.contents)
+        request = self.request
+        images = _images(contents, request, role_bars=True)
+        if request.scope != "scene" or request.reference_region or request.rendered_region or self.reference_size != self.rendered_size:
+            return images
+        coverage = request.coverage
+        if coverage and coverage.reference_window != coverage.rendered_window:
+            return images
+        origin = (coverage.reference_window.left, coverage.reference_window.top) if coverage else (0, 0)
+        focus = review_difference_window(contents["reference.png"], contents["rendered.png"], origin=origin)
+        return (*images, (focus[0], _url(focus[1]))) if focus else images
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -154,7 +166,18 @@ def _url(content: bytes) -> str:
     return "data:image/png;base64," + base64.b64encode(content).decode("ascii")
 
 
-def _png_size(content: bytes) -> tuple[int, int]:
+def review_png_size(content: bytes) -> tuple[int, int]:
+    """按正式评审的输入限制验证静态 PNG, 返回其像素尺寸.
+
+    Args:
+        content: 待送审的完整 PNG 字节.
+
+    Returns:
+        原图的像素宽高.
+
+    Raises:
+        ValueError: 输入含多帧、超过容量限制或无法完整解码.
+    """
     if len(content) > MAX_IMAGE_BYTES:
         msg = "评审 PNG 超过文件容量限制"
         raise ValueError(msg)
@@ -182,16 +205,7 @@ def _crop(content: bytes, region: PixelRegion, size: tuple[int, int]) -> bytes:
     if region.right > width or region.bottom > height:
         msg = "评审区域超出对应原图边界"
         raise ValueError(msg)
-    if content[24] == BIT_DEPTH:
-        return copy_png_color_chunks(content, crop_png16(content, (region.left, region.top, region.right, region.bottom)))
-    output = io.BytesIO()
-    with Image.open(io.BytesIO(content)) as image, image.crop((region.left, region.top, region.right, region.bottom)) as cropped:
-        if is_low_depth_gray(content):
-            with expand_low_depth_gray(cropped, content) as expanded:
-                expanded.save(output, format="PNG")
-        else:
-            cropped.save(output, format="PNG")
-    return copy_png_color_chunks(content, output.getvalue())
+    return crop_png(content, (region.left, region.top, region.right, region.bottom))
 
 
 def _rgba_pixels(content: bytes) -> bytes:
@@ -237,7 +251,7 @@ def _expected_files(request: ReviewRequest) -> frozenset[str]:
 
 
 def _verify_view(expected: bytes, actual: bytes, role: str, region: PixelRegion) -> None:
-    if _png_size(actual) != (region.right - region.left, region.bottom - region.top):
+    if review_png_size(actual) != (region.right - region.left, region.bottom - region.top):
         msg = f"评审局部视图尺寸与固定区域不一致: {role}"
         raise ValueError(msg)
     if png_color_chunks(expected) != png_color_chunks(actual):
@@ -254,12 +268,12 @@ def _verify_view(expected: bytes, actual: bytes, role: str, region: PixelRegion)
 
 def _prepare_image(contents: dict[str, bytes], role: str, region: PixelRegion | None, *, capturing: bool) -> tuple[int, int]:
     original = contents[f"{role}.png"]
-    size = _png_size(original)
+    size = review_png_size(original)
     if region is not None:
         view = f"views/{role}.png"
         expected = _crop(original, region, size)
         if capturing:
-            _png_size(expected)
+            review_png_size(expected)
             contents[view] = expected
         else:
             _verify_view(expected, contents[view], role, region)
@@ -473,7 +487,9 @@ def _effective_request(
     request = request.model_copy(update=changes)
     if evidence.reference_measurements or evidence.optimization_regions or evidence.resample_regions:
         reference, rendered = contents["reference.png"], contents["rendered.png"]
-        samples = inherit_workflow_samples(request, (_png_size(reference), _png_size(rendered)), hashlib.sha256(reference).hexdigest(), evidence)
+        samples = inherit_workflow_samples(
+            request, (review_png_size(reference), review_png_size(rendered)), hashlib.sha256(reference).hexdigest(), evidence
+        )
         request = request.model_copy(update={"samples": samples})
     return request
 

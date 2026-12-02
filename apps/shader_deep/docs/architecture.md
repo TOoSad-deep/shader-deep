@@ -72,7 +72,7 @@ PNG 或显式选定的报告/规划方案
 
 新整图任务通过 ScenePlanningBinding 绑定规划身份与显式 S，CapturedPlanningInputs 贯通任务校验、生成上下文和 RenderSession。生成默认继承规划尺寸与时间，显式覆盖差异写入本轮执行材料。
 
-本地网页通过子进程运行已有 CLI, 不另建业务执行器. HTTP 服务仅监听回环地址, 限制同源操作、上传和会话制品访问; 运行方式见应用 README, 原实施与验证可按需查[网页记录](work-items/local-web-ui.md).
+Studio V2 工作台与评测队列通过任务子进程复用现有 CLI。自由画布先校验端口与依赖, 再在单独的进程组内按拓扑顺序调用已有业务入口; 浏览器沙盒使用本机 WebGL2。 HTTP 服务仅监听回环地址, 限制同源操作、上传和输出目录内已登记的制品访问; 运行方式见应用 README, 原实施与验证可按需查[网页记录](work-items/local-web-ui.md).
 
 独立评审通过 `run_review` / `shader-deep-review` 显式接收参考 PNG、渲染 PNG 和任务。工作流选择 feature/element/scene 模板，固定标准与图像。V1 由模型整份提交六维状态与差异证据；V2 由模型登记每个待答项，领域规则将答案与固定的覆盖缺口汇总成六维报告。调用方依据正式回读的报告组织后续任务。[评审实施记录](work-items/independent-visual-review-implementation-20261117.md)
 

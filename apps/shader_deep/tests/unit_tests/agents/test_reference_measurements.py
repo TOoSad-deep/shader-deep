@@ -14,6 +14,7 @@ from pydantic import TypeAdapter, ValidationError
 from shader_deep.domain.evidence import ImageRegion, MeasurementRecord, MeasurementRequest, MeasurementSpec
 from shader_deep.imaging.measurements import ReferenceMeasurements
 from shader_deep.imaging.profiles import summarize_profile
+from tests.unit_tests.fixtures._review_fixture import transparent_gray2_png
 
 
 def pixels() -> bytes:
@@ -60,6 +61,15 @@ class MeasurementTests(TestCase):
             self.assertEqual(result.getpixel((0, 0)), (128, 128, 128, 255))
             self.assertEqual(result.getpixel((1, 0)), (128, 128, 128, 0))
         self.assertEqual(stats.mean_rgb, (191.5, 191.5, 191.5))
+
+    def test_gray2_key_is_transparent_in_crops_and_white_in_statistics(self) -> None:
+        reader = ReferenceMeasurements(transparent_gray2_png(), self.root, "A1", "T1", 2)
+        region = {"left": 1, "top": 0, "right": 3, "bottom": 1}
+        crop, _ = reader.measure(self.request({"kind": "crop", "region": region}))
+        stats, _ = reader.measure(self.request({"kind": "region_stats", "region": region}))
+        with Image.open(crop.artifact_path) as image:
+            self.assertEqual(list(image.get_flattened_data()), [(85, 85, 85, 0), (170, 170, 170, 255)])
+        self.assertEqual(stats.mean_rgb, (212.5, 212.5, 212.5))
 
     def test_measurement_semantics_describe_actual_aggregation_and_legacy_absence(self) -> None:
         region, _ = self.reader.measure(self.request(measurement()))

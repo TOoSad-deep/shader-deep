@@ -36,6 +36,20 @@ class AnalysisConfigTests(TestCase):
         self.assertEqual(options.max_worker_calls, 5)
         self.assertEqual(options.output_dir, self.root / "artifacts")
 
+    def test_glm_caps_only_the_bundled_default_and_keeps_explicit_overrides(self) -> None:
+        custom = self.root / "custom.yaml"
+        custom.write_text("max_output_tokens: 24576\n")
+        with patch.dict("os.environ", {"OPENROUTER_MODEL": "z-ai/glm-5.3-flash"}, clear=True):
+            self.assertEqual(AnalysisOptions().max_output_tokens, 131_072)
+            self.config.write_text("max_output_tokens: 163840\n")
+            self.assertEqual(load_analysis_options().max_output_tokens, 131_072)
+            self.assertEqual(load_analysis_options(custom).max_output_tokens, 24_576)
+            self.assertEqual(
+                analysis_config.apply_analysis_overrides(load_analysis_options(), {"max_output_tokens": 65536}).max_output_tokens, 65_536
+            )
+            self.config.write_text("max_output_tokens: 32768\n")
+            self.assertEqual(load_analysis_options().max_output_tokens, 32_768)
+
     def test_explicit_missing_config_does_not_fall_back(self) -> None:
         with self.assertRaises(FileNotFoundError):
             load_analysis_options(self.config)

@@ -6,6 +6,7 @@ import base64
 import io
 import json
 from dataclasses import replace
+from itertools import pairwise
 from pathlib import Path
 from typing import TYPE_CHECKING, cast
 from unittest.mock import patch
@@ -15,15 +16,23 @@ from PIL import Image
 
 from shader_deep.agents.generation.agent import _execute
 from shader_deep.domain.blackboard import add_result, add_target, add_task
-from shader_deep.domain.tasks import ResultRecord, TargetRecord
+from shader_deep.domain.local_probe import VerifiedSnippet
+from shader_deep.domain.scene_planning import RiskProbe
+from shader_deep.domain.tasks import CandidateRecord, ResultRecord, TargetRecord
 from shader_deep.domain.visual_review import PixelRegion
+from shader_deep.infrastructure.storage.planning_package import read_planning_package
 from shader_deep.optimization import OptimizationResult
 from shader_deep.optimization.uniforms import TurningPoint
 from shader_deep.workflows.generation import run_generation
+from shader_deep.workflows.generation_from_planning import _prepare_planning_generation, run_generation_from_planning
 from shader_deep.workflows.generation_from_report import run_generation_from_report
+from shader_deep.workflows.planning.review_criteria import bind_local_probe
+from shader_deep.workflows.review import freeze_workflow_review
 from tests.unit_tests.agents.test_context import BASE_CODE, PNG
 from tests.unit_tests.agents.test_generation import ThreadBoundRenderer
 from tests.unit_tests.fixtures._generation_fixture import GenerationFixture, generation_report, task_payloads
+from tests.unit_tests.fixtures._planning_fixture import planning_report
+from tests.unit_tests.workflows.test_upstream_review_criteria import scene_task
 
 if TYPE_CHECKING:
     from shader_deep.agents.generation.tools.session import RenderSession
@@ -43,6 +52,10 @@ def _preview(color: str) -> bytes:
     with io.BytesIO() as output, Image.new("RGB", (32, 24), color) as image:
         image.save(output, format="PNG")
         return output.getvalue()
+
+
+def _image_url(png: bytes) -> str:
+    return "data:image/png;base64," + base64.b64encode(png).decode()
 
 
 def memory_receipts(request: dict[str, object]) -> list[dict[str, object]]:
@@ -95,6 +108,12 @@ def material_entries(receipt: dict[str, object]) -> list[dict[str, object]]:
 def memory_metadata(request: dict[str, object]) -> dict[str, object]:
     """取得生成上下文中的记忆入口."""
     return cast("dict[str, object]", task_payloads(request)[0]["memory"])
+
+
+def _default_json(request: dict[str, object], identity: str) -> dict[str, object]:
+    marker = f'"material_id": "{identity}"'
+    context = next(message["content"] for message in request["messages"] if isinstance(message["content"], list))
+    return next(json.loads(body["text"]) for label, body in pairwise(context) if marker in label.get("text", ""))
 
 
 class GenerationMemoryTests(GenerationFixture):
@@ -253,6 +272,8 @@ class GenerationMemoryTests(GenerationFixture):
             if step == "recall":
                 winner = self.remember("winner", request)
                 self.assertIn("data:image/png;base64," + base64.b64encode(winner_png).decode(), memory_images(request))
+                effective = _default_json(request, winner["render_record_material_id"])
+                self.assertEqual(effective["render"]["uniforms"], {"uX": 0.8})
                 self.assertEqual(winner["optimization"]["anchors"], [])
                 point = self.references["point"] = winner["optimization"]["turning_points"][0]
                 self.assertNotIn(point["candidate_id"], finishable(request))
@@ -279,8 +300,118 @@ class GenerationMemoryTests(GenerationFixture):
         self.assertEqual(index[self.references["baseline"]["code_material_id"]]["source"]["operation"], "render_shader")
         for name in ("point", "winner"):
             material = self.references[name]
-            for key in ("code_material_id", "preview_material_id", "result_material_id"):
+            for key in ("code_material_id", "preview_material_id", "result_material_id", "render_record_material_id"):
                 self.assertEqual(index[material[key]]["source"]["operation"], "optimize_uniforms")
+
+    def test_planning_memory_rejects_reference_changed_after_capture(self) -> None:
+        report = planning_report(self.root)
+        prepared = _prepare_planning_generation(report, "S1", options=self.options)
+        Path(prepared.inputs.reference_path).write_bytes(_preview("magenta"))
+        with (
+            patch("shader_deep.workflows.generation_from_planning._prepare_planning_generation", return_value=prepared),
+            self.assertRaisesRegex(ValueError, "固定规划参考图与捕获时的字节不一致"),
+        ):
+            run_generation_from_planning(report, sketch_id="S1", options=self.options)
+        self.assertEqual(self.requests, [])
+
+    def test_planning_materials_and_optimizer_history_keep_image_feedback_bounded(self) -> None:
+        report = planning_report(self.root)
+        package = read_planning_package(report)
+        snippet, revision = self._planning_materials(report)
+        reference = _image_url(package.source.reference_bytes)
+        point, other, winner = (_preview(color) for color in ("gray", "yellow", "pink"))
+        optimization = OptimizationResult(
+            status="improved",
+            uniforms={"uX": 0.8},
+            start_error=0.7,
+            end_error=0.1,
+            best_observed_error=0.1,
+            evaluations=8,
+            boundary_parameters=(),
+            rejected_trials=0,
+            baseline_render=PNG,
+            best_render=winner,
+            turning_points=(
+                TurningPoint(evaluation=3, error=0.25, uniforms={"uX": 0.5}, png=point),
+                TurningPoint(evaluation=5, error=0.18, uniforms={"uX": 0.7}, png=other),
+            ),
+        )
+
+        def respond(request: dict[str, object]) -> dict[str, object]:
+            images = memory_images(request)
+            self.assertEqual(task_payloads(request)[0]["planning_scheme"]["selected"]["sketch_id"], "S1")
+            step = ("render", "optimize", "read", "finish")[len(self.requests) - 1]
+            if step == "render":
+                self.assertEqual(images, [reference, _image_url(snippet.preview_png), _image_url(Path(revision.preview_path).read_bytes())])
+                return self.call(
+                    "render_shader",
+                    {
+                        "glsl_code": "uniform float uX;\nvoid mainImage(out vec4 c, in vec2 p) {c=vec4(uX);}",
+                        "parameter_specs": [{"name": "uX", "type": "float", "default": 0.2, "min": 0.1, "max": 0.9}],
+                    },
+                )
+            if step == "optimize":
+                self.assertEqual(images, [reference, _image_url(PNG)])
+                return self.call("optimize_uniforms", {"baseline_id": self.remember("baseline", request)["candidate_id"]})
+            if step == "read":
+                self.assertEqual(images, [reference, _image_url(winner)])
+                receipt = self.remember("winner", request)
+                first, second = receipt["optimization"]["turning_points"]
+                self.references["point"] = first
+                self.assertNotIn(first["candidate_id"], finishable(request))
+                self.assertNotIn(second["candidate_id"], finishable(request))
+                return self.calls(
+                    ("read_materials", {"items": [{"id": first["preview_material_id"]}]}),
+                    ("finish_shader", {"candidate_id": first["candidate_id"], "assessment": "回看尚未进入请求"}),
+                )
+            self.assertEqual(images, [reference, _image_url(winner), _image_url(point)])
+            self.assertTrue(any(receipt["status"] == "invalid_selection" for receipt in memory_receipts(request) if "status" in receipt))
+            archived = next(receipt for receipt in memory_receipts(request) if "optimization_material_id" in receipt)
+            self.assertNotIn("optimization", archived)
+            self.assertIn(self.references["point"]["candidate_id"], finishable(request))
+            return self.finish(self.references["point"])
+
+        self.response = respond
+        with (
+            patch("shader_deep.agents.generation.tools.render.WebGL2Renderer", _ParameterRenderer),
+            patch("shader_deep.agents.generation.tools.optimize.optimize_uniforms", return_value=optimization),
+        ):
+            outcome = run_generation_from_planning(
+                report,
+                sketch_id="S1",
+                options=replace(self.options, time=1.5, optimize_parameters=True),
+                verified_snippets=(snippet,),
+                revision_candidate=revision,
+                revision_guidance="局部调整颜色",
+            )
+        self.assertEqual(outcome.stop_reason, "completed")
+        self.assertIsNotNone(outcome.selected_candidate)
+        self.assertEqual(outcome.selected_candidate.id, self.references["point"]["candidate_id"])
+        self.assertEqual(outcome.model_calls, 4)
+
+    def _planning_materials(self, report: Path) -> tuple[VerifiedSnippet, CandidateRecord]:
+        package = read_planning_package(report)
+        probe = RiskProbe(target_ids=("F8",), reason="验证局部方法", context_mode="isolated_solid")
+        binding = bind_local_probe(
+            package,
+            "S1",
+            probe,
+            freeze_workflow_review(scene_task()),
+            PixelRegion(left=1, top=1, right=7, bottom=7),
+            solid_rgba=(0.0, 0.0, 0.0, 1.0),
+        )
+        snippet = VerifiedSnippet(
+            binding=binding,
+            glsl_code=BASE_CODE,
+            uniforms={},
+            preview_png=_preview("white"),
+            review_criteria_sha256=binding.criteria.criteria_sha256,
+            review_report_sha256="a" * 64,
+        )
+        code, preview = self.root / "revision.glsl", self.root / "revision.png"
+        code.write_text(BASE_CODE, encoding="utf-8")
+        preview.write_bytes(_preview("orange"))
+        return snippet, CandidateRecord(id="old", task_id="old", code_path=str(code), preview_path=str(preview))
 
     def test_read_allowance_is_shared_between_tools_in_the_same_batch(self) -> None:
         def respond(request: dict[str, object]) -> dict[str, object]:

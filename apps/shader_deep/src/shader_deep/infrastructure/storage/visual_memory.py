@@ -16,6 +16,7 @@ from typing import Literal, Self
 from PIL import Image, UnidentifiedImageError
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, model_validator
 
+from shader_deep.imaging.png_crop import crop_png
 from shader_deep.infrastructure.storage.snapshots import write_snapshot
 
 MaterialKind = Literal["image", "code", "text", "json"]
@@ -61,6 +62,7 @@ class MaterialOrigin(_Record):
     task_id: str | None = None
     report_path: str | None = None
     content_sha256: str | None = None
+    observation_sha256: str | None = None
     reference_sha256: str | None = None
     element_id: str | None = None
     sketch_id: str | None = None
@@ -92,6 +94,8 @@ class MaterialDerivation(_Record):
     material_id: str = Field(pattern=r"^m[0-9]{4,}$")
     operation: Literal["crop"] = "crop"
     region: MaterialRegion
+    # 旧索引没有编码版本, 其裁剪可能已丢失原图的透明键.
+    encoding_version: Literal[2] | None = None
 
 
 class _Description(_Record):
@@ -365,19 +369,32 @@ class VisualMemory:
         data = self._bytes(record)
         if region is not None:
             return self._crop(record, data, region)
-        if record.kind == "image":
-            size = self._image_size(data)
-            self._check_image_bytes(data)
-            return MaterialContent(record=record, data=data, image_size=size)
-        return self._text(record, data)
+        return self._read_full(record, data, bounded=True)
 
-    def _text(self, record: MaterialRecord, data: bytes) -> MaterialContent:
+    def read_required(self, material_id: str) -> MaterialContent:
+        """读取程序选定的固定上下文材料, 保留身份、字节和解码校验.
+
+        Args:
+            material_id: 程序固定要求整份交付的当前任务材料 ID. 模型主动读取使用 read.
+        """
+        record = self.get(material_id)
+        return self._read_full(record, self._bytes(record), bounded=False)
+
+    def _read_full(self, record: MaterialRecord, data: bytes, *, bounded: bool) -> MaterialContent:
+        if record.kind == "image":
+            size = self._image_size(data, bounded=bounded)
+            if bounded:
+                self._check_image_bytes(data)
+            return MaterialContent(record=record, data=data, image_size=size)
+        return self._text(record, data, bounded=bounded)
+
+    def _text(self, record: MaterialRecord, data: bytes, *, bounded: bool) -> MaterialContent:
         try:
             value = data.decode("utf-8")
         except UnicodeDecodeError as exc:
             msg = "文本材料不是有效 UTF-8"
             raise MaterialError(code="invalid_content", message=msg) from exc
-        if len(value) > self.limits.max_text_chars:
+        if bounded and len(value) > self.limits.max_text_chars:
             msg = f"文本长度 {len(value)} 超过限制 {self.limits.max_text_chars}"
             raise MaterialError(code="content_too_large", message=msg)
         if record.kind == "json":
@@ -388,13 +405,13 @@ class VisualMemory:
                 raise MaterialError(code="invalid_content", message=msg) from exc
         return MaterialContent(record=record, data=data, text=value)
 
-    def _image_size(self, data: bytes) -> tuple[int, int]:
+    def _image_size(self, data: bytes, *, bounded: bool = True) -> tuple[int, int]:
         try:
             # Pillow 在 open 阶段即可告警, 只在本次解码中将其转为可逐项返回的错误.
             with warnings.catch_warnings():
                 warnings.simplefilter("error", Image.DecompressionBombWarning)
                 with Image.open(io.BytesIO(data)) as image:
-                    return self._validated_image_size(image)
+                    return self._validated_image_size(image, bounded=bounded)
         except (Image.DecompressionBombError, Image.DecompressionBombWarning) as exc:
             msg = f"图像超过安全解码限制: {exc}"
             raise MaterialError(code="content_too_large", message=msg) from exc
@@ -402,11 +419,11 @@ class VisualMemory:
             msg = "无法解码 PNG 材料"
             raise MaterialError(code="invalid_content", message=msg) from exc
 
-    def _validated_image_size(self, image: Image.Image) -> tuple[int, int]:
+    def _validated_image_size(self, image: Image.Image, *, bounded: bool) -> tuple[int, int]:
         if image.format != "PNG":
             msg = "首版图像材料必须为 PNG"
             raise MaterialError(code="invalid_content", message=msg)
-        if image.width * image.height > self.limits.max_image_pixels:
+        if bounded and image.width * image.height > self.limits.max_image_pixels:
             msg = f"图像像素数 {image.width * image.height} 超过限制 {self.limits.max_image_pixels}"
             raise MaterialError(code="content_too_large", message=msg)
         image.load()
@@ -425,7 +442,7 @@ class VisualMemory:
         if region.x + region.width > width or region.y + region.height > height:
             msg = f"裁剪区域超出来源图像 {width} x {height}"
             raise MaterialError(code="invalid_region", message=msg)
-        derivation = MaterialDerivation(material_id=record.id, region=region)
+        derivation = MaterialDerivation(material_id=record.id, region=region, encoding_version=2)
         existing = next((item for item in self._records.values() if item.source.task_id == self.task_id and item.derived_from == derivation), None)
         if existing is not None:
             return self.read(existing.id)
@@ -433,10 +450,11 @@ class VisualMemory:
 
     def _save_crop(self, record: MaterialRecord, data: bytes, derivation: MaterialDerivation) -> MaterialContent:
         region = derivation.region
-        with Image.open(io.BytesIO(data)) as image, image.crop((region.x, region.y, region.x + region.width, region.y + region.height)) as cropped:
-            output = io.BytesIO()
-            cropped.save(output, format="PNG")
-        content = output.getvalue()
+        try:
+            content = crop_png(data, (region.x, region.y, region.x + region.width, region.y + region.height))
+        except (ValueError, OSError) as exc:
+            msg = f"无法裁剪 PNG 材料: {exc}"
+            raise MaterialError(code="invalid_content", message=msg) from exc
         self._check_image_bytes(content)
         identifier = f"m{max((_ordinal(key) for key in self._records), default=0) + 1:04d}"
         path = self._path(f"memory/derived/{identifier}.png")

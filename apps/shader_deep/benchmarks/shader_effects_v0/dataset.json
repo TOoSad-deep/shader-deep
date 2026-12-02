@@ -1,0 +1,21 @@
+{
+  "schema_version": "shader_benchmark_v1",
+  "dataset_id": "shader_effects_v0",
+  "version": "0.1.0",
+  "purpose": "围绕 C1-C7 通用视觉结构与 Shader 机理组织的固定回归与边界对照测试集, 覆盖系统 UI 视效、动效与壁纸分布.",
+  "asset_root": "../../../../documents/png-to-shader/shader-effects-v0",
+  "assets_file": "assets.json",
+  "task_files": [
+    "tasks/c1_color_fields.json",
+    "tasks/c2_sdf_edges.json",
+    "tasks/c3_noise_fields.json",
+    "tasks/c4_layer_coupling.json",
+    "tasks/c5_pseudo_3d.json",
+    "tasks/c6_temporal_motion.json",
+    "tasks/c7_contract_boundaries.json"
+  ],
+  "suite_files": [
+    "suites/smoke.json",
+    "suites/core.json"
+  ]
+}

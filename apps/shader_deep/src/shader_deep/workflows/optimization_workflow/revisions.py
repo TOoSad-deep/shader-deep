@@ -2,14 +2,25 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 
 from shader_deep.domain.scene_observations import REFERENCE_MEASUREMENT_LIMIT
 from shader_deep.domain.visual_review import PixelRegion
+from shader_deep.infrastructure.storage.parameterized_candidate import read_candidate_parameters
 from shader_deep.infrastructure.storage.review_package import read_review_package
-from shader_deep.workflows.diagnosis import _matched_checks
+from shader_deep.optimization import region_covered
+from shader_deep.workflows.diagnosis import _matched_checks, _protected_regions
 from shader_deep.workflows.numeric_revision import run_frame_revision, run_numeric_revision
-from shader_deep.workflows.optimization_workflow.candidates import _candidate, _diagnose, _issue_keys, _material, _review, _save_candidate
+from shader_deep.workflows.optimization_workflow.candidates import (
+    _candidate,
+    _diagnose,
+    _issue_keys,
+    _material,
+    _require_review,
+    _review,
+    _save_candidate,
+)
 from shader_deep.workflows.optimization_workflow.contracts import WorkflowAttempt
 from shader_deep.workflows.optimization_workflow.history import archive_render
 from shader_deep.workflows.optimization_workflow.stages import _BudgetExhaustedError
@@ -17,8 +28,10 @@ from shader_deep.workflows.optimization_workflow.storage import _relative
 
 if TYPE_CHECKING:
     from shader_deep.domain.visual_review import FrozenReviewCheck
+    from shader_deep.infrastructure.storage.review_package import ReviewPackage
+    from shader_deep.optimization import ProtectedRegion
     from shader_deep.workflows.diagnosis import RevisionProposal, RevisionRoute
-    from shader_deep.workflows.optimization_workflow.contracts import WorkflowCandidate, WorkflowState
+    from shader_deep.workflows.optimization_workflow.contracts import GateBDecision, WorkflowCandidate, WorkflowState
     from shader_deep.workflows.optimization_workflow.stages import _Context
 
 _ROUTES: tuple[RevisionRoute, ...] = ("observation_error", "planning_limit", "code_structure", "numeric_tuning", "evidence_gap")
@@ -92,19 +105,38 @@ def _restored_attempt(state: WorkflowState, candidate: WorkflowCandidate) -> int
     return None
 
 
-def _target_regions(context: _Context, candidate: WorkflowCandidate, proposal: RevisionProposal) -> tuple[PixelRegion, ...]:
-    report = read_review_package(context.asset(candidate.review_path))
-    request = report.source.request
-    if request.coverage is None:
-        return (candidate.probe.target_region,) if candidate.probe is not None else ()
-    keys = _issue_keys(report)
-    targets = {keys[item.issue_id] for item in proposal.items if item.route == "numeric_tuning"}
-    selected = {
-        (check.dimension, check.check)
-        for check in report.report.criteria.checks
-        if f"{check.source_ref or 'user_requirement'}:{check.check_id}" in targets
-    }
-    return tuple(dict.fromkeys(item.region for item in request.coverage.required_regions if (item.dimension, item.check) in selected))
+@dataclass(frozen=True)
+class _NumericTarget:
+    names: tuple[str, ...]
+    regions: tuple[PixelRegion, ...]
+    guards: tuple[ProtectedRegion, ...]
+    unprotected: tuple[FrozenReviewCheck, ...] = ()
+
+
+def _target_regions(report: ReviewPackage, candidate: WorkflowCandidate, issue_ids: set[str] | None) -> tuple[PixelRegion, ...]:
+    coverage = report.source.request.coverage
+    if coverage is not None:
+        keys = _issue_keys(report)
+        ids = issue_ids if issue_ids is not None else {issue.id for issue in report.report.action_summary.major_issues}
+        targets = {keys[identity] for identity in ids}
+        selected = {
+            (check.dimension, check.check)
+            for check in report.report.criteria.checks
+            if f"{check.source_ref or 'user_requirement'}:{check.check_id}" in targets
+        }
+        regions = tuple(dict.fromkeys(row.region for row in coverage.required_regions if (row.dimension, row.check) in selected))
+        if regions:
+            return regions
+    return (candidate.probe.target_region,) if candidate.probe is not None else ()
+
+
+def _diagnosed_target(report: ReviewPackage, candidate: WorkflowCandidate, proposal: RevisionProposal) -> _NumericTarget:
+    items = tuple(item for item in proposal.items if item.route == "numeric_tuning")
+    return _NumericTarget(
+        tuple(dict.fromkeys(name for item in items for name in item.parameter_names)),
+        _target_regions(report, candidate, {item.issue_id for item in items}),
+        proposal.protected_regions,
+    )
 
 
 def _anchors(context: _Context) -> tuple[PixelRegion, ...]:
@@ -116,12 +148,12 @@ def _anchors(context: _Context) -> tuple[PixelRegion, ...]:
     )[-REFERENCE_MEASUREMENT_LIMIT:]
 
 
-def _numeric(context: _Context, candidate: WorkflowCandidate, proposal: RevisionProposal, *, automatic: bool = False) -> WorkflowCandidate | None:
-    names = tuple(dict.fromkeys(name for item in proposal.items if item.route == "numeric_tuning" for name in item.parameter_names))
+def _numeric(
+    context: _Context, candidate: WorkflowCandidate, target: _NumericTarget, proposal: RevisionProposal | None, *, automatic: bool = False
+) -> WorkflowCandidate | None:
     state = context.state
-    regions = _target_regions(context, candidate, proposal)
     anchors = _anchors(context)
-    evidence = tuple(dict.fromkeys((*regions, *anchors, *(guard.region for guard in proposal.protected_regions))))
+    evidence = tuple(dict.fromkeys((*target.regions, *anchors, *(guard.region for guard in target.guards))))
     output = run_numeric_revision(
         _material(context, candidate),
         context.reference(),
@@ -129,14 +161,17 @@ def _numeric(context: _Context, candidate: WorkflowCandidate, proposal: Revision
         width=state.width,
         height=state.height,
         time=candidate.time,
-        parameter_names=names,
-        regions=regions,
+        parameter_names=target.names,
+        regions=target.regions,
         anchors=anchors,
-        protected_regions=proposal.protected_regions,
+        protected_regions=target.guards,
     )
     for point in output.turning_points:
         archive_render(context.directory, output.run_dir, point, candidate.time, source_agent="optimizer")
-    context.update(optimization=output.diagnostics)
+    diagnostics = dict(output.diagnostics)
+    if target.unprotected:
+        diagnostics["unprotected_matched_checks"] = [row.check for row in target.unprotected]
+    context.update(optimization=diagnostics)
     if output.candidate is None:
         if output.diagnostics.get("status") == "baseline_satisfied":
             context.update(reason="原候选已达到数值目标。门禁 B 保留原候选和视觉评审供人工处理其余问题。")
@@ -161,22 +196,70 @@ def _numeric(context: _Context, candidate: WorkflowCandidate, proposal: Revision
         source_agent="optimizer",
     ).model_copy(update={"objective_run": objective_run})
     _save_candidate(context, revised)
-    result = _review(context, revised)
+    result = _review(context, revised, numeric_baseline=candidate)
     _track(context, candidate, result, "numeric_tuning", automatic=automatic, proposal=proposal)
     return result
 
 
-def _unprotected_checks(context: _Context, candidate: WorkflowCandidate, proposal: RevisionProposal) -> tuple[FrozenReviewCheck, ...]:
-    if not candidate.matched_checks:
-        return ()
-    package = read_review_package(context.asset(candidate.review_path))
-    matched = _matched_checks(package)
-    coverage = package.source.request.coverage
+def _manual_target(context: _Context, candidate: WorkflowCandidate, report: ReviewPackage, choice: GateBDecision) -> _NumericTarget:
+    if candidate.render_record_path is None:
+        msg = "人工调参需要候选的参数记录"
+        raise ValueError(msg)
+    record, code, preview = (context.asset(path) for path in (candidate.render_record_path, candidate.code_path, candidate.preview_path))
+    parameters = read_candidate_parameters(record, code, preview)
+    missing = set(choice.parameter_names) - {spec.name for spec in parameters.specs}
+    if missing:
+        msg = f"候选未声明参数: {', '.join(sorted(missing))}"
+        raise ValueError(msg)
+    canvas = PixelRegion(left=0, top=0, right=context.state.width, bottom=context.state.height)
+    if choice.target_region is not None and not canvas.covers(choice.target_region):
+        msg = "人工调参的目标区须位于原图像素范围内"
+        raise ValueError(msg)
+    regions = (choice.target_region,) if choice.target_region is not None else _target_regions(report, candidate, None)
+    return _NumericTarget(choice.parameter_names, regions, _protected_regions(report))
+
+
+def _manual_numeric(
+    context: _Context, candidate: WorkflowCandidate, choice: GateBDecision, proposal: RevisionProposal | None
+) -> WorkflowCandidate | None:
+    if not choice.parameter_names and (
+        proposal is None or not any(item.parameter_names for item in proposal.items if item.route == "numeric_tuning")
+    ):
+        msg = "数值调参需要 parameter_names 或诊断建议中的外置参数"
+        raise ValueError(msg)
+    if candidate.review_path is None:
+        msg = "数值调参需要候选的正式评审, 以保护已匹配检查"
+        raise ValueError(msg)
+    report = _require_review(context, candidate)
+    target = _diagnosed_target(report, candidate, proposal) if proposal is not None else _manual_target(context, candidate, report, choice)
+    context.check_round()
+    return _numeric(context, candidate, target, proposal)
+
+
+def _unprotected_checks(report: ReviewPackage, guards: tuple[ProtectedRegion, ...]) -> tuple[FrozenReviewCheck, ...]:
+    matched = _matched_checks(report)
+    coverage = report.source.request.coverage
     if coverage is None:
         return matched
-    safe_regions = {guard.region for guard in proposal.protected_regions}
+    safe_regions = {guard.region for guard in guards}
     protected = {(row.dimension, row.check) for row in coverage.required_regions if row.region in safe_regions}
     return tuple(row for row in matched if (row.dimension, row.check) not in protected)
+
+
+def _guarded_target(context: _Context, target: _NumericTarget) -> tuple[bool, tuple[ProtectedRegion, ...]]:
+    state = context.state
+    canvas = PixelRegion(left=0, top=0, right=state.width, bottom=state.height)
+    localized = bool(target.regions) and not region_covered(canvas, target.regions)
+    active = tuple(guard for guard in target.guards if not (localized and region_covered(guard.region, target.regions)))
+    return localized, active
+
+
+def _allow_unprotected(report: ReviewPackage, *, unprotected: tuple[FrozenReviewCheck, ...], localized: bool, has_guard: bool) -> bool:
+    if not unprotected or has_guard:
+        return True
+    coverage = report.source.request.coverage
+    local_checks = {(row.dimension, row.check) for row in coverage.required_regions} if coverage else set()
+    return localized and all(row.source_ref == "user_requirement" or (row.dimension, row.check) not in local_checks for row in unprotected)
 
 
 def _auto_numeric(context: _Context, candidate: WorkflowCandidate, proposal: RevisionProposal | None) -> WorkflowCandidate | None:
@@ -191,12 +274,15 @@ def _auto_numeric(context: _Context, candidate: WorkflowCandidate, proposal: Rev
     ):
         return None
     try:
-        unprotected = _unprotected_checks(context, candidate, proposal)
-        if unprotected:
+        report = read_review_package(context.asset(candidate.review_path))
+        target = _diagnosed_target(report, candidate, proposal)
+        localized, active = _guarded_target(context, target)
+        unprotected = _unprotected_checks(report, active)
+        if not _allow_unprotected(report, unprotected=unprotected, localized=localized, has_guard=bool(active)):
             checks = "、".join(row.check for row in unprotected)
             context.update(reason=f"已匹配检查「{checks}」缺少可锁定的原图区域。请在门禁 B 选择修订方式。")
             return None
-        return _numeric(context, candidate, proposal, automatic=True)
+        return _numeric(context, candidate, replace(target, unprotected=unprotected), proposal, automatic=True)
     except _BudgetExhaustedError:
         raise
     except (ValueError, RuntimeError, OSError) as exc:

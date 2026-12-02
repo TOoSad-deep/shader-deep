@@ -5,9 +5,11 @@
 
 from __future__ import annotations
 
+import base64
 import json
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict
+from functools import cached_property
 from typing import TYPE_CHECKING, Annotated, Literal
 
 from langchain.tools import BaseTool, tool
@@ -21,6 +23,7 @@ from shader_deep.agents.generation.tools.optimize import optimize_candidate
 from shader_deep.agents.generation.tools.render import render_candidate
 from shader_deep.domain.shader_parameters import ParameterSpec  # noqa: TC001  # 工具参数在运行时生成 schema.
 from shader_deep.domain.visual_review import PixelRegion  # noqa: TC001  # 工具参数在运行时生成 schema.
+from shader_deep.imaging.generation_comparison import ComparisonFrame, comparison_frame
 from shader_deep.infrastructure.storage.artifacts import create_run_directory, save_run
 from shader_deep.infrastructure.storage.generation_planning_inputs import CapturedPlanningInputs
 from shader_deep.infrastructure.storage.scene_inputs import CapturedSceneInputs, scene_input_records
@@ -84,6 +87,7 @@ class RenderSession:
         # finish 要求同时满足两者, 防止模型在尚未收到预览时直接结束.
         self.presented: set[str] = set()
         self.successful: set[str] = set()
+        self.pixel_comparisons: dict[str, dict[str, object]] = {}
         self._worker: ThreadPoolExecutor | None = None
         self.renderer: WebGL2Renderer | None = None
         self.memory: GenerationMemory | None = None
@@ -103,11 +107,13 @@ class RenderSession:
         self.save()
         # 初始化处于工作流的异常保存范围内, 失败也记录运行目录和诊断.
         if self.options.visual_memory:
-            if isinstance(self.inputs, (CapturedSceneInputs, CapturedPlanningInputs)):
-                msg = "Visual memory currently supports PNG tasks and five_libraries_v1 reports only"
+            if isinstance(self.inputs, CapturedSceneInputs):
+                msg = "Visual memory does not support scene composition inputs"
                 raise ValueError(msg)
             self.memory = GenerationMemory(self.state, self.task_id, self.run_dir, self.asset_root, self.inputs)
-        if self.options.optimize_parameters:
+        if self.inputs is None and self.memory is not None and not self.options.optimize_parameters:
+            self.reference_copy = self.run_dir / self.memory.store.get(self.memory.reference).path
+        elif self.inputs is None or self.options.optimize_parameters:
             self._pin_reference()
         # Playwright 同步对象需要在所属线程使用和关闭.
         # max_workers=1 同时保证多次工具调用串行, 不并发修改本会话的尝试计数.
@@ -117,15 +123,28 @@ class RenderSession:
     def _pin_reference(self) -> None:
         target = self.state["targets"][self.state["tasks"][self.task_id].target_version]
         if self.memory is not None:
-            self.reference_png = self.memory.store.read(self.memory.reference).data
+            content = self.memory.read_default(self.memory.reference).data
         else:
-            self.reference_png = (self.asset_root / target.reference_path).read_bytes()
+            content = (self.asset_root / target.reference_path).read_bytes()
+        if self.options.optimize_parameters:
+            self.reference_png = content
         if isinstance(self.inputs, CapturedPlanningInputs):
             self.reference_anchors = self.inputs.reference_anchors
         if self.inputs is None:
             self.reference_copy = self.run_dir / "inputs" / "reference.png"
             self.reference_copy.parent.mkdir(parents=True, exist_ok=True)
-            self.reference_copy.write_bytes(self.reference_png)
+            self.reference_copy.write_bytes(content)
+
+    @cached_property
+    def comparison_reference(self) -> ComparisonFrame | None:
+        """使用与模型相同的固定参考, 在本任务内只采样一次."""
+        if self.reference_png is not None:
+            return comparison_frame(self.reference_png)
+        if self.reference_copy is not None:
+            return comparison_frame(self.reference_copy.read_bytes())
+        if self.inputs is not None:
+            return comparison_frame(base64.b64decode(self.inputs.reference_url.partition(",")[2]))
+        return None
 
     def _input_details(self) -> dict[str, object]:
         if isinstance(self.inputs, CapturedPlanningInputs):
@@ -146,6 +165,7 @@ class RenderSession:
                 "task_id": self.task_id,
                 "asset_root": str(self.asset_root),
                 "phase": "generation",
+                "candidate_pixel_comparisons": self.pixel_comparisons,
                 **self._input_details(),
                 "render": {"width": self.options.width, "height": self.options.height, "time": self.options.time},
                 "max_attempts": self.options.max_attempts,

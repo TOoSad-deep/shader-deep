@@ -1,0 +1,85 @@
+{
+  "tasks": [
+    {
+      "id": "T-C4-03",
+      "asset_id": "C4-03",
+      "primary_category": "C4",
+      "secondary_tags": ["C2"],
+      "complexity": "S2",
+      "eval_mode": "appearance",
+      "paired_with": "T-C7-R01",
+      "generation_prompt": "使用单 Pass GLSL 复现横跨浅灰与深黑水平分界线的圆角胶囊 Liquid Glass 透镜效果. 底图为程序可计算的灰黑水平分界背景; 准确还原透镜轮廓、内部边缘对分界线的折射弯折以及上下边缘的亮暗高光差.",
+      "eval_times": [0.0],
+      "acceptance": {
+        "review_scope": "scene",
+        "focus": "沿灰黑背景的水平分界观察它在玻璃边缘如何弯折, 留意上缘和下缘的亮暗差.",
+        "must_have_checks": [
+          "背景水平分界线在透镜外部保持笔直, 进入透镜左右边缘时产生清晰折射弯折",
+          "胶囊透镜的圆角形状、细亮描边及上下缘明暗对比与参考一致"
+        ],
+        "excluded_checks": [],
+        "focus_dimensions": ["shape", "color", "surface", "relations"]
+      }
+    },
+    {
+      "id": "T-C4-13",
+      "asset_id": "C4-13",
+      "primary_category": "C4",
+      "secondary_tags": ["C2"],
+      "complexity": "S3",
+      "eval_mode": "appearance",
+      "generation_prompt": "使用单 Pass GLSL 复现覆盖在青色圆、橘色斜条与暖黄色块解析底图上的圆角竖纹玻璃（Fluted Glass）卡片. 准确还原玻璃外侧底图连续性、卡片内部的周期竖向切条折射错位以及每条竖棱的微弱明暗立体感.",
+      "eval_times": [0.0],
+      "acceptance": {
+        "review_scope": "scene",
+        "focus": "沿橘色斜条和青色圆的轮廓追踪玻璃内的周期错位, 并比较玻璃外边缘的连续性.",
+        "must_have_checks": [
+          "玻璃外侧的橘色斜条与青色圆保持平滑连续未受扭曲",
+          "玻璃区域内的底层图形按竖向条纹周期产生清晰的锯齿状折射错位与微弱棱面高光"
+        ],
+        "excluded_checks": [],
+        "focus_dimensions": ["content", "shape", "surface", "relations"]
+      }
+    },
+    {
+      "id": "T-C4-14",
+      "asset_id": "C4-14",
+      "primary_category": "C4",
+      "secondary_tags": ["C2"],
+      "complexity": "S3",
+      "eval_mode": "appearance",
+      "generation_prompt": "使用单 Pass GLSL 复现覆盖在浅色方格网格与黑色斜带解析底图上的圆形色散透镜. 准确还原透镜外部直线网格、透镜内部的径向弯曲折射放大以及靠近透镜边缘的 RGB 彩边色散分离方向与宽度.",
+      "eval_times": [0.0],
+      "acceptance": {
+        "review_scope": "scene",
+        "focus": "比较同一格线在透镜中部、边缘和外侧的偏折, 检查 RGB 彩边的方向和宽度.",
+        "must_have_checks": [
+          "透镜外部的方格网格与黑色斜带保持平直清晰",
+          "透镜内部格线与黑带呈现连贯球面折射弯曲, 边缘出现明显的 RGB 通道分离彩边"
+        ],
+        "excluded_checks": [],
+        "focus_dimensions": ["shape", "color", "surface", "relations"]
+      }
+    },
+    {
+      "id": "T-C4-15",
+      "asset_id": "C4-15",
+      "primary_category": "C4",
+      "secondary_tags": ["C1", "C2"],
+      "complexity": "S3",
+      "eval_mode": "appearance",
+      "generation_prompt": "使用单 Pass GLSL 复现紫红青渐变背景与金色细斜线上的两张交叠圆角磨砂玻璃卡片. 准确还原裸露区、单层磨砂覆盖区与双层交叠区三级递增的柔化模糊层次, 以及每张卡片独立的半透明亮边.",
+      "eval_times": [0.0],
+      "acceptance": {
+        "review_scope": "scene",
+        "focus": "分别检查裸露底图、单层覆盖和双层交叠处, 比较金色斜线逐层变软的程度及卡片亮边.",
+        "must_have_checks": [
+          "裸露区金色斜线锐利, 进入单层卡片后变软变宽, 进入双层交叠区后进一步柔化",
+          "两张磨砂卡片的叠放顺序、半透明亮边以及透出的粉/青底光均准确体现"
+        ],
+        "excluded_checks": [],
+        "focus_dimensions": ["layout", "shape", "color", "surface", "relations"]
+      }
+    }
+  ]
+}

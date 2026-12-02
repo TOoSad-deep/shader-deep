@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 from unittest.mock import patch
 
+import httpx2
 from PIL import Image
 
 from shader_deep.domain.review_items import CheckAnswer, CheckFinding
@@ -16,16 +17,17 @@ from shader_deep.domain.scene_planning import ExtraCandidate
 from shader_deep.domain.shader_parameters import ParameterSpec
 from shader_deep.domain.tasks import CandidateRecord
 from shader_deep.domain.visual_review import EvidenceGap, PixelRegion, RequiredRegion, ReviewCoverage
+from shader_deep.infrastructure.llm.budget import RequestBudget, TokenBalance, meter_requests, workflow_model
 from shader_deep.infrastructure.storage.parameterized_candidate import CandidateParameters
 from shader_deep.infrastructure.storage.planning_package import read_planning_package, write_planning_package
 from shader_deep.infrastructure.storage.review_package import read_review_package
 from shader_deep.infrastructure.storage.snapshots import write_snapshot
-from shader_deep.workflows.diagnosis import FindingDiagnosis, run_diagnosis
+from shader_deep.workflows.diagnosis import FindingDiagnosis, RevisionProposal, run_diagnosis
 from shader_deep.workflows.numeric_revision import NumericRevision
 from shader_deep.workflows.optimization_workflow import GateBDecision, read_workflow
 from shader_deep.workflows.optimization_workflow.candidates import _candidate, _review_findings
 from shader_deep.workflows.optimization_workflow.contracts import WorkflowState
-from shader_deep.workflows.optimization_workflow.entry import _structure
+from shader_deep.workflows.optimization_workflow.entry import _observation_request, _structure
 from shader_deep.workflows.optimization_workflow.revisions import _auto_numeric
 from shader_deep.workflows.optimization_workflow.stages import _Context
 from shader_deep.workflows.optimization_workflow.storage import _fingerprint
@@ -64,13 +66,23 @@ class DiagnosisTests(unittest.TestCase):
             id="C1", task_id="G1", code_path=str(self.code), preview_path=str(self.preview), render_record_path=str(self.parameters)
         )
 
-    def review(self, source: str = "F8", *, protect_relation: bool = False, gap: EvidenceGap | None = None) -> tuple[ReviewPackage, ReviewModel]:
+    def review(
+        self,
+        source: str = "F8",
+        *,
+        protect_front: bool = True,
+        protect_relation: bool = False,
+        target_area: PixelRegion | None = None,
+        gap: EvidenceGap | None = None,
+    ) -> tuple[ReviewPackage, ReviewModel]:
         request = scene_task(source=source)
         canvas = PixelRegion(left=0, top=0, right=32, bottom=24)
-        rows = [RequiredRegion(dimension="color", check="保留前圆填充", region=_FRONT)]
+        rows = [RequiredRegion(dimension="color", check="保留前圆填充", region=_FRONT)] if protect_front else []
         if protect_relation:
             rows.append(RequiredRegion(dimension="relations", check="核对交叠变化", region=_SAMPLE))
-        coverage = ReviewCoverage(reference_window=canvas, rendered_window=canvas, required_regions=tuple(rows))
+        if target_area is not None:
+            rows.append(RequiredRegion(dimension="color", check="保留后圆的渐变", region=target_area))
+        coverage = ReviewCoverage(reference_window=canvas, rendered_window=canvas, required_regions=tuple(rows)) if rows else None
         criteria = freeze_workflow_review(request.model_copy(update={"coverage": coverage}))
         finding = CheckFinding(region="后圆", reference_observation="青", rendered_observation="红", severity="major", impact="偏离目标主色")
         first, *matched = criteria.checks
@@ -88,12 +100,22 @@ class DiagnosisTests(unittest.TestCase):
         self.assertEqual(result.status, "completed", result.error)
         return read_review_package(result.report_dir), model
 
-    def diagnosis(self, review: ReviewPackage, route: RevisionRoute, source: str = "F8", names: tuple[str, ...] = ()) -> NativeRoutingModel:
+    def diagnosis(
+        self, review: ReviewPackage, route: RevisionRoute, source: str = "F8", names: tuple[str, ...] = (), *, disputed_ids: tuple[str, ...] = ()
+    ) -> NativeRoutingModel:
         (issue,) = review.report.submission.issues
         item = FindingDiagnosis(
-            issue_id=issue.id, source_ref=source, route=route, target="调整后圆色场", evidence=("对照后圆的可见主色",), parameter_names=names
+            issue_id=issue.id,
+            source_ref=source,
+            route=route,
+            target="调整后圆色场",
+            evidence=("对照后圆的可见主色",),
+            parameter_names=names,
+            disputed_ids=disputed_ids,
         )
-        return NativeRoutingModel(responses=[call("DiagnosisSubmission", {"items": [item.model_dump(mode="json")]})])
+        return NativeRoutingModel(
+            responses=[call("DiagnosisSubmission", {"items": [item.model_dump(mode="json", exclude={"source_ref"}, exclude_defaults=True)]})]
+        )
 
     def workflow(self, report: ReviewPackage, record: CandidateRecord) -> tuple[_Context, WorkflowCandidate]:
         criteria = report.source.workflow_criteria
@@ -139,6 +161,47 @@ class DiagnosisTests(unittest.TestCase):
         self.assertEqual(available["M3"]["conditions"], ["底层颜色可独立重复求值"])
         self.assertEqual(payload["extra_candidates"], [extra.model_dump(mode="json")])
 
+    def test_global_observation_diagnosis_keeps_its_source_and_targets_a_current_observation(self) -> None:
+        review, _ = self.review(source="user_requirement")
+        record = self.candidate("F8")
+        context, _ = self.workflow(review, record)
+        model = self.diagnosis(review, "observation_error", "user_requirement", disputed_ids=("F8",))
+        proposal = run_diagnosis(review.directory, self.plan.directory, sketch_id="S1", candidate=record, model=model)
+        self.assertEqual(proposal.items[0].source_ref, "user_requirement")
+        approved = GateBDecision(action="revise")
+        self.assertEqual(_observation_request(context, approved, proposal).disputed_ids, ("F8",))
+        old = proposal.model_dump(mode="json")
+        del old["items"][0]["disputed_ids"]
+        legacy = RevisionProposal.model_validate(old)
+        self.assertEqual(legacy.model_dump(mode="json"), old)
+        with self.assertRaisesRegex(ValueError, "disputed_ids"):
+            _observation_request(context, approved, legacy)
+        manual = GateBDecision(action="revise", disputed_ids=("F15",))
+        self.assertEqual(_observation_request(context, manual, legacy).disputed_ids, ("F15",))
+
+    def test_supplementing_a_legacy_diagnosis_preserves_other_observation_targets(self) -> None:
+        review, _ = self.review(source="user_requirement")
+        context, _ = self.workflow(review, self.candidate("F8"))
+        global_issue = FindingDiagnosis(
+            issue_id="color-1", source_ref="user_requirement", route="observation_error", evidence=("复核红色",), target="主色"
+        )
+        local_issue = global_issue.model_copy(update={"issue_id": "color-2", "source_ref": "F8", "target": "渐变"})
+        proposal = RevisionProposal(items=(local_issue, global_issue), review_sha256=review.content_sha256, model_calls=1)
+        with self.assertRaisesRegex(ValueError, "disputed_ids"):
+            _observation_request(context, GateBDecision(action="revise"), proposal)
+        supplement = GateBDecision(action="revise", disputed_ids=("F15",))
+        self.assertEqual(_observation_request(context, supplement, proposal).disputed_ids, ("F8", "F15"))
+        override = GateBDecision(action="reroute", route="observation_error", reason="只查前圆", disputed_ids=("F15",))
+        self.assertEqual(_observation_request(context, override, proposal).disputed_ids, ("F15",))
+
+    def test_diagnosis_refuses_missing_or_invalid_global_observation_targets(self) -> None:
+        review, _ = self.review(source="user_requirement")
+        record = self.candidate("F8")
+        for ids in ((), ("F999",), ("F8", "F8")):
+            with self.subTest(ids=ids), self.assertRaisesRegex(ValueError, "disputed_ids"):
+                model = self.diagnosis(review, "observation_error", "user_requirement", disputed_ids=ids)
+                run_diagnosis(review.directory, self.plan.directory, sketch_id="S1", candidate=record, model=model)
+
     def test_numeric_diagnosis_accepts_direct_ownership_and_explicitly_named_global_parameters(self) -> None:
         for source, targets in (("F8", ("F8", "E2", None)), ("E2", ("F8",)), ("user_requirement", ("F8", None))):
             review, _ = self.review(source)
@@ -154,6 +217,63 @@ class DiagnosisTests(unittest.TestCase):
             with self.subTest(target=target, names=names), self.assertRaisesRegex(ValueError, "外置参数"):
                 model = self.diagnosis(review, "numeric_tuning", names=names)
                 run_diagnosis(review.directory, self.plan.directory, sketch_id="S1", candidate=self.candidate(target), model=model)
+
+    def test_relation_parameter_targets(self) -> None:
+        for source, target, allowed in (
+            ("R9", "E2", True),
+            ("R9", "F15", True),
+            ("R2", "F8", True),
+            ("R2", "E2", True),
+            ("R2", "E7", False),
+            ("R2", "F15", False),
+            ("F8", "R2", True),
+            ("F3", "R9", True),
+            ("F15", "R2", False),
+        ):
+            with self.subTest(source=source, target=target):
+                review, _ = self.review(source)
+                model = self.diagnosis(review, "numeric_tuning", source, ("u_gain",))
+                record = self.candidate(target)
+                if allowed:
+                    proposal = run_diagnosis(review.directory, self.plan.directory, sketch_id="S1", candidate=record, model=model)
+                    self.assertEqual(proposal.items[0].parameter_names, ("u_gain",))
+                else:
+                    with self.assertRaisesRegex(ValueError, "外置参数"):
+                        run_diagnosis(review.directory, self.plan.directory, sketch_id="S1", candidate=record, model=model)
+
+    def test_transport_retry_accounts_for_both_diagnosis_requests(self) -> None:
+        review, _ = self.review()
+        model = self.diagnosis(review, "planning_limit")
+        reply = model.responses[0]
+        reply.usage_metadata = {"input_tokens": 2, "output_tokens": 1, "total_tokens": 3}
+        meter = RequestBudget(TokenBalance(100_000, None, 0, 0, 0, 0), None, lambda _: None)
+        with (
+            meter_requests(meter),
+            patch.object(NativeRoutingModel, "invoke", side_effect=[httpx2.RemoteProtocolError("断流"), reply]),
+            patch("shader_deep.infrastructure.llm.transport.sleep"),
+        ):
+            proposal = run_diagnosis(
+                review.directory, self.plan.directory, sketch_id="S1", candidate=self.candidate("F8"), model=workflow_model(model)
+            )
+        self.assertEqual(proposal.items[0].route, "planning_limit")
+        self.assertEqual((meter.balance.attempts, meter.balance.unconfirmed, meter.balance.output_used), (2, 1, 1))
+
+    def test_model_cannot_change_frozen_source_or_mix_route_fields(self) -> None:
+        review, _ = self.review()
+        issue = review.report.submission.issues[0].id
+        item = {"issue_id": issue, "route": "code_structure", "target": "修改公式", "evidence": ["区域颜色偏差"]}
+        for field, value in (("source_ref", "E7"), ("disputed_ids", ["F8"]), ("parameter_names", ["u_gain"])):
+            model = NativeRoutingModel(responses=[call("DiagnosisSubmission", {"items": [{**item, field: value}]})])
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, rf"{field}.*{issue}"):
+                run_diagnosis(review.directory, self.plan.directory, sketch_id="S1", candidate=self.candidate("F8"), model=model)
+
+    def test_missing_duplicate_and_unknown_issue_ids_are_reported_without_publication(self) -> None:
+        review, _ = self.review()
+        expected_id = review.report.submission.issues[0].id
+        item = {"issue_id": "unknown", "route": "evidence_gap", "target": "复核色差", "evidence": ["像素证据缺失"]}
+        model = NativeRoutingModel(responses=[call("DiagnosisSubmission", {"items": [item, item]})])
+        with self.assertRaisesRegex(ValueError, rf"缺项={expected_id}; 未知=unknown; 重复=unknown"):
+            run_diagnosis(review.directory, self.plan.directory, sketch_id="S1", candidate=self.candidate("F8"), model=model)
 
     def test_structure_passes_manual_note_diagnostic_target_and_protection_to_generation(self) -> None:
         review, _ = self.review()
@@ -176,13 +296,39 @@ class DiagnosisTests(unittest.TestCase):
         proposal = run_diagnosis(
             review.directory, self.plan.directory, sketch_id="S1", candidate=record, model=self.diagnosis(review, "numeric_tuning", names=("u_gain",))
         )
-        with patch("shader_deep.workflows.optimization_workflow.revisions.run_numeric_revision") as optimize:
+        result = NumericRevision(run_dir=self.root, candidate=None, baked_code_path=None, diagnostics={"status": "baseline_satisfied"})
+        with patch("shader_deep.workflows.optimization_workflow.revisions.run_numeric_revision", return_value=result) as optimize:
             self.assertIsNone(_auto_numeric(context, candidate, proposal))
-        optimize.assert_not_called()
+        optimize.assert_called_once()
         state = read_workflow(self.root)
-        self.assertIn("核对交叠变化", state.reason or "")
-        self.assertNotIn("保留前圆填充", state.reason or "")
+        self.assertEqual(state.optimization["unprotected_matched_checks"], ["核对交叠变化"])
         self.assertEqual(state.current_candidate, candidate)
+
+    def test_automatic_numeric_allows_unboxed_matches_for_local_target_only_without_guards(self) -> None:
+        for area in (None, _SAMPLE):
+            with self.subTest(area=area):
+                review, _ = self.review(protect_front=False, target_area=area)
+                record = self.candidate("F8")
+                context, candidate = self.workflow(review, record)
+                proposal = run_diagnosis(
+                    review.directory,
+                    self.plan.directory,
+                    sketch_id="S1",
+                    candidate=record,
+                    model=self.diagnosis(review, "numeric_tuning", names=("u_gain",)),
+                )
+                self.assertEqual(proposal.protected_regions, ())
+                result = NumericRevision(run_dir=self.root, candidate=None, baked_code_path=None, diagnostics={"status": "baseline_satisfied"})
+                with patch("shader_deep.workflows.optimization_workflow.revisions.run_numeric_revision", return_value=result) as optimize:
+                    self.assertIsNone(_auto_numeric(context, candidate, proposal))
+                state = read_workflow(self.root)
+                if area is None:
+                    optimize.assert_not_called()
+                    self.assertIn("缺少可锁定的原图区域", state.reason or "")
+                else:
+                    optimize.assert_called_once()
+                    self.assertEqual(optimize.call_args.kwargs["regions"], (area,))
+                    self.assertEqual(state.optimization["unprotected_matched_checks"], ["保留前圆填充", "核对交叠变化"])
 
     def test_satisfied_numeric_baseline_keeps_visual_verdict_and_no_failed_attempt(self) -> None:
         review, _ = self.review(protect_relation=True)

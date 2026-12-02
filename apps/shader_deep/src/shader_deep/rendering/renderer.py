@@ -182,12 +182,21 @@ class OptimizationSession:
         (pixels,) = self.read_regions(uniforms, [(0, 0, self._width, self._height)])
         return pixels
 
-    def read_regions(self, uniforms: Mapping[str, UniformValue], regions: Sequence[_Region]) -> tuple[bytes, ...]:
+    def read_regions(
+        self,
+        uniforms: Mapping[str, UniformValue],
+        regions: Sequence[_Region],
+        *,
+        output_sizes: Sequence[tuple[int, int] | None] | None = None,
+        composite_scaled: bool = False,
+    ) -> tuple[bytes, ...]:
         """只绘制一帧, 读取多个目标或保护区的原始 RGBA 字节.
 
         Args:
             uniforms: 本次绘制的全部参数值, 名称与类型沿用会话初值.
-            regions: 左、上、右、下像素边界, 右下边界排除在外, 与 Pillow 一致.
+            regions: 左上和右下像素边界, 右下边界排除在外, 与 Pillow 一致.
+            output_sizes: 各区域的输出宽高, 未指定的区域使用原始分辨率.
+            composite_scaled: 缩小区域时先将 RGB 白底合成, alpha 独立保留. 原分辨率区域始终返回原始 RGBA.
 
         Returns:
             与输入区域同序的 RGBA 字节, 每区从左上角起按行排列.
@@ -200,7 +209,24 @@ class OptimizationSession:
         if not regions or any(not self._contains(region) for region in regions):
             msg = "Each read region must be a non-empty integer rectangle inside the canvas"
             raise ValueError(msg)
-        samples = _evaluate(page, "read", {"uniforms": list(entries.items()), "regions": list(regions)}, list)
+        encoded: list[tuple[int, ...]] = list(regions)
+        if output_sizes is not None:
+            if len(output_sizes) != len(regions):
+                msg = "One output size is required per region"
+                raise ValueError(msg)
+            for index, (region, size) in enumerate(zip(regions, output_sizes, strict=True)):
+                if size is None:
+                    continue
+                limits = region[2] - region[0], region[3] - region[1]
+                if (
+                    not isinstance(size, (tuple, list))
+                    or len(size) != len(limits)
+                    or any(isinstance(n, bool) or not isinstance(n, int) or not 1 <= n <= limit for n, limit in zip(size, limits, strict=True))
+                ):
+                    msg = "Each output size must contain positive integers within the source region"
+                    raise ValueError(msg)
+                encoded[index] = (*region, *size)
+        samples = _evaluate(page, "read", {"uniforms": list(entries.items()), "regions": encoded, "compositeScaled": composite_scaled}, list)
         return tuple(base64.b64decode(sample, validate=True) for sample in samples)
 
     def _contains(self, region: _Region) -> bool:

@@ -12,6 +12,7 @@ from shader_deep.domain.blackboard import add_candidate, add_result
 from shader_deep.domain.local_probe import validate_patch_fragment
 from shader_deep.domain.shader_parameters import bake_uniforms, resolve_uniforms
 from shader_deep.domain.tasks import CandidateRecord, ResultRecord
+from shader_deep.imaging.generation_comparison import compare_frames, comparison_frame
 from shader_deep.infrastructure.storage.parameterized_candidate import CandidateParameters
 from shader_deep.rendering import RenderError, WebGL2Renderer
 
@@ -140,6 +141,12 @@ def record_candidate(
     )
     if preview is not None:
         session.successful.add(candidate_id)
+        if (
+            (reference := session.comparison_reference) is not None
+            and (frame := comparison_frame(preview.read_bytes())) is not None
+            and (comparison := compare_frames(reference, frame))
+        ):
+            session.pixel_comparisons[candidate_id] = comparison
     session.save()
     materials = session.memory.record_render(candidate_id, code, preview, error, parameter_path=parameter_path) if session.memory is not None else {}
     # 工具反馈是简短 JSON 字符串; 图片本体由下一轮 Context 读取, 不在这里内联.

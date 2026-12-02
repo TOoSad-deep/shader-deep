@@ -14,13 +14,16 @@ from unittest.mock import patch
 from PIL import Image
 from pydantic import ValidationError
 
+from shader_deep.imaging.png16 import decode_png16
 from shader_deep.infrastructure.storage.visual_memory import (
+    MaterialDerivation,
     MaterialError,
     MaterialRegion,
     MaterialSource,
     MemoryLimits,
     VisualMemory,
 )
+from tests.unit_tests.infrastructure.test_review_package import png16, png_chunk
 
 
 class VisualMemoryTests(TestCase):
@@ -88,6 +91,62 @@ class VisualMemoryTests(TestCase):
         self.assertEqual(len(self.store), 2)
         with self.assertRaises(ValidationError):
             MaterialRegion(x=True, y=0, width=1, height=1)
+
+    def test_rgb16_crop_keeps_exact_samples_and_transparent_key_after_reopening(self) -> None:
+        transparent = (10000, 20000, 30000)
+        opaque = (10001, 20000, 30000)
+        key = struct.pack(">3H", *transparent)
+        original = self.run / "reference.png"
+        original.write_bytes(png16(3, 1, 2, (0, 0, 0, *transparent, *opaque), transparency=key))
+        parent = self.store.register(original, kind="image", label="原图", source=self.source)
+        region = MaterialRegion(x=1, y=0, width=2, height=1)
+        old = self.run / "legacy.png"
+        with Image.new("RGB", (2, 1), (39, 78, 117)) as legacy:
+            legacy.save(old)
+        archived = self.store.register(
+            old,
+            kind="image",
+            label="历史裁剪",
+            source=MaterialSource(type="derived", operation="read_materials", task_id="G1"),
+            derived_from=MaterialDerivation(material_id=parent.id, region=region),
+        )
+        store = VisualMemory(self.run, "G1")
+        self.assertEqual(store.read(archived.id).data, old.read_bytes())
+        result = store.read(parent.id, region=region)
+        pixels = decode_png16(result.data)
+        self.assertEqual((pixels.width, pixels.height, pixels.samples, pixels.transparency), (2, 1, struct.pack(">6H", *transparent, *opaque), key))
+        self.assertEqual(VisualMemory(self.run, "G1").read(parent.id, region=region).record.id, result.record.id)
+
+    def test_low_depth_gray_crop_preserves_nonzero_transparent_key(self) -> None:
+        original = self.run / "gray.png"
+        original.write_bytes(
+            b"\x89PNG\r\n\x1a\n"
+            + png_chunk(b"IHDR", struct.pack(">IIBBBBB", 3, 1, 2, 0, 0, 0, 0))
+            + png_chunk(b"tRNS", b"\x00\x01")
+            + png_chunk(b"IDAT", zlib.compress(b"\x00\x18"))  # 2 位灰度样本依次是 0、1、2.
+            + png_chunk(b"IEND", b"")
+        )
+        parent = self.store.register(original, kind="image", label="灰阶", source=self.source)
+        crop = self.store.read(parent.id, region=MaterialRegion(x=1, y=0, width=2, height=1))
+        with Image.open(io.BytesIO(crop.data)) as image, image.convert("RGBA") as rgba:
+            self.assertEqual((rgba.getpixel((0, 0)), rgba.getpixel((1, 0))), ((85, 85, 85, 0), (170, 170, 170, 255)))
+
+    def test_corrupt_crop_reports_invalid_content_without_publishing_a_material(self) -> None:
+        good = self.image()
+        data = bytearray(self.store.read(good).data)
+        offset = data.index(b"IDAT")
+        length = int.from_bytes(data[offset - 4 : offset], "big")
+        data[offset + 4 + length] ^= 1
+        path = self.run / "bad-crc.png"
+        path.write_bytes(data)
+        bad = self.store.register(path, kind="image", label="校验失败的图片", source=self.source)
+        region = MaterialRegion(x=1, y=0, width=2, height=1)
+        with self.assertRaises(MaterialError) as caught:
+            self.store.read(bad.id, region=region)
+        self.assertEqual(caught.exception.code, "invalid_content")
+        self.assertIsNotNone(caught.exception.__cause__)
+        self.assertEqual(len(self.store), 2)
+        self.assertEqual(self.store.read(good, region=region).image_size, (2, 1))
 
     def test_pagination_survives_append_and_binds_scope_and_filter(self) -> None:
         first, second = self.code("one.glsl"), self.code("two.glsl")
@@ -172,13 +231,13 @@ class VisualMemoryTests(TestCase):
 
     def test_limits_reject_expansion_without_deleting_material(self) -> None:
         code, image = self.code(content="abcde"), self.image()
-        small = VisualMemory(self.run, "G1", limits=MemoryLimits(max_text_chars=4, max_image_pixels=47))
+        small = VisualMemory(self.run, "G1", limits=MemoryLimits(max_text_chars=4, max_image_pixels=47, max_image_bytes=4))
         for identifier in (code, image):
             with self.subTest(identifier=identifier), self.assertRaises(MaterialError) as caught:
                 small.read(identifier)
             self.assertEqual(caught.exception.code, "content_too_large")
-        self.assertEqual(self.store.read(code).text, "abcde")
-        self.assertEqual(self.store.read(image).image_size, (8, 6))
+        self.assertEqual(small.read_required(code).text, "abcde")
+        self.assertEqual(small.read_required(image).image_size, (8, 6))
 
     def test_json_material_reads_actual_text_and_rejects_invalid_content(self) -> None:
         path = self.run / "result.json"
@@ -235,6 +294,6 @@ class VisualMemoryTests(TestCase):
             path.write_bytes(data)
             record = self.store.register(path, kind="image", label="尺寸异常图像", source=self.source)
             with self.subTest(side=side), self.assertRaises(MaterialError) as caught:
-                self.store.read(record.id)
+                self.store.read_required(record.id)
             self.assertEqual(caught.exception.code, "content_too_large")
         self.assertEqual(self.store.read(original).image_size, (8, 6))

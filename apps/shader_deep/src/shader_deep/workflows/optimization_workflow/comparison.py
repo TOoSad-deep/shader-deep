@@ -21,9 +21,8 @@ from shader_deep.workflows.optimization_workflow.candidates import (
 )
 from shader_deep.workflows.optimization_workflow.history import archive_generation
 from shader_deep.workflows.optimization_workflow.probes import _snippets
-from shader_deep.workflows.optimization_workflow.stages import _BudgetExhaustedError
 from shader_deep.workflows.optimization_workflow.storage import _relative
-from shader_deep.workflows.review import ReviewOptions
+from shader_deep.workflows.review.options import DEFAULT_REVIEW_CALLS
 
 if TYPE_CHECKING:
     from shader_deep.domain.generation_comparison import GenerationPlan, PlanningComparisonItem, PlanningGenerationComparison
@@ -32,7 +31,8 @@ if TYPE_CHECKING:
     from shader_deep.workflows.optimization_workflow.contracts import WorkflowCandidate, WorkflowState
     from shader_deep.workflows.optimization_workflow.stages import _Context
 
-_MIN_COMPARISON_CALLS = 4
+# 每侧至少渲染一轮, 再看预览并选定一轮, 然后独立评审一轮.
+_MIN_COMPARISON_CALLS = 2 * (2 + 1)
 
 
 def _compared_candidate(context: _Context, item: PlanningComparisonItem, time: float, probe: LocalProbeBinding | None) -> WorkflowCandidate | None:
@@ -75,26 +75,25 @@ def _compare(
     criteria: BoundReviewCriteria,
     probes: tuple[LocalProbeBinding, ...],
 ) -> WorkflowState:
-    if context.state.remaining_model_calls < _MIN_COMPARISON_CALLS:
-        msg = "Global comparison budget must cover both generation and review for each plan"
-        raise _BudgetExhaustedError(msg)
     context.check_round()
     attempts = probes[0].max_attempts if probes else 4
     time = probes[0].time if probes else context.state.time
-    per_plan = attempts + 4 + 3
+    generation_limit = attempts + 4
+    per_plan = generation_limit + DEFAULT_REVIEW_CALLS
     # 两项用相同的历史材料, 仅复用对两个生效方案都有效的局部片段.
     snippets = () if probes else _snippets(context, time, compared_with=plans[1])
 
     def run(calls: int) -> PlanningGenerationComparison:
         per_side = calls // 2
-        review_calls = min(3, max(1, per_side // 3))
+        # 总额度较小时沿用原有三分之一分配, 超出生成上限的额度留给逐批评审.
+        review_calls = max(1, per_side // 3, per_side - generation_limit)
         return run_planning_generation_comparison(
             context.asset(context.state.planning_path),
             plans,
             options=context.generation_options(calls=per_side - review_calls, attempts=attempts, time=time),
             criteria=probes[0].criteria if probes else criteria,
             local_probes=probes,
-            review_options=ReviewOptions(max_model_calls=review_calls),
+            review_options=context.review_options(calls=review_calls),
             verified_snippets=snippets,
             model=context.model,
         )

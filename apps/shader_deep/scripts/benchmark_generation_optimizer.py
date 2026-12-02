@@ -27,7 +27,7 @@ from PIL import Image, ImageChops, ImageStat
 
 from shader_deep.agents.generation.options import GenerationOptions
 from shader_deep.domain.visual_review import PixelRegion
-from shader_deep.imaging.png16 import BIT_DEPTH, display_png16
+from shader_deep.imaging.png_display import display_pixels
 from shader_deep.infrastructure.llm.client import build_model
 from shader_deep.infrastructure.storage.artifacts import create_run_directory
 from shader_deep.infrastructure.storage.planning_inputs import reference_size
@@ -78,7 +78,7 @@ def _pixels(content: bytes, case: _Case, stack: ExitStack) -> Image.Image:
         raise ValueError(msg)
     region = case.region
     box = (region.left, region.top, region.right, region.bottom)
-    crop = stack.enter_context(display_png16(content, box) if content[24] == BIT_DEPTH else original.crop(box))
+    crop = stack.enter_context(display_pixels(original, content, box))
     return stack.enter_context(_display(crop))
 
 

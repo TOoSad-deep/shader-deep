@@ -6,13 +6,27 @@ from io import BytesIO
 from typing import ClassVar
 from unittest import TestCase
 
-from PIL import Image
+from PIL import Image, ImageChops
 
+from shader_deep.domain.shader_parameters import ParameterSpec
+from shader_deep.domain.visual_review import PixelRegion
+from shader_deep.optimization import ProtectedRegion, optimize_uniforms
 from shader_deep.rendering import RenderError, WebGL2Renderer
 
 RED = "void mainImage(out vec4 c, in vec2 p) { c = vec4(1.0, 0.0, 0.0, 1.0); }"
 PARAMETRIC_GRADIENT = """uniform float u_red;
 void mainImage(out vec4 c, in vec2 p) { c = vec4(u_red, p.y / iResolution.y, iTime, 1.0); }
+"""
+PARAMETRIC_HIGHLIGHT = """uniform float u_gain;
+void mainImage(out vec4 c, in vec2 p) {
+    vec2 uv = vec2(p.x, iResolution.y - p.y) / iResolution.xy;
+    float circle = step(distance(uv, vec2(0.5)), 0.4);
+    float highlight = 1.0 - smoothstep(0.025, 0.10, distance(uv, vec2(0.35, 0.35)));
+    float gray = 0.1 + 0.3 * circle + u_gain * highlight;
+    // The 4K guard must reject a one-pixel regression that the sampled target misses.
+    if (ivec2(p) == ivec2(3511, 2048) && u_gain < 0.05) gray += 0.4;
+    c = vec4(vec3(gray), 1.0);
+}
 """
 
 
@@ -146,6 +160,107 @@ void mainImage(out vec4 c, in vec2 p) { c = vec4(u_r, u_g.y, u_b.z, u_a.w); }
                 self.renderer.render(RED, 1, 1, 0.0)
             self.assertEqual(len(session.read_pixels({"u_red": 1})), 7 * 5 * 4)
         self.assertEqual(self.image(RED, 1, 1).getpixel((0, 0)), (255, 0, 0, 255))
+
+    def test_large_downsampled_readback_restores_canvas(self) -> None:
+        with self.renderer.optimization_session(PARAMETRIC_GRADIENT, 2560, 1440, 1.0, uniforms={"u_red": 0}) as session:
+            for red in (0, 1, 0):
+                scaled, exact = session.read_regions({"u_red": red}, [(0, 240, 2560, 1200), (0, 0, 1, 1)], output_sizes=[(128, 48), None])
+                self.assertEqual(exact, bytes((255 * red, 255, 255, 255)))
+                self.assertEqual(len(scaled), 128 * 48 * 4)
+                for row in range(48):
+                    start = row * 128 * 4
+                    sample = scaled[start : start + 4]
+                    self.assertEqual(sample[::2], bytes((red * 255, 255)))
+                    self.assertEqual(sample[3], 255)
+                    self.assertAlmostEqual(sample[1], 255 * (1 - (250 + row * 20) / 1440), delta=1)
+
+    def test_area_readback_composites_each_pixel_before_averaging(self) -> None:
+        code = "void mainImage(out vec4 c, in vec2 p) { c = vec4(0.0, 0.0, 0.0, p.x < 1.0 && p.y > 2.0 ? 1.0 : 0.0); }"
+        with self.renderer.optimization_session(code, 5, 3, 0.0, uniforms={}) as session:
+            scaled, exact = session.read_regions({}, [(0, 0, 5, 3), (0, 0, 2, 1)], output_sizes=[(2, 2), None], composite_scaled=True)
+        # 首格覆盖 3 列与 2 行, 仅左上像素为不透明黑. 后续无缩放回读仍是原始 RGBA.
+        self.assertEqual(scaled, bytes((213, 213, 213, 43, *(255, 255, 255, 0) * 3)))
+        self.assertEqual(exact, bytes((0, 0, 0, 255, 0, 0, 0, 0)))
+
+    def test_optimizer_recovers_single_pixel_highlight_after_downsampling(self) -> None:
+        code = """uniform float u_gain;
+void mainImage(out vec4 c, in vec2 p) { c = vec4(vec3(p.x < 1.0 ? u_gain : 0.0), 1.0); }"""
+        reference = self.renderer.render(code, 512, 512, 0.0, uniforms={"u_gain": 1.0})
+        result = optimize_uniforms(
+            self.renderer,
+            code,
+            reference,
+            512,
+            512,
+            0.0,
+            specs=[ParameterSpec(name="u_gain", type="float", min=0.0, max=1.0, default=0.0)],
+            max_evaluations=12,
+        )
+        self.assertEqual(result.status, "improved")
+        self.assertGreater(result.start_error, 0.0)
+        self.assertEqual(result.uniforms, {"u_gain": 1.0})
+
+    def test_local_highlight_can_change_inside_matched_circle_without_outside_drift(self) -> None:
+        span = 64
+        target = PixelRegion(left=15, top=15, right=30, bottom=30)
+        guard = ProtectedRegion(region=PixelRegion(left=6, top=6, right=58, bottom=58))
+        reference = self.renderer.render(PARAMETRIC_HIGHLIGHT, span, span, 0, uniforms={"u_gain": 0.45})
+        result = optimize_uniforms(
+            self.renderer,
+            PARAMETRIC_HIGHLIGHT,
+            reference,
+            span,
+            span,
+            0,
+            specs=[ParameterSpec(name="u_gain", type="float", min=0.0, max=0.5, default=0.1)],
+            regions=[target],
+            protected_regions=[guard],
+            max_evaluations=20,
+        )
+        self.assertEqual(result.status, "improved")
+        self.assertAlmostEqual(result.uniforms["u_gain"], 0.45, delta=0.01)
+        self.assertIsNotNone(result.best_render)
+        with (
+            Image.open(BytesIO(result.baseline_render)) as start,
+            Image.open(BytesIO(result.best_render)) as end,
+            ImageChops.difference(start, end) as changed,
+        ):
+            with changed.convert("RGB") as color_change:
+                bounds = color_change.getbbox()
+            self.assertIsNotNone(bounds)
+            self.assertTrue(target.covers(PixelRegion(left=bounds[0], top=bounds[1], right=bounds[2], bottom=bounds[3])))
+
+    def test_4k_optimization_uses_sampled_target_and_exact_guard(self) -> None:
+        width, height = 3840, 2160
+        reference = self.renderer.render(PARAMETRIC_HIGHLIGHT, width, height, 0, uniforms={"u_gain": 0.45})
+        result = optimize_uniforms(
+            self.renderer,
+            PARAMETRIC_HIGHLIGHT,
+            reference,
+            width,
+            height,
+            0,
+            specs=[ParameterSpec(name="u_gain", type="float", min=0.0, max=0.5, default=0.1)],
+            protected_regions=[ProtectedRegion(region=PixelRegion(left=3500, top=100, right=3750, bottom=400))],
+            max_evaluations=16,
+        )
+        self.assertEqual(result.status, "improved")
+        self.assertAlmostEqual(result.uniforms["u_gain"], 0.45, delta=0.025)
+        self.assertGreater(result.rejected_trials, 0)
+        self.assertIsNotNone(result.best_render)
+        with Image.open(BytesIO(result.best_render)) as end:
+            self.assertEqual(end.size, (width, height))
+
+        matching = optimize_uniforms(
+            self.renderer,
+            PARAMETRIC_HIGHLIGHT,
+            reference,
+            width,
+            height,
+            0,
+            specs=[ParameterSpec(name="u_gain", type="float", min=0.0, max=0.5, default=0.45)],
+        )
+        self.assertEqual(matching.status, "baseline_satisfied")
 
 
 class RendererLifecycleTests(TestCase):

@@ -5,27 +5,43 @@ from __future__ import annotations
 import argparse
 import configparser
 import os
+import re
 import subprocess
 import sys
 import tempfile
 import zipfile
 from pathlib import Path
 
+FRAMEWORKS = ("deepagents", "langchain", "langgraph", "openai", "anthropic")
 IMPORT_CHECK = """
 import sys, importlib, pkgutil
 from pathlib import Path
 import shader_deep
+
+def check_isolation(layer, *extra):
+    prefixes = (*sys.argv[1:], *extra)
+    blocked = sorted(name for name in sys.modules if any(
+        name == prefix or name.startswith((prefix + '.', prefix + '_')) for prefix in prefixes
+    ))
+    if blocked:
+        raise RuntimeError(f'{layer} import crossed a boundary: {", ".join(blocked)}')
+
 if not Path(shader_deep.__file__).is_relative_to(Path.cwd()):
     raise RuntimeError('Imported the editable checkout instead of the wheel')
 from shader_deep.domain.five_libraries import FiveLibraries
-if any(name.startswith(('langchain', 'deepagents', 'shader_deep.infrastructure')) for name in sys.modules):
-    raise RuntimeError('Domain import crossed an execution or IO boundary')
+check_isolation('Domain', 'shader_deep.infrastructure')
+from shader_deep.optimization import optimize_uniforms
+check_isolation('Optimization', 'shader_deep.agents', 'shader_deep.workflows', 'shader_deep.cli', 'shader_deep.web')
+if not callable(optimize_uniforms):
+    raise RuntimeError('Uniform optimizer is unavailable')
 from shader_deep import api
 from shader_deep.agents.analysis import run_analysis, run_analysis_task
 from shader_deep.agents.analysis.native import build_analysis_agent
 from shader_deep.workflows.planning import run_planning, PlanningOptions
 from shader_deep.workflows.review import republish_review, run_review, ReviewOptions
 from shader_deep.infrastructure.storage.review_package import read_review_package
+if not all(callable(entry) for entry in (api.start_workflow, api.advance_workflow, api.read_workflow)):
+    raise RuntimeError('Workflow public entrypoints are unavailable')
 if run_planning is not api.run_planning or PlanningOptions is not api.PlanningOptions:
     raise RuntimeError('Planning public entrypoints differ from the installed API')
 if run_review is not api.run_review or ReviewOptions is not api.ReviewOptions or read_review_package is not api.read_review_package:
@@ -52,6 +68,7 @@ CLI_MODULES = (
     "shader_deep.cli.planning",
     "shader_deep.cli.review",
     "shader_deep.cli.web",
+    "shader_deep.cli.workflow",
     "shader_deep.analysis_cli",
 )
 
@@ -64,16 +81,21 @@ def _run(arguments: list[str], root: Path) -> str:
     return result.stdout
 
 
-def _check_review_script(archive: zipfile.ZipFile) -> None:
+def _check_console_scripts(archive: zipfile.ZipFile) -> None:
     metadata = [name for name in archive.namelist() if name.endswith(".dist-info/entry_points.txt")]
     if len(metadata) != 1:
         msg = "Wheel must contain one console script registration file"
         raise ValueError(msg)
     parser = configparser.ConfigParser(interpolation=None)
     parser.read_string(archive.read(metadata[0]).decode("utf-8"))
-    if parser.get("console_scripts", "shader-deep-review", fallback=None) != "shader_deep.cli.review:main":
-        msg = "Wheel is missing the shader-deep-review console script"
-        raise ValueError(msg)
+    for command, entry in (
+        ("shader-deep-review", "shader_deep.cli.review:main"),
+        ("shader-deep-workflow", "shader_deep.cli.workflow:main"),
+        ("shader-deep-studio", "shader_deep.cli.web:main"),
+    ):
+        if parser.get("console_scripts", command, fallback=None) != entry:
+            msg = f"Wheel must register {command} = {entry}"
+            raise ValueError(msg)
 
 
 def check_wheel(wheel: Path) -> None:
@@ -98,20 +120,25 @@ def check_wheel(wheel: Path) -> None:
                 "shader_deep/resources/skills/scene-planner/references/mechanisms.md",
                 "shader_deep/resources/skills/scene-planner/references/alternatives.md",
                 "shader_deep/resources/skills/scene-planner/references/conditions-and-gaps.md",
-                "shader_deep/resources/skills/native-orchestration/SKILL.md",
-                "shader_deep/resources/skills/native-exploration/SKILL.md",
-                "shader_deep/resources/skills/native-integration/SKILL.md",
+                "shader_deep/resources/skills/scene-observer/SKILL.md",
+                "shader_deep/resources/skills/scene-observer/references/grouping.md",
+                "shader_deep/resources/skills/scene-observer/references/relations.md",
+                "shader_deep/resources/skills/scene-observer/references/uncertainty.md",
                 "shader_deep/rendering/webgl2.js",
                 "shader_deep/web/assets/index.html",
                 "shader_deep/web/assets/style.css",
                 "shader_deep/web/assets/app.js",
             }
-            if not required <= set(archive.namelist()):
-                msg = "Wheel is missing analysis configuration, orchestration skill, or WebGL2 resources"
+            studio = "shader_deep/web/assets/studio.html"
+            required.add(studio)
+            html = archive.read(studio).decode()
+            required.update("shader_deep/web/assets/" + name for name in re.findall(r'(?:src|href)="/([\w.-]+\.(?:css|js))"', html))
+            if missing := required - set(archive.namelist()):
+                msg = f"Wheel is missing required resources: {', '.join(sorted(missing))}"
                 raise ValueError(msg)
-            _check_review_script(archive)
+            _check_console_scripts(archive)
             archive.extractall(root)
-        _run(["-c", IMPORT_CHECK], root)
+        _run(["-c", IMPORT_CHECK, *FRAMEWORKS], root)
         for module in CLI_MODULES:
             if "usage:" not in _run(["-m", module, "--help"], root):
                 msg = f"CLI did not display help: {module}"

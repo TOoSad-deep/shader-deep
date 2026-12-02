@@ -8,8 +8,9 @@ import tempfile
 import unittest
 from dataclasses import replace
 from pathlib import Path
-from typing import TYPE_CHECKING
 from unittest.mock import patch
+
+import httpx2
 
 from shader_deep.agents.generation.options import GenerationOptions
 from shader_deep.domain.local_probe import LocalProbeBinding, VerifiedSnippet
@@ -21,6 +22,7 @@ from shader_deep.domain.visual_review import (
     RequiredRegion,
     ReviewCoverage,
     ReviewRequest,
+    ReviewSample,
     bind_review_criteria,
 )
 from shader_deep.infrastructure.llm.budget import RequestBudget, TokenBalance, meter_requests
@@ -36,9 +38,6 @@ from tests.unit_tests.agents.test_native_analysis import NativeRoutingModel, cal
 from tests.unit_tests.fixtures._planning_fixture import planning_report
 from tests.unit_tests.infrastructure.test_config import OPENROUTER
 from tests.unit_tests.infrastructure.test_openrouter_transport import _response
-
-if TYPE_CHECKING:
-    import httpx2
 
 
 def scene_task(*, source: str = "F8") -> ReviewRequest:
@@ -80,12 +79,62 @@ class UpstreamReviewCriteriaTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "本轮观察 ID"):
             draft_scene_review_criteria(self.package.source.observation_dir, "复现参考图", model=model)
 
+    def test_organizer_keeps_reference_comparisons_and_only_user_supplied_limits(self) -> None:
+        region = self.target.model_dump()
+        rows = [
+            {"check": "三弧线宽一致约33px, 沿各自弧长无可见粗细变化", "source_ref": "R9", "region": region, "tolerance": "线宽±1.5px"},
+            {"check": "开口端点与参考一致", "source_ref": "F8", "region": None, "tolerance": "允许误差3px"},
+            {"check": "圆盘半径18px", "source_ref": "user_requirement", "region": None, "tolerance": "圆心允许误差2px"},
+            {"check": "3D 轮廓对应 F8", "source_ref": "F8", "region": None, "tolerance": None},
+        ]
+        slots = {identity: {"reason": "本例核对形状"} for identity in DIMENSION_IDS if identity != "shape"}
+        model = NativeRoutingModel(responses=[call("SceneCriteriaDraft", {**slots, "shape": {"checks": rows}})])
+        result = draft_scene_review_criteria(self.package.source.observation_dir, "圆盘半径18px。圆心允许误差2px。不允许误差3px。", model=model)
+        shape = next(item for item in result.dimensions if item.id == "shape")
+        self.assertEqual(len(model.requests), 1)
+        self.assertEqual(shape.tolerances, ("圆心允许误差2px",))
+        self.assertEqual(shape.source_refs, ("R9", "F8", "user_requirement", "F8"))
+        self.assertIn("三弧线宽一致", shape.required_checks[0])
+        self.assertIn("沿各自弧长无可见粗细变化", shape.required_checks[0])
+        self.assertNotIn("33", shape.required_checks[0])
+        self.assertEqual(shape.required_checks[2:], ("圆盘半径18px", "3D 轮廓对应 F8"))
+        self.assertEqual(result.coverage.required_regions[0].check, shape.required_checks[0])
+        self.assertEqual(result.coverage.required_regions[0].region, self.target)
+
+    def test_numeric_comparisons_preserve_counts_and_distinct_region_bindings(self) -> None:
+        checks = (
+            "核对3条弧线的端点方向和边缘质量",
+            "比较3条弧线在(约20,30)处的端点方向和边缘质量",
+            "比较3条弧线在(约60,70)处的端点方向和边缘质量",
+        )
+        region2 = PixelRegion(left=0, top=1, right=6, bottom=8)
+        rows = [
+            {"check": check, "source_ref": "F8", "region": region.model_dump() if region else None, "tolerance": None}
+            for check, region in zip(checks, (None, self.target, region2), strict=True)
+        ]
+        slots = {identity: {"reason": "本例核对形状"} for identity in DIMENSION_IDS if identity != "shape"}
+        model = NativeRoutingModel(responses=[call("SceneCriteriaDraft", {**slots, "shape": {"checks": rows}})])
+        result = draft_scene_review_criteria(self.package.source.observation_dir, "复现参考图", model=model)
+        shape = next(item for item in result.dimensions if item.id == "shape")
+        self.assertEqual(shape.required_checks[0], checks[0])
+        self.assertNotEqual(shape.required_checks[1], shape.required_checks[2])
+        for restored, region, bound in zip(shape.required_checks[1:], (self.target, region2), result.coverage.required_regions, strict=True):
+            self.assertIn("3条弧线", restored)
+            self.assertIn("端点方向和边缘质量", restored)
+            self.assertNotRegex(restored, "20|30|60|70")
+            self.assertEqual((bound.check, bound.region), (restored, region))
+
     def test_strict_organizer_binds_check_source_and_region_in_one_row(self) -> None:
         check = {"check": "核对参考色", "source_ref": "F8", "region": self.target.model_dump(), "tolerance": "每通道相差小于 2"}
         arguments = {identity: {"reason": "本次仅核对颜色"} for identity in DIMENSION_IDS if identity != "color"}
         arguments["color"] = {"checks": [check]}
 
+        failures = iter((False, True, False))
+
         def respond(_client: httpx2.Client, request: httpx2.Request, **_kwargs: object) -> httpx2.Response:
+            if next(failures):
+                msg = "临时断流"
+                raise httpx2.RemoteProtocolError(msg)
             payload = json.loads(request.content)
             tool = payload["tools"][0]["function"]
             self.assertTrue(tool["strict"])
@@ -101,7 +150,7 @@ class UpstreamReviewCriteriaTests(unittest.TestCase):
             self.assertNotIn("pattern", row["properties"]["check"])
             self.assertEqual(row["properties"]["source_ref"]["pattern"], r"^(?:[EFR][1-9][0-9]*|user_requirement)$")
             self.assertNotIn('"pattern": "\\\\S"', json.dumps(tool["parameters"]))
-            return _response(
+            fixture = _response(
                 request,
                 {
                     "role": "assistant",
@@ -111,14 +160,19 @@ class UpstreamReviewCriteriaTests(unittest.TestCase):
                 },
                 streaming=False,
             )
+            return httpx2.Response(
+                200,
+                request=request,
+                json={**fixture.json(), "usage": {"prompt_tokens": 3, "completion_tokens": 2, "total_tokens": 5}},
+            )
 
         with patch.dict(os.environ, OPENROUTER, clear=True), patch("httpx2.Client.send", autospec=True, side_effect=respond) as transport:
-            result = draft_scene_review_criteria(self.package.source.observation_dir, "复现参考图")
-            meter = RequestBudget(TokenBalance(16_384, None, 0, 0, 0, 0), None, lambda _: None)
-            with meter_requests(meter):
-                self.assertEqual(draft_scene_review_criteria(self.package.source.observation_dir, "复现参考图"), result)
-        self.assertEqual(transport.call_count, 2)
-        self.assertEqual(meter.balance.attempts, 1)
+            result = draft_scene_review_criteria(self.package.source.observation_dir, "复现参考图。每通道相差小于 2。")
+            meter = RequestBudget(TokenBalance(100_000, None, 0, 0, 0, 0), None, lambda _: None)
+            with meter_requests(meter), patch("shader_deep.infrastructure.llm.transport.sleep"):
+                self.assertEqual(draft_scene_review_criteria(self.package.source.observation_dir, "复现参考图。每通道相差小于 2。"), result)
+        self.assertEqual(transport.call_count, 3)
+        self.assertEqual((meter.balance.attempts, meter.balance.unconfirmed, meter.balance.output_used), (2, 1, 2))
         color = next(row for row in result.dimensions if row.id == "color")
         self.assertEqual((color.required_checks, color.source_refs, color.tolerances), (("核对参考色",), ("F8",), ("每通道相差小于 2",)))
         self.assertEqual(result.coverage.required_regions[0].region, self.target)
@@ -134,18 +188,27 @@ class UpstreamReviewCriteriaTests(unittest.TestCase):
                 draft_scene_review_criteria(self.package.source.observation_dir, "复现参考图", model=model)
 
     def test_local_criteria_retains_exact_checks_and_drops_unrelated_sources(self) -> None:
-        scene = bind_review_criteria(scene_task(), "rules", "scene")
+        inside = PixelRegion(left=2, top=2, right=4, bottom=4)
+        outside = PixelRegion(left=6, top=6, right=8, bottom=8)
+        sample = ReviewSample(label="双侧可测", reference_region=self.target, rendered_region=inside)
+        samples = (
+            sample,
+            ReviewSample(label="参考超出选区", reference_region=outside, rendered_region=inside),
+            ReviewSample(label="候选超出选区", reference_region=inside, rendered_region=outside),
+        )
+        scene = bind_review_criteria(scene_task().model_copy(update={"samples": samples}), "rules", "scene")
         probe = RiskProbe(target_ids=("E2",), reason="核对后圆", context_mode="isolated_solid")
         canvas = PixelRegion(left=0, top=0, right=32, bottom=24)
         request = derive_local_review_request(scene, probe, self.package.source.observations, self.target, canvas=canvas)
         local = bind_review_criteria(request, "rules", "element")
         self.assertEqual(local.request.target_kind, "element")
+        self.assertEqual(local.request.samples, (sample,))
         self.assertEqual(local.checks, scene.checks[:1])
         color = next(item for item in request.dimensions if item.id == "color")
         self.assertEqual(color.excluded_checks, ("保留前圆填充",))
         self.assertEqual((request.coverage.reference_window, request.coverage.rendered_window), (canvas, canvas))
         self.assertEqual(request.coverage.required_regions[0].region, self.target)
-        replaced = bind_review_criteria(scene_task(source="E2"), "rules", "scene")
+        replaced = bind_review_criteria(scene_task(source="E2").model_copy(update={"samples": samples}), "rules", "scene")
         self.assertNotEqual(replaced.criteria_sha256, scene.criteria_sha256)
 
     def test_revision_adds_applicable_checks_and_retains_unrelated_manual_criteria(self) -> None:
@@ -176,7 +239,7 @@ class UpstreamReviewCriteriaTests(unittest.TestCase):
         )
         dimensions = {row.id: row for row in result.dimensions}
         self.assertEqual(dimensions["color"].required_checks, ("保留前圆填充", "核对后圆颜色"))
-        self.assertEqual(dimensions["color"].tolerances, ("原人工容差", "共同容差", "新颜色容差"))
+        self.assertEqual(dimensions["color"].tolerances, ("原人工容差", "共同容差"))
         self.assertEqual(dimensions["relations"].required_checks, ("核对遮挡",))
         self.assertEqual(dimensions["relations"].excluded_checks, ())
         self.assertEqual(result.coverage.required_regions, (retained_region,))

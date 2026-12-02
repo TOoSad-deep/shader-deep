@@ -2,6 +2,12 @@
 
 from __future__ import annotations
 
+import io
+import struct
+import zlib
+
+from PIL.PngImagePlugin import putchunk
+
 from shader_deep.domain.visual_review import (
     DIMENSION_IDS,
     BoundReviewCriteria,
@@ -12,6 +18,17 @@ from shader_deep.domain.visual_review import (
     ReviewSubmission,
     bind_review_criteria,
 )
+
+
+def transparent_gray2_png() -> bytes:
+    """四个 2 位灰度像素依次为 0、1、2、3, 透明键为 1."""
+    stream = io.BytesIO()
+    stream.write(b"\x89PNG\r\n\x1a\n")
+    putchunk(stream, b"IHDR", struct.pack(">IIBBBBB", 4, 1, 2, 0, 0, 0, 0))
+    putchunk(stream, b"tRNS", b"\x00\x01")
+    putchunk(stream, b"IDAT", zlib.compress(b"\x00\x1b"))
+    putchunk(stream, b"IEND")
+    return stream.getvalue()
 
 
 def review_request(*, required: tuple[DimensionId, ...] = ("shape",)) -> ReviewRequest:

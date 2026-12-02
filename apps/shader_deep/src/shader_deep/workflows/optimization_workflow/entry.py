@@ -14,8 +14,8 @@ from shader_deep.domain.visual_review import PixelRegion
 from shader_deep.infrastructure.llm.budget import DEFAULT_OUTPUT_BUDGET
 from shader_deep.infrastructure.storage.artifacts import create_run_directory
 from shader_deep.infrastructure.storage.parameterized_candidate import read_candidate_parameters
-from shader_deep.infrastructure.storage.planning_inputs import reference_size
 from shader_deep.infrastructure.storage.planning_package import read_planning_package
+from shader_deep.infrastructure.storage.review_package import MAX_IMAGE_BYTES, review_png_size
 from shader_deep.infrastructure.storage.snapshots import write_snapshot
 from shader_deep.infrastructure.storage.vista import publish_image
 from shader_deep.optimization.records import selected_optimization
@@ -31,14 +31,14 @@ from shader_deep.workflows.optimization_workflow.candidates import (
     _save_candidate,
     _supplement_review,
 )
-from shader_deep.workflows.optimization_workflow.comparison import _compare
+from shader_deep.workflows.optimization_workflow.comparison import _MIN_COMPARISON_CALLS, _compare
 from shader_deep.workflows.optimization_workflow.contracts import GateADecision, GateBDecision, WorkflowState
 from shader_deep.workflows.optimization_workflow.history import archive_generation
 from shader_deep.workflows.optimization_workflow.probes import _gate_probes, _probe, _remember_probe, _snippets
 from shader_deep.workflows.optimization_workflow.revisions import (
     _auto_numeric,
     _frame,
-    _numeric,
+    _manual_numeric,
     _recommend,
     _restored_attempt,
     _structure_guidance,
@@ -47,14 +47,22 @@ from shader_deep.workflows.optimization_workflow.revisions import (
 from shader_deep.workflows.optimization_workflow.stages import (
     _BudgetExhaustedError,
     _Context,
-    _prepare_criteria,
     _read_draft,
     _read_frozen,
     _require_criteria_retry,
+    _resume_criteria,
     _StageError,
     _upstream,
 )
-from shader_deep.workflows.optimization_workflow.storage import _lock, _relative, _save, _trace, read_workflow
+from shader_deep.workflows.optimization_workflow.storage import (
+    EXHAUSTED_AT_GATE,
+    _budget_gate_from_history,
+    _lock,
+    _relative,
+    _save,
+    _trace,
+    read_workflow,
+)
 from shader_deep.workflows.planning.review_criteria import validate_criteria_sources
 from shader_deep.workflows.review import freeze_workflow_review
 
@@ -64,7 +72,7 @@ if TYPE_CHECKING:
     from langchain_core.language_models import BaseChatModel
 
     from shader_deep.domain.local_probe import LocalProbeBinding
-    from shader_deep.domain.visual_review import ReviewRequest
+    from shader_deep.domain.visual_review import BoundReviewCriteria, ReviewRequest
     from shader_deep.workflows.diagnosis import RevisionProposal, RevisionRoute
     from shader_deep.workflows.optimization_workflow.contracts import WorkflowCandidate
 
@@ -72,16 +80,29 @@ _GENERATION_CALLS = 10
 
 
 def _blocked(context: _Context, reason: str) -> WorkflowState:
-    return context.update(phase="blocked", reason=reason, inflight=None)
+    return context.update(phase="blocked", reason=reason, inflight=None, pending_stage=None)
+
+
+def _manual_gate(state: WorkflowState) -> bool:
+    return (state.phase == "gate_b" and state.review_only_gate) or (state.phase == "gate_a" and state.comparison_only_gate)
+
+
+def _budget_failure(context: _Context, reason: str) -> WorkflowState:
+    settled = context.state.model_copy(update={"inflight": None, "pending_stage": None})
+    if _manual_gate(settled):
+        return context.update(reason=reason, inflight=None, pending_stage=None)
+    return _blocked(context, reason)
 
 
 def _checkpoint(context: _Context, state: WorkflowState) -> WorkflowState:
     """各阶段将已取得的制品登记完毕后, 在门禁前落实全局止损."""
+    if state.phase in {"blocked", "completed"} or _manual_gate(state):
+        return state
     if state.budget_stop:
         return _blocked(context, state.budget_stop)
     exhausted = not state.remaining_model_calls or not state.remaining_output_tokens or state.remaining_total_tokens == 0
     if state.phase in {"gate_a", "gate_b"} and exhausted:
-        return _blocked(context, "Global model budget exhausted; archived available candidates and outstanding findings")
+        return _blocked(context, EXHAUSTED_AT_GATE)
     return state
 
 
@@ -97,11 +118,12 @@ def start_workflow(
     model_context_tokens: int | None = None,
     time: float = 0.0,
     model: BaseChatModel | None = None,
+    visual_memory: bool = True,
 ) -> WorkflowState:
     """固定参考 PNG 与总预算, 运行观察、规划和标准草案后停在门禁 A.
 
     Args:
-        reference_path: 本地固定参考 PNG.
+        reference_path: 可供正式评审的本地静态 PNG.
         request: 用户对整图的要求.
         output_dir: 独立流程运行目录的父路径.
         max_rounds: 人工进入生成或修订的大轮次上限.
@@ -110,16 +132,51 @@ def start_workflow(
         max_total_tokens: 可选的输入与输出总量上限, 需提供部署的上下文硬上界.
         model_context_tokens: 所有参与模型的最大单请求上下文容量, 包含输入及输出.
         time: 初始基线渲染时刻.
-        model: 可注入观察、规划、标准整理及诊断模型.
+        model: 可注入本段的观察、规划及标准整理模型.
+        visual_memory: 工作流生成默认按需展开历史图像, 对照基准可显式关闭.
 
     Returns:
         持久化工作流状态, 含下一道人工门禁或受阻原因.
     """
+    state = _initialize_workflow(
+        reference_path,
+        request,
+        output_dir=output_dir,
+        max_rounds=max_rounds,
+        max_model_calls=max_model_calls,
+        max_output_tokens=max_output_tokens,
+        max_total_tokens=max_total_tokens,
+        model_context_tokens=model_context_tokens,
+        time=time,
+        visual_memory=visual_memory,
+    )
+    with _lock(Path(state.directory)):
+        context = _Context(_save(state), model)
+        try:
+            return _checkpoint(context, _upstream(context, observe=True))
+        except (_StageError, _BudgetExhaustedError) as exc:
+            return _blocked(context, str(exc))
+
+
+def _initialize_workflow(
+    reference_path: Path,
+    request: str,
+    *,
+    output_dir: Path | None,
+    max_rounds: int = 4,
+    max_model_calls: int = 100,
+    max_output_tokens: int = DEFAULT_OUTPUT_BUDGET,
+    max_total_tokens: int | None = None,
+    model_context_tokens: int | None = None,
+    time: float = 0.0,
+    visual_memory: bool = True,
+) -> WorkflowState:
     if (max_total_tokens is None) != (model_context_tokens is None):
         msg = "Total-token budgeting requires both max_total_tokens and model_context_tokens"
         raise ValueError(msg)
-    content = Path(reference_path).read_bytes()
-    width, height = reference_size(content)
+    with Path(reference_path).open("rb") as stream:
+        content = stream.read(MAX_IMAGE_BYTES + 1)
+    width, height = review_png_size(content)
     directory = create_run_directory(output_dir)
     state = WorkflowState(
         directory=str(directory),
@@ -129,6 +186,7 @@ def start_workflow(
         width=width,
         height=height,
         time=time,
+        visual_memory=visual_memory,
         max_rounds=max_rounds,
         max_model_calls=max_model_calls,
         remaining_model_calls=max_model_calls,
@@ -139,12 +197,7 @@ def start_workflow(
         model_context_tokens=model_context_tokens,
     )
     (directory / state.reference_path).write_bytes(content)
-    with _lock(directory):
-        context = _Context(_save(state), model)
-        try:
-            return _checkpoint(context, _upstream(context, observe=True))
-        except (_StageError, _BudgetExhaustedError) as exc:
-            return _blocked(context, str(exc))
+    return state
 
 
 def _start_generation(context: _Context, probe: LocalProbeBinding | None) -> LocalProbeBinding | None:
@@ -164,14 +217,13 @@ def _start_generation(context: _Context, probe: LocalProbeBinding | None) -> Loc
     return probe
 
 
-def _generate(
+def _generate_candidate(
     context: _Context,
     probe: LocalProbeBinding | None = None,
     *,
     previous: WorkflowCandidate | None = None,
     guidance: str | None = None,
     time: float | None = None,
-    on_review: Callable[[WorkflowCandidate], None] | None = None,
 ) -> WorkflowCandidate | None:
     state = context.state
     sketch = state.sketch_id
@@ -194,6 +246,7 @@ def _generate(
             local_probe=probe,
             revision_candidate=_material(context, previous) if previous is not None else None,
             revision_guidance=guidance,
+            model=context.model,
         ),
         lambda result, _: result.model_calls,
     )
@@ -235,6 +288,21 @@ def _generate(
             raise ValueError(msg)
         context.update(optimization=optimization.model_dump(mode="json"))
     _save_candidate(context, candidate)
+    return candidate
+
+
+def _generate(
+    context: _Context,
+    probe: LocalProbeBinding | None = None,
+    *,
+    previous: WorkflowCandidate | None = None,
+    guidance: str | None = None,
+    time: float | None = None,
+    on_review: Callable[[WorkflowCandidate], None] | None = None,
+) -> WorkflowCandidate | None:
+    candidate = _generate_candidate(context, probe, previous=previous, guidance=guidance, time=time)
+    if candidate is None:
+        return None
     return _evaluate(context, candidate, on_review=on_review)
 
 
@@ -245,11 +313,41 @@ def _evaluate(context: _Context, candidate: WorkflowCandidate, *, on_review: Cal
     return _after_review(context, reviewed)
 
 
+def _retry_review(context: _Context, candidate: WorkflowCandidate | None) -> WorkflowState:
+    if candidate is None or candidate.review_path is not None or candidate.verdict is not None:
+        msg = "只有当前已渲染且缺少正式评审的候选可以重试评审"
+        raise ValueError(msg)
+    # 数值修订需要沿用当次起点, 即使它没有成为历史最佳也要检查相对它的回归.
+    baseline = next(
+        (
+            item
+            for item in context.state.candidates
+            if candidate.objective_run and item.objective_run == candidate.objective_run and item.id != candidate.id
+        ),
+        None,
+    )
+    reviewed = _review(context, candidate, numeric_baseline=baseline)
+    if reviewed.review_path and context.state.remaining_model_calls:
+        _diagnose(context, reviewed)
+    return context.state
+
+
+def _retry_diagnosis(context: _Context, candidate: WorkflowCandidate | None) -> WorkflowState:
+    if candidate is None or candidate.diagnosis_path or not candidate.review_path or not (candidate.major_issues or candidate.remaining_issues):
+        msg = "只有已正式评审、仍有待处理问题且缺少归因建议的当前候选能重新归因"
+        raise ValueError(msg)
+    _diagnose(context, candidate)
+    return context.update(reason=None)
+
+
 def _after_review(context: _Context, result: WorkflowCandidate) -> WorkflowCandidate:
     if not context.state.remaining_model_calls:
         return result
     result, proposal = _diagnose(context, result)
     revised = _auto_numeric(context, result, proposal)
+    if revised is not None and revised.regressions:
+        context.update(reason="定向调参复评发现已匹配检查回归, 请在门禁 B 核对结果或回滚。")
+        return revised
     if revised is not None and (revised.major_issues or revised.remaining_issues):
         context.update(reason="定向调参复评仍有未解决条目, 需人工决定下一条路线。")
         if context.state.remaining_model_calls:
@@ -257,23 +355,44 @@ def _after_review(context: _Context, result: WorkflowCandidate) -> WorkflowCandi
     return revised if revised is not None else result
 
 
+def _select_comparison(context: _Context, choice: GateADecision) -> WorkflowState:
+    state = context.state
+    if choice.candidate_id not in state.comparison_candidate_ids:
+        msg = "Select a reviewed candidate from the current comparison"
+        raise ValueError(msg)
+    candidate = _by_id(state, choice.candidate_id)
+    if candidate is None or candidate.planning_path != state.planning_path or candidate.scene_criteria_sha256 != state.frozen_criteria_sha256:
+        msg = "The comparison candidate is no longer bound to the active plan and criteria"
+        raise ValueError(msg)
+    _restore(context, candidate)
+    optimized = selected_optimization(context.asset(candidate.run_path), candidate.native_id)
+    context.update(
+        phase="gate_b",
+        comparison_path=None,
+        comparison_candidate_ids=(),
+        optimization=optimized.model_dump(mode="json") if optimized else None,
+    )
+    _trace(context.state, "comparison_selected", comparison=state.comparison_path)
+    if not state.comparison_only_gate:
+        _after_review(context, _supplement_review(context, candidate, _require_review(context, candidate)))
+    return context.state
+
+
 def _gate_a(context: _Context, choice: GateADecision) -> WorkflowState:
     state = context.state
     if choice.action == "archive":
         return _blocked(context, choice.reason or "Archived at Gate A")
+    if state.comparison_only_gate and choice.action != "select_comparison":
+        msg = "剩余预算不足, 请选择已评审整图或归档"
+        raise ValueError(msg)
+    if choice.action == "retry_observation":
+        if not state.observation_retry_available or state.observation_path is not None or state.round != 0:
+            msg = "Only an interrupted initial model connection can retry the observation"
+            raise ValueError(msg)
+        context.update(observation_retry_available=False, reason=None)
+        return _upstream(context, observe=True)
     if choice.action == "select_comparison":
-        if choice.candidate_id not in state.comparison_candidate_ids:
-            msg = "Select a reviewed candidate from the current comparison"
-            raise ValueError(msg)
-        candidate = _by_id(state, choice.candidate_id)
-        if candidate is None or candidate.planning_path != state.planning_path or candidate.scene_criteria_sha256 != state.frozen_criteria_sha256:
-            msg = "The comparison candidate is no longer bound to the active plan and criteria"
-            raise ValueError(msg)
-        _restore(context, candidate)
-        optimized = selected_optimization(context.asset(candidate.run_path), candidate.native_id)
-        context.update(phase="gate_b", optimization=optimized.model_dump(mode="json") if optimized else None)
-        _after_review(context, _supplement_review(context, candidate, _require_review(context, candidate)))
-        return context.state
+        return _select_comparison(context, choice)
     if choice.action in {"replan", "revise_observation"}:
         disputed = state.observation_revision_request
         if choice.action == "revise_observation" and disputed is None:
@@ -303,8 +422,13 @@ def _validate_scene_regions(request: ReviewRequest, canvas: PixelRegion) -> None
                 raise ValueError(msg)
 
 
-def _select(context: _Context, choice: GateADecision) -> WorkflowState:
-    state = context.state
+def _freeze_selection(context: _Context, choice: GateADecision) -> tuple[str, BoundReviewCriteria, tuple[LocalProbeBinding, ...]] | None:
+    state = _checkpoint(context, context.state)
+    if state.phase == "blocked":
+        return None
+    if choice.action == "compare_plans" and state.remaining_model_calls < _MIN_COMPARISON_CALLS:
+        msg = f"双方案对照至少需要 {_MIN_COMPARISON_CALLS} 次模型调用。当前剩余 {state.remaining_model_calls} 次, 可在门禁 A 改选单个方案。"
+        raise ValueError(msg)
     sketch = choice.sketch_id
     if sketch is None:
         msg = "Gate A requires an explicit sketch"
@@ -333,6 +457,7 @@ def _select(context: _Context, choice: GateADecision) -> WorkflowState:
         frozen_criteria_path=_relative(context.directory, path),
         frozen_criteria_sha256=criteria.criteria_sha256,
         phase="gate_a" if rival is not None else "gate_b",
+        current_candidate=None,
         pending_probe=probe,
         queued_probes=probes[1:] if rival is None else (),
         probe_batch_time=None,
@@ -341,13 +466,22 @@ def _select(context: _Context, choice: GateADecision) -> WorkflowState:
         best_candidate=best if keep_best else None,
         manual_best_candidate_id=state.manual_best_candidate_id if keep_best else None,
     )
+    return sketch, criteria, probes
+
+
+def _select(context: _Context, choice: GateADecision) -> WorkflowState:
+    selection = _freeze_selection(context, choice)
+    if selection is None:
+        return context.state
+    sketch, criteria, probes = selection
+    rival = choice.comparison_plan if choice.action == "compare_plans" else None
     if rival is not None:
         plans = (
             GenerationPlan(name="方案 A", sketch_id=sketch, alternative=choice.alternative_index),
             GenerationPlan(name="方案 B", sketch_id=rival.sketch_id, alternative=rival.alternative_index),
         )
         return _compare(context, plans, criteria, probes)
-    _generate(context, probe)
+    _generate(context, context.state.pending_probe)
     return context.state
 
 
@@ -382,12 +516,12 @@ def _restore(context: _Context, candidate: WorkflowCandidate) -> None:
     )
 
 
-def _accept(context: _Context, candidate: WorkflowCandidate, reason: str | None) -> WorkflowState:
+def _accept(context: _Context, candidate: WorkflowCandidate | None, reason: str | None) -> WorkflowState:
+    if candidate is None:
+        msg = "No rendered candidate can be accepted"
+        raise ValueError(msg)
     if candidate.verdict is None or ((candidate.verdict != "no_major_issue_observed" or candidate.regressions) and reason is None):
         msg = "Acceptance requires a formal review and a written reason if findings or regressions remain"
-        raise ValueError(msg)
-    if candidate.scene_criteria_sha256 != context.state.frozen_criteria_sha256:
-        msg = "Restore the candidate's frozen scene criteria before accepting it"
         raise ValueError(msg)
     if candidate.probe is not None:
         _require_batch_frame(context, candidate.time)
@@ -459,7 +593,21 @@ def _deliver(context: _Context, candidate: WorkflowCandidate, reason: str | None
     (destination / "preview.png").write_bytes(preview.read_bytes())
     (destination / "shader.baked.glsl").write_text(baked, encoding="utf-8")
     write_snapshot(destination / "uniforms.json", values)
-    write_snapshot(destination / "acceptance.json", {"candidate_id": candidate.id, "review_sha256": candidate.review_sha256, "reason": reason})
+    write_snapshot(
+        destination / "acceptance.json",
+        {
+            "candidate_id": candidate.id,
+            "review_sha256": candidate.review_sha256,
+            "reason": reason,
+            "render": {
+                "shader": "shader.glsl",
+                "uniforms": "uniforms.json",
+                "width": context.state.width,
+                "height": context.state.height,
+                "time": candidate.time,
+            },
+        },
+    )
     return context.update(
         phase="completed",
         current_candidate=candidate,
@@ -473,11 +621,19 @@ def _deliver(context: _Context, candidate: WorkflowCandidate, reason: str | None
 def _observation_request(context: _Context, decision: GateBDecision, proposal: RevisionProposal | None) -> ObservationRevisionRequest:
     state = context.state
     proposal_items = tuple(item for item in proposal.items if item.route == "observation_error") if proposal else ()
-    ids = decision.disputed_ids or tuple(dict.fromkeys(item.source_ref for item in proposal_items if item.source_ref != "user_requirement"))
+    groups = tuple(item.observation_targets for item in proposal_items)
+    manual = tuple(ref for ref in decision.disputed_ids if ref != "user_requirement")
+    _, observations = context.observation()
+    if not manual and (decision.disputed_ids or (observations.identities and not all(groups))):
+        msg = "请在 disputed_ids 中填写需要复核的关联 E/F/R ID。user_requirement 来源不能单独作为争议 ID。"
+        raise ValueError(msg)
+    ids = manual
+    if decision.action == "revise" or not manual:
+        retained = dict.fromkeys(ref for group in groups for ref in group if ref not in manual)
+        ids = (*retained, *manual)
     contradiction = decision.reason or " / ".join(item.target for item in proposal_items)
     whole = PixelRegion(left=0, top=0, right=state.width, bottom=state.height)
     request = ObservationRevisionRequest(disputed_ids=ids, contradiction=contradiction, suggested_region=decision.target_region or whole)
-    _, observations = context.observation()
     request.validate_against(observations, (state.width, state.height))
     return request
 
@@ -518,11 +674,10 @@ def _reroute(
     elif route == "code_structure":
         _structure(context, choice, candidate, proposal)
     elif route == "numeric_tuning":
-        if candidate is None or proposal is None or not any(item.route == route for item in proposal.items):
-            msg = "Numeric revision requires diagnosed, externalized parameter targets"
+        if candidate is None:
+            msg = "数值调参需要已渲染的候选"
             raise ValueError(msg)
-        context.check_round()
-        result = _numeric(context, candidate, proposal)
+        result = _manual_numeric(context, candidate, choice, proposal)
         if result is not None and context.state.remaining_model_calls:
             _diagnose(context, result)
     else:
@@ -559,10 +714,28 @@ def _evidence(context: _Context, choice: GateBDecision, candidate: WorkflowCandi
         raise ValueError(msg)
 
 
+def _check_active_candidate(state: WorkflowState, candidate: WorkflowCandidate | None) -> None:
+    if candidate is not None and (
+        candidate.id != getattr(state.current_candidate, "id", None)
+        or candidate.planning_path != state.planning_path
+        or candidate.observation_path != state.observation_path
+        or candidate.sketch_id != state.sketch_id
+        or candidate.alternative_index != state.alternative_index
+        or candidate.scene_criteria_path != state.frozen_criteria_path
+        or candidate.scene_criteria_sha256 != state.frozen_criteria_sha256
+        or candidate.probe != state.pending_probe
+    ):
+        msg = "Restore the selected candidate and its active plan and criteria first"
+        raise ValueError(msg)
+
+
 def _gate_b(context: _Context, choice: GateBDecision) -> WorkflowState:
     state = context.state
     if choice.action == "archive":
         return _blocked(context, choice.reason or "Archived at Gate B")
+    if state.review_only_gate and choice.action != "accept":
+        msg = "模型额度已用尽, 当前已评审整图只能人工验收或归档"
+        raise ValueError(msg)
     candidate = _by_id(state, choice.candidate_id)
     if choice.action == "rollback":
         selected = candidate if choice.candidate_id is not None else _rollback_best(state)
@@ -573,15 +746,16 @@ def _gate_b(context: _Context, choice: GateBDecision) -> WorkflowState:
         return context.update(
             best_candidate=selected, manual_best_candidate_id=selected.id, reason=choice.reason or "Restored the selected reviewed candidate"
         )
-    if candidate is not None and candidate.id != getattr(state.current_candidate, "id", None):
-        msg = "Restore the selected candidate before accepting or revising it"
-        raise ValueError(msg)
+    _check_active_candidate(state, candidate)
+    if choice.action == "retry_review":
+        return _retry_review(context, candidate)
+    if choice.action == "retry_diagnosis":
+        return _retry_diagnosis(context, candidate)
     if choice.action == "accept":
-        if candidate is None:
-            msg = "No rendered candidate can be accepted"
-            raise ValueError(msg)
         return _accept(context, candidate, choice.reason)
-    proposal = _read_diagnosis(context, candidate, apply_escalations=choice.action == "revise") if candidate is not None else None
+    proposal = None
+    if candidate is not None and not choice.parameter_names:
+        proposal = _read_diagnosis(context, candidate, apply_escalations=choice.action == "revise")
     route = choice.route or _recommend(proposal) or ("planning_limit" if state.pending_probe is not None else None)
     if route is None:
         msg = "No diagnostic route is available; submit an explicit manual reroute"
@@ -602,7 +776,7 @@ def _retry_criteria(context: _Context, decision: GateADecision) -> WorkflowState
         decision=decision.model_dump(mode="json", exclude_none=True),
     )
     try:
-        _prepare_criteria(context, redraft_reason=decision.reason)
+        _resume_criteria(context, decision.reason)
         return _checkpoint(context, context.state)
     except _BudgetExhaustedError as exc:
         return _blocked(context, str(exc))
@@ -612,13 +786,32 @@ def _retry_criteria(context: _Context, decision: GateADecision) -> WorkflowState
         return _checkpoint(context, context.update(reason=str(exc), inflight=None))
 
 
+def _check_revision(state: WorkflowState, revision: int | None) -> None:
+    if revision is not None and revision != state.revision:
+        msg = "Workflow state changed; refresh before submitting another decision"
+        raise ValueError(msg)
+
+
+def _check_pending_stage(state: WorkflowState, action: str) -> None:
+    if state.pending_stage and action != "archive":
+        msg = f"Workflow is still at {state.pending_stage}; inspect the current run before proceeding"
+        raise ValueError(msg)
+
+
+def _gate_context(state: WorkflowState, decision: GateADecision | GateBDecision, model: BaseChatModel | None = None) -> _Context:
+    context = _Context(state, model)
+    context.reference()
+    _trace(state, "gate_submitted", action=decision.action, decision=decision.model_dump(mode="json", exclude_none=True))
+    return context
+
+
 def advance_workflow(directory: Path, decision: GateADecision | GateBDecision, *, model: BaseChatModel | None = None) -> WorkflowState:
     """验证一道人工作业门禁, 执行有预算的下一段并保存新状态.
 
     Args:
         directory: 已启动的整体流程运行目录.
         decision: 对应当前门禁的显式人工动作.
-        model: 可注入上游、诊断和并行对照的生成模型.
+        model: 可注入当前阶段模型, 并行对照的评审继续使用默认模型.
 
     Returns:
         后续门禁、已交付状态或受阻记录.
@@ -628,24 +821,24 @@ def advance_workflow(directory: Path, decision: GateADecision | GateBDecision, *
     """
     root = Path(directory).resolve()
     with _lock(root):
-        state = read_workflow(root)
-        if decision.expected_revision is not None and decision.expected_revision != state.revision:
-            msg = "Workflow state changed; refresh before submitting another decision"
-            raise ValueError(msg)
+        state = _budget_gate_from_history(read_workflow(root))
+        _check_revision(state, decision.expected_revision)
+        _check_pending_stage(state, decision.action)
+        if state.pending_stage:
+            context = _gate_context(state, decision, model)
+            return _blocked(context, decision.reason or f"Archived during {state.pending_stage}")
         if isinstance(decision, GateADecision) and decision.action == "retry_criteria":
             return _retry_criteria(_Context(state, model), decision)
         if (state.phase == "gate_a" and isinstance(decision, GateADecision)) or (state.phase == "gate_b" and isinstance(decision, GateBDecision)):
-            context = _Context(state, model)
-            context.reference()
-            _trace(state, "gate_submitted", action=decision.action, decision=decision.model_dump(mode="json", exclude_none=True))
+            context = _gate_context(state, decision, model)
             try:
                 if state.inflight:
                     return _blocked(context, f"Interrupted during {state.inflight}; archived the last saved candidates and reserved budget")
                 updated = _gate_a(context, decision) if isinstance(decision, GateADecision) else _gate_b(context, decision)
                 return _checkpoint(context, updated)
             except _BudgetExhaustedError as exc:
-                return _blocked(context, str(exc))
+                return _budget_failure(context, str(exc))
             except _StageError as exc:
-                return context.update(reason=str(exc), inflight=None)
+                return _checkpoint(context, context.update(reason=str(exc), inflight=None))
         msg = f"Decision does not belong to workflow phase {state.phase}"
         raise ValueError(msg)

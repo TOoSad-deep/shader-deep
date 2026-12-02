@@ -1,0 +1,66 @@
+{
+  "tasks": [
+    {
+      "id": "T-C1-01",
+      "asset_id": "C1-01",
+      "primary_category": "C1",
+      "secondary_tags": [],
+      "complexity": "S1",
+      "eval_mode": "appearance",
+      "generation_prompt": "使用单 Pass GLSL 复现参考图的低频弥散色场, 准确还原偏左青色亮团的位置、明度以及向右上暗紫与右下冷绿的平滑衰减; 无需复现细微颗粒噪点.",
+      "eval_times": [0.0],
+      "acceptance": {
+        "review_scope": "scene",
+        "focus": "定位偏左的青色亮团, 比较向右上暗紫和右下冷绿的衰减.",
+        "must_have_checks": [
+          "偏左青色亮团的位置、范围与峰值明度匹配参考",
+          "向右上暗紫角与右下冷绿区的色调与平滑衰减自然无断层"
+        ],
+        "excluded_checks": [
+          "原图附带的细微颗粒噪点不纳入评分范围"
+        ],
+        "focus_dimensions": ["color", "layout", "surface"]
+      }
+    },
+    {
+      "id": "T-C1-05",
+      "asset_id": "C1-05",
+      "primary_category": "C1",
+      "secondary_tags": [],
+      "complexity": "S1",
+      "eval_mode": "appearance",
+      "generation_prompt": "使用单 Pass GLSL 复现晨间天空的多段竖直渐变, 准确还原从顶部深紫、中段浅紫到地平线附近粉橙色带的转换高度、过渡宽度与平滑度.",
+      "eval_times": [0.0],
+      "acceptance": {
+        "review_scope": "scene",
+        "focus": "沿竖直方向追踪深紫、浅紫和地平线附近粉橙的转换高度与过渡宽度.",
+        "must_have_checks": [
+          "顶部深紫、中段浅紫和底部粉橙的竖直分段高度准确",
+          "各色段之间平滑连续, 不出现明显色阶断层或异常噪点"
+        ],
+        "excluded_checks": [],
+        "focus_dimensions": ["color", "surface"]
+      }
+    },
+    {
+      "id": "T-C1-11",
+      "asset_id": "C1-11",
+      "primary_category": "C1",
+      "secondary_tags": [],
+      "complexity": "S2",
+      "eval_mode": "appearance",
+      "generation_prompt": "使用单 Pass GLSL 复现浅底七锚点柔和彩色弥散光场, 准确还原各彩色光斑的空间重心、相对范围与相邻光斑交界处的柔和融合.",
+      "eval_times": [0.0],
+      "acceptance": {
+        "review_scope": "scene",
+        "focus": "定位多个彩色重心, 检查相邻光斑交界处的过渡.",
+        "must_have_checks": [
+          "主要彩色光斑的方位分布与色相基本一致",
+          "浅色底面留白与相邻光斑交界处过渡平滑无硬边"
+        ],
+        "excluded_checks": [],
+        "focus_dimensions": ["color", "layout", "surface"]
+      }
+    }
+  ]
+}

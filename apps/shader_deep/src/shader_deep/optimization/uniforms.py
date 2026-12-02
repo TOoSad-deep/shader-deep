@@ -29,7 +29,14 @@ OptimizationStatus = Literal["improved", "baseline_satisfied", "structure_bottle
 
 
 class _Session(Protocol):
-    def read_regions(self, uniforms: Mapping[str, UniformValue], regions: Sequence[RegionBox]) -> tuple[bytes, ...]: ...
+    def read_regions(
+        self,
+        uniforms: Mapping[str, UniformValue],
+        regions: Sequence[RegionBox],
+        *,
+        output_sizes: Sequence[tuple[int, int] | None] | None = None,
+        composite_scaled: bool = False,
+    ) -> tuple[bytes, ...]: ...
 
     def render(self, uniforms: Mapping[str, UniformValue]) -> bytes: ...
 
@@ -161,7 +168,13 @@ def _turning_points(
 def _run(session: _Session, objective: _Objective, parameters: _Parameters, budget: int) -> OptimizationResult:
     baseline = parameters.baseline
     rejected = 0
-    with display_samples(objective.boxes, session.read_regions(baseline, objective.boxes)) as initial:
+
+    def read(values: Mapping[str, UniformValue]) -> tuple[bytes, ...]:
+        if any(objective.output_sizes):
+            return session.read_regions(values, objective.boxes, output_sizes=objective.output_sizes, composite_scaled=True)
+        return session.read_regions(values, objective.boxes)
+
+    with display_samples(objective, read(baseline)) as initial:
         start = objective.error(initial)
         if start < _MIN_GAIN:
             return OptimizationResult(
@@ -181,8 +194,7 @@ def _run(session: _Session, objective: _Objective, parameters: _Parameters, budg
             nonlocal rejected
             if point == parameters.origin:
                 return start
-            pixels = session.read_regions(parameters.expand(point), objective.boxes)
-            with display_samples(objective.boxes, pixels) as candidate:
+            with display_samples(objective, read(parameters.expand(point))) as candidate:
                 if objective.regresses(initial, candidate):
                     rejected += 1
                     return math.inf

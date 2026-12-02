@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING
 from deepagents import create_deep_agent
 from deepagents.backends import CompositeBackend, StateBackend
 from deepagents.backends.utils import create_file_data
-from langchain.agents.middleware import AgentMiddleware, AgentState, ModelRetryMiddleware
+from langchain.agents.middleware import AgentMiddleware, AgentState, ModelRetryMiddleware, hook_config
 from langchain.tools import tool
 from langchain_core.messages import AIMessage, HumanMessage
 from langchain_openai import ChatOpenAI
@@ -19,7 +19,7 @@ from langchain_openai import ChatOpenAI
 from shader_deep.agents.draft_runtime import DraftBackend, DraftToolGuard
 from shader_deep.domain.scene_planning import ObservationRevisionRequest, ScenePlanningSubmission  # noqa: TC001  # 工具 schema 在运行时解析类型.
 from shader_deep.infrastructure.llm.messages import _message
-from shader_deep.infrastructure.llm.options import ResolvedModelOptions
+from shader_deep.infrastructure.llm.options import ResolvedModelOptions, reasoning_effort
 from shader_deep.infrastructure.llm.transport import _retryable, configure_analysis_model, validate_analysis_message
 
 if TYPE_CHECKING:
@@ -29,6 +29,7 @@ if TYPE_CHECKING:
     from langchain.tools import BaseTool
     from langchain_core.language_models import BaseChatModel
     from langchain_core.runnables import Runnable
+    from langgraph.runtime import Runtime
     from pydantic import JsonValue
 
     from shader_deep.workflows.planning.options import PlanningOptions
@@ -84,6 +85,27 @@ class FixedPlanningInput(AgentMiddleware[AgentState[object], None]):
     def __init__(self, session: PlanningSession, *, transport_guard: bool) -> None:
         """绑定本次固定材料及响应校验开关."""
         self.session, self.transport_guard = session, transport_guard
+        self._close_reminded = False
+
+    @hook_config(can_jump_to=["model"])
+    def after_model(self, state: AgentState[object], runtime: Runtime[None]) -> dict[str, object] | None:
+        """已就绪草稿遇到纯文字收尾时, 在原预算内提醒模型显式提交一次."""
+        del runtime
+        last = state["messages"][-1]
+        if not isinstance(last, AIMessage) or last.tool_calls or last.invalid_tool_calls or not last.text.strip():
+            return None
+        if last.response_metadata.get("finish_reason") not in (None, "stop"):
+            return None
+        session = self.session
+        if self._close_reminded or session.finished or session.model_calls >= session.options.max_model_calls:
+            return None
+        if session.seen_revision is None or session.seen_revision != session.draft.revision:
+            return None
+        if (session.draft.diagnostics or {}).get("issue_count") != 0:
+            return None
+        self._close_reminded = True
+        message = HumanMessage(content="最新规划草稿已完整回读, 尚未提交。请用 finish_planning 提交, 或在发现阻碍时用 stop_planning 说明原因。")
+        return {"messages": [message], "jump_to": "model"}
 
     def _prepare(self, request: ModelRequest) -> ModelRequest:
         self.session.bind_request()
@@ -94,7 +116,9 @@ class FixedPlanningInput(AgentMiddleware[AgentState[object], None]):
     def _validated(self, response: ModelResponse) -> ModelResponse:
         if not self.transport_guard:
             return response
-        return replace(response, result=[validate_analysis_message(item) if isinstance(item, AIMessage) else item for item in response.result])
+        return replace(
+            response, result=[validate_analysis_message(item, stage="Planning") if isinstance(item, AIMessage) else item for item in response.result]
+        )
 
     def wrap_model_call(self, request: ModelRequest, handler: Callable[[ModelRequest], ModelResponse]) -> ModelResponse:
         """只在实际成功主请求包含正文后更新已见回执."""
@@ -114,13 +138,9 @@ class FixedPlanningInput(AgentMiddleware[AgentState[object], None]):
 def _runtime_metadata(model: BaseChatModel, texts: dict[str, str]) -> dict[str, JsonValue]:
     hashes = {name: hashlib.sha256(text.encode("utf-8")).hexdigest() for name, text in texts.items()}
     identifier = getattr(model, "model_name", None)
-    effort = getattr(model, "reasoning_effort", None)
-    body = getattr(model, "extra_body", None)
-    if isinstance(body, dict) and isinstance(body.get("reasoning"), dict):
-        effort = body["reasoning"].get("effort", effort)
     return {
         "model_id": identifier if isinstance(identifier, str) else None,
-        "reasoning_effort": effort if isinstance(effort, str) else None,
+        "reasoning_effort": reasoning_effort(model),
         "rule_sha256": hashes["SKILL.md"],
         "resource_sha256": hashes,
         "skill_bundle_sha256": hashlib.sha256(json.dumps(hashes, sort_keys=True).encode("utf-8")).hexdigest(),

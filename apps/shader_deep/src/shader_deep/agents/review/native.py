@@ -18,7 +18,7 @@ from shader_deep.agents.review.middleware import ReviewGuard
 from shader_deep.domain.review_items import CheckAnswer, RevisionNumber  # noqa: TC001  # 工具 schema 在运行时解析单项回答和版本.
 from shader_deep.domain.visual_review import ReviewSubmission, Text  # noqa: TC001  # 工具 schema 在运行时解析类型.
 from shader_deep.infrastructure.llm.openrouter import is_openrouter
-from shader_deep.infrastructure.llm.options import ResolvedModelOptions
+from shader_deep.infrastructure.llm.options import ResolvedModelOptions, reasoning_effort
 from shader_deep.infrastructure.llm.transport import _retryable, configure_analysis_model, validate_analysis_message
 
 if TYPE_CHECKING:
@@ -52,7 +52,12 @@ def _check_tools(session: ReviewSession) -> list[BaseTool]:
         """提交总体摘要、可选限制及全部尚未登记的答案. 已登记齐全时 answers 为空. 整批校验通过后才接受."""
         return json.dumps(session.finish(summary, limitations, answers=answers), ensure_ascii=False)
 
-    return [record_review_check, revise_review_check, finish_review]
+    @tool
+    def record_review_batch(answers: tuple[CheckAnswer, ...]) -> str:
+        """仅提交当前 answerable_checks 中每个 ID 的判断, 全批通过后保存并进入下批."""
+        return json.dumps(session.record_batch(answers), ensure_ascii=False)
+
+    return [record_review_check, revise_review_check, finish_review, record_review_batch]
 
 
 def _tools(session: ReviewSession) -> list[BaseTool]:
@@ -79,7 +84,7 @@ class FixedReviewInput(AgentMiddleware[AgentState[object], None]):
         self.session, self.allowed_tools, self.transport_guard = session, allowed_tools, transport_guard
 
     def _prepare(self, request: ModelRequest) -> ModelRequest:
-        tools = [item for item in request.tools if getattr(item, "name", None) in self.allowed_tools]
+        tools = [item for item in request.tools if getattr(item, "name", None) in self.session.visible_tools(self.allowed_tools)]
         settings = request.model_settings
         if isinstance(request.model, ChatOpenAI) and is_openrouter(request.model.openai_api_base):
             # bind_tools 在发送前递归关闭对象并将全部属性列入 required.
@@ -89,7 +94,9 @@ class FixedReviewInput(AgentMiddleware[AgentState[object], None]):
     def _validate(self, response: ModelResponse) -> ModelResponse:
         if not self.transport_guard:
             return response
-        return replace(response, result=[validate_analysis_message(item) if isinstance(item, AIMessage) else item for item in response.result])
+        return replace(
+            response, result=[validate_analysis_message(item, stage="Review") if isinstance(item, AIMessage) else item for item in response.result]
+        )
 
     def wrap_model_call(self, request: ModelRequest, handler: Callable[[ModelRequest], ModelResponse]) -> ModelResponse:
         """同步请求采用同一固定双图与工具白名单."""
@@ -102,13 +109,9 @@ class FixedReviewInput(AgentMiddleware[AgentState[object], None]):
 
 def _runtime_metadata(model: BaseChatModel, session: ReviewSession) -> dict[str, JsonValue]:
     identifier = getattr(model, "model_name", None)
-    effort = getattr(model, "reasoning_effort", None)
-    body = getattr(model, "extra_body", None)
-    if isinstance(body, dict) and isinstance(body.get("reasoning"), dict):
-        effort = body["reasoning"].get("effort", effort)
     return {
         "model_id": identifier if isinstance(identifier, str) else None,
-        "reasoning_effort": effort if isinstance(effort, str) else None,
+        "reasoning_effort": reasoning_effort(model),
         "rule_sha256": session.source.criteria.rule_sha256,
         "profile_sha256": session.source.criteria.profile_sha256,
         "profile_id": session.source.criteria.profile_id,

@@ -28,6 +28,8 @@ if TYPE_CHECKING:
     from collections.abc import Sequence
     from pathlib import Path
 
+    from langchain_core.language_models import BaseChatModel
+
     from shader_deep.domain.scene_observations import ReferenceMeasurement
     from shader_deep.domain.visual_review import BoundReviewCriteria, PixelRegion, ReviewRequest, ReviewSource
     from shader_deep.infrastructure.storage.review_package import CapturedReviewSource
@@ -49,7 +51,7 @@ def _record_metrics(session: ReviewSession, usage: UsageMetadataCallbackHandler,
     )
 
 
-def _invoke(session: ReviewSession, usage: UsageMetadataCallbackHandler) -> None:
+def _invoke(session: ReviewSession, usage: UsageMetadataCallbackHandler, *, model: BaseChatModel | None = None) -> None:
     if session.source.request.protocol == "visual_review_v2":
         if all(check.unassessed for check in session.checks):
             session.finish("所有必查项均缺少完整视图。")
@@ -59,7 +61,7 @@ def _invoke(session: ReviewSession, usage: UsageMetadataCallbackHandler) -> None
         if uncovered is not None:
             session.submit(uncovered)
             return
-    graph = build_review_agent(build_model(), session, session.options)
+    graph = build_review_agent(model if model is not None else build_model(), session, session.options)
     graph.invoke(
         review_input(session),
         config={
@@ -118,12 +120,15 @@ def _deliver(session: ReviewSession, result: ReviewResult) -> ReviewOutcome:
     )
 
 
-def _execute(session: ReviewSession) -> ReviewOutcome:
+def _execute(session: ReviewSession, *, model: BaseChatModel | None = None) -> ReviewOutcome:
     started, usage = perf_counter(), UsageMetadataCallbackHandler()
     failure: str | None = None
     interrupted: KeyboardInterrupt | None = None
     try:
-        _invoke(session, usage)
+        if model is None:
+            _invoke(session, usage)
+        else:
+            _invoke(session, usage, model=model)
     except KeyboardInterrupt as error:
         interrupted, failure = error, "评审运行被用户中断"
     except Exception as error:  # noqa: BLE001  # 图异常后核对接受事实并交付原始错误.
@@ -143,7 +148,9 @@ def _execute(session: ReviewSession) -> ReviewOutcome:
     return outcome
 
 
-def run_review(reference_path: Path, rendered_path: Path, request: ReviewRequest, *, options: ReviewOptions | None = None) -> ReviewOutcome:
+def run_review(
+    reference_path: Path, rendered_path: Path, request: ReviewRequest, *, options: ReviewOptions | None = None, model: BaseChatModel | None = None
+) -> ReviewOutcome:
     """对固定参考与候选渲染运行独立视觉评审.
 
     !!! warning "实验性接口"
@@ -154,6 +161,7 @@ def run_review(reference_path: Path, rendered_path: Path, request: ReviewRequest
         rendered_path: 指定候选的实际 PNG 渲染图.
         request: 评价前明确的范围、目标与六维检查说明, 可选区域测量和视图覆盖检查.
         options: 评审预算、传输配置与输出目录.
+        model: 可注入的评审模型.
 
     Returns:
         独立报告的运行状态、视觉结论和成功发布的正式包位置.
@@ -169,7 +177,7 @@ def run_review(reference_path: Path, rendered_path: Path, request: ReviewRequest
     except (TypeError, ValueError) as error:
         msg = f"评审输入准备失败: {error}"
         raise ValueError(msg) from error
-    return _run_captured(source, selected)
+    return _run_captured(source, selected, model=model)
 
 
 def run_workflow_review(
@@ -184,6 +192,7 @@ def run_workflow_review(
     expand_views: bool = False,
     resample_regions: Sequence[PixelRegion] = (),
     rendered_time: float | None = None,
+    model: BaseChatModel | None = None,
 ) -> ReviewOutcome:
     """执行门禁 A 已冻结的工作流 V2 盲评, 按需装配采样与角色栏.
 
@@ -198,6 +207,7 @@ def run_workflow_review(
         resample_regions: 本次复评在共享画布上新增的成对采样区.
         expand_views: 补采时展开至输入 PNG 的既有范围, 保留共享坐标映射.
         rendered_time: 经人工选择重渲染时, 候选实际使用的固定时间.
+        model: 可注入的评审模型.
 
     Returns:
         按 V2 逐项提交或程序短路派生的运行状态与结论.
@@ -220,12 +230,12 @@ def run_workflow_review(
     except (TypeError, ValueError) as error:
         msg = f"评审输入准备失败: {error}"
         raise ValueError(msg) from error
-    return _run_captured(captured, selected)
+    return _run_captured(captured, selected, model=model)
 
 
-def _run_captured(source: CapturedReviewSource, options: ReviewOptions) -> ReviewOutcome:
+def _run_captured(source: CapturedReviewSource, options: ReviewOptions, *, model: BaseChatModel | None = None) -> ReviewOutcome:
     session = ReviewSession(source, options)
     if source.request.protocol == "visual_review_v2":
         with publication_lock(source.directory):
-            return _execute(session)
-    return _execute(session)
+            return _execute(session, model=model)
+    return _execute(session, model=model)

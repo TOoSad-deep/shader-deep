@@ -26,6 +26,8 @@ finalize 只核查内存事实. pipeline 独立尝试 manifest 与 result 诊断
 
 ## 文件和配置
 
+独立命令、Studio 工作流、画布与省略选项的 Python 调用读取同一份包内 `analysis.yaml`。GLM-5.3-Flash 的默认单次输出取配置值和 131,072 的较小值。工作流另外受剩余的全局调用次数及 token 额度约束。自定义 YAML、显式 CLI 参数和显式 Python 参数可覆盖默认值。模型回复发生截断时，工作台显示观察阶段的失败原因和对应记录目录。
+
 运行 manifest 保存实际单角色状态和逻辑调用计数, results/observations.json 保存接受提交与摊平观察; 最终 result.json / run.json 和 report/ 由入口交付形成. 同文件临时替换不等于多文件事务.
 
 运行指标由程序记录: 安全模型标识、主规则/全部资源哈希、受控资源读取结果、合同错误和工具拒绝次数, 以及进入 pipeline 到交付前的 elapsed_seconds. 资源字段见[角色说明](../../agents/analysis/README.md). 使用 SDK UsageMetadataCallbackHandler 汇集实际报告的 token usage; 无数据为 null, 不推断缺失响应或网络重试成本, http_request_count 也保持未知. 不额外保存模型历史.

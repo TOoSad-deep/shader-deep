@@ -51,6 +51,41 @@ class RepositoryChecksTests(TestCase):
         self.assertEqual(len(findings), 1)
         self.assertIn("shader_deep.analysis.loop", findings[0].message)
 
+    def test_optimization_rejects_frameworks_execution_layers_and_legacy(self) -> None:
+        imports = (
+            ("import langchain", "langchain"),
+            ("import langchain_openai", "langchain_openai"),
+            ("import deepagents", "deepagents"),
+            ("import langgraph", "langgraph"),
+            ("import openai", "openai"),
+            ("import anthropic", "anthropic"),
+            ("from .. import workflows", "shader_deep.workflows"),
+            ("from shader_deep.agents.analysis import run_analysis", "shader_deep.agents.analysis"),
+            ("from shader_deep.cli import workflow", "shader_deep.cli"),
+            ("from shader_deep import web", "shader_deep.web"),
+            ("from ..runtime import runner", "shader_deep.runtime"),
+        )
+        path = self.source_file("optimization/search.py", "\n".join(statement for statement, _ in imports))
+        findings = check_imports(self.app)
+        self.assertEqual(len(findings), len(imports))
+        for line, (finding, (_, module)) in enumerate(zip(findings, imports, strict=True), start=1):
+            self.assertEqual((finding.path, finding.line), (path, line))
+            self.assertIn(f"不允许依赖 {module};", finding.message)
+
+    def test_optimization_accepts_numeric_dependencies(self) -> None:
+        self.source_file(
+            "optimization/search.py",
+            "from pathlib import Path\nfrom PIL import Image\nfrom pydantic import BaseModel\n"
+            "from . import objective\nfrom ..domain import shader_parameters\n"
+            "from shader_deep.imaging import png16\nfrom shader_deep import rendering\n",
+        )
+        self.assertEqual(check_imports(self.app), [])
+
+    def test_cli_and_web_cannot_import_retired_execution(self) -> None:
+        cli = self.source_file("cli/workflow.py", "from shader_deep.runtime import runner\n")
+        web = self.source_file("web/jobs.py", "from shader_deep import analysis_cli\n")
+        self.assertEqual({finding.path for finding in check_imports(self.app)}, {cli, web})
+
     def test_retired_execution_imports_are_rejected_without_compatibility_exceptions(self) -> None:
         path = self.source_file("agents/worker.py", "from shader_deep.compatibility.four_library.exploration.agent import run_exploration\n")
         findings = check_imports(self.app)

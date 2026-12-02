@@ -6,6 +6,7 @@ from dataclasses import fields, replace
 from pathlib import Path
 
 from shader_deep.infrastructure.configuration import read_yaml_mapping
+from shader_deep.infrastructure.llm.client import configured_output_default
 from shader_deep.workflows.options import LEGACY_OBSERVATION_DEFAULTS, AnalysisOptions
 
 OUTPUT_FIELDS = ("max_output_tokens", "outline_max_output_tokens", "integration_max_output_tokens", "worker_max_output_tokens")
@@ -59,7 +60,13 @@ def load_analysis_options(path: Path | None = None) -> AnalysisOptions:
     if "output_dir" in values:
         values["output_dir"] = _output_path(values["output_dir"], selected)
     # replace 复用现有 dataclass 校验, 不对字符串数字、布尔值等做隐式类型转换.
-    return _with_sources(AnalysisOptions(), values, "yaml")
+    options = _with_sources(AnalysisOptions(), values, "yaml")
+    if selected.resolve() == DEFAULT_CONFIG.resolve():
+        # 包内通用配置适配当前提供方; 用户单独提供的 YAML 和 CLI 覆盖保留原意.
+        limit = configured_output_default(options.max_output_tokens)
+        if limit < options.max_output_tokens:
+            return _with_sources(options, {"max_output_tokens": limit}, "model")
+    return options
 
 
 def _with_sources(options: AnalysisOptions, values: dict[str, object], source: str) -> AnalysisOptions:

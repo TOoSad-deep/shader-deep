@@ -1,0 +1,65 @@
+{
+  "tasks": [
+    {
+      "id": "T-C6-04",
+      "asset_id": "C6-04",
+      "primary_category": "C6",
+      "secondary_tags": ["C2", "C3"],
+      "complexity": "S2",
+      "eval_mode": "appearance",
+      "generation_prompt": "使用单 Pass GLSL 复现多线相位差语音波形动效, 通过 iTime 驱动多条叠加正弦波沿水平中轴连续起伏, 准确还原两端收束的振幅包络、线条层次与不同时间关键帧的相位推进.",
+      "eval_times": [0.63, 1.9, 3.16, 4.46],
+      "acceptance": {
+        "review_scope": "scene",
+        "focus": "沿中心线跟踪各条曲线的振幅包络、起落节奏与相位差.",
+        "must_have_checks": [
+          "多条叠加波形呈两端衰减、中间起伏的包络形态",
+          "在给定多个 iTime 时刻能呈现连续平滑的相位差与振幅变化"
+        ],
+        "excluded_checks": [],
+        "focus_dimensions": ["content", "shape", "color", "surface"]
+      }
+    },
+    {
+      "id": "T-C6-13",
+      "asset_id": "C6-13",
+      "primary_category": "C6",
+      "secondary_tags": ["C2"],
+      "complexity": "S2",
+      "eval_mode": "appearance",
+      "generation_prompt": "使用单 Pass GLSL 复现暗色背景上无字胶囊边缘环绕扫光动效（周期 4 秒）. 通过 iTime 驱动青蓝色高亮拖尾沿胶囊封闭轮廓连续匀速绕行, 准确还原直边与半圆角转弯处的宽度一致性、尾迹衰减与无缝首尾循环.",
+      "eval_times": [0.5, 1.5, 2.5, 3.5],
+      "acceptance": {
+        "review_scope": "scene",
+        "focus": "跟踪亮斑沿胶囊边缘运行一圈的位置、宽度与方向, 检查循环接缝.",
+        "must_have_checks": [
+          "胶囊主体轮廓与微弱基础描边在各时间帧保持稳定",
+          "青蓝色扫光亮斑按 4 秒周期沿轮廓平滑推进, 经过圆角无断裂或宽度畸变"
+        ],
+        "excluded_checks": [],
+        "focus_dimensions": ["shape", "color", "surface", "relations"]
+      }
+    },
+    {
+      "id": "T-C6-14",
+      "asset_id": "C6-14",
+      "primary_category": "C6",
+      "secondary_tags": ["C4"],
+      "complexity": "S3",
+      "eval_mode": "appearance",
+      "paired_with": "T-C7-R02",
+      "generation_prompt": "使用单 Pass GLSL 复现预设中心触发点的解析网格点击扩散波纹动效（周期 3 秒）. 通过 iTime 驱动环形波前向外扩张并逐渐衰减, 当波前掠过底层方格网格与黑色斜带时产生局部折射偏折, 波前经过后底图恢复平直.",
+      "eval_times": [0.375, 1.125, 1.875, 2.625],
+      "acceptance": {
+        "review_scope": "scene",
+        "focus": "对照各时刻的波前半径、衰减和格线偏折. 触发点预设, 动作周期 3 秒.",
+        "must_have_checks": [
+          "在 0.375/1.125/1.875/2.625 秒四个时刻, 环形波前半径按 3 秒周期向外扩张并衰减",
+          "波前掠过处底图网格与黑带产生明显折射偏折, 波前内外未受扰动区域保持平直"
+        ],
+        "excluded_checks": [],
+        "focus_dimensions": ["shape", "surface", "relations"]
+      }
+    }
+  ]
+}

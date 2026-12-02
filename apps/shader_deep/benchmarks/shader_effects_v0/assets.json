@@ -1,0 +1,1601 @@
+{
+  "assets": [
+    {
+      "id": "C1-01",
+      "title": "青色弥散光团与靛蓝暗角",
+      "media_type": "image",
+      "path": "media/C1/C1-01.png",
+      "sha256": "0e6cb9988edca91f8ef502379a5f7d355986fd8e282fd1de9b2e18565bfa1f3d",
+      "width": 1920,
+      "height": 1080,
+      "scope": "whole_image",
+      "provenance": "作者发布的 3840×2160 JPEG 壁纸，高质量等比缩小并转 PNG；原图带细颗粒。",
+      "source": "https://github.com/arnavjhajharia/grainy-gradients",
+      "thumbnail": "thumbnails/C1-01.webp",
+      "review_note": "主考低频渐变；细颗粒排除出评分范围。"
+    },
+    {
+      "id": "C1-02",
+      "title": "薄荷色低对比竖屏光场",
+      "media_type": "image",
+      "path": "media/C1/C1-02.png",
+      "sha256": "d26f0c11ee361c65843562e1c833270678048f45d40d1d4f310b5180262b7755",
+      "width": 1080,
+      "height": 2340,
+      "scope": "whole_image",
+      "provenance": "作者发布的 1290×2796 JPEG 壁纸，高质量等比缩小并转 PNG；原图带细颗粒。",
+      "source": "https://github.com/arnavjhajharia/grainy-gradients",
+      "thumbnail": "thumbnails/C1-02.webp",
+      "review_note": "主考低频渐变；细颗粒排除出评分范围。"
+    },
+    {
+      "id": "C1-03",
+      "title": "橙粉夕照竖屏光场",
+      "media_type": "image",
+      "path": "media/C1/C1-03.png",
+      "sha256": "d0c6791451f41b594011a1f5904b1f32f560e891347337f95fb31d8395987c3b",
+      "width": 1080,
+      "height": 2340,
+      "scope": "whole_image",
+      "provenance": "作者发布的 1290×2796 JPEG 壁纸，高质量等比缩小并转 PNG；原图带细颗粒。",
+      "source": "https://github.com/arnavjhajharia/grainy-gradients",
+      "thumbnail": "thumbnails/C1-03.webp",
+      "review_note": "主考低频渐变；细颗粒排除出评分范围。"
+    },
+    {
+      "id": "C1-04",
+      "title": "薰衣草紫色柔光壁纸",
+      "media_type": "image",
+      "path": "media/C1/C1-04.png",
+      "sha256": "cf650cc1b52212180db85bda7c15e976bca4e006ee92e951ef93641a6b63066c",
+      "width": 1080,
+      "height": 2340,
+      "scope": "whole_image",
+      "provenance": "作者发布的 1290×2796 JPEG 壁纸，高质量等比缩小并转 PNG；原图带细颗粒。",
+      "source": "https://github.com/arnavjhajharia/grainy-gradients",
+      "thumbnail": "thumbnails/C1-04.webp",
+      "review_note": "主考低频渐变；细颗粒排除出评分范围。"
+    },
+    {
+      "id": "C1-05",
+      "title": "晨间天空的多段渐变",
+      "media_type": "image",
+      "path": "media/C1/C1-05.png",
+      "sha256": "aabd845f07ef72d354a56c2e74610d183bc2b76b84eee5fd5b12a59065058dec",
+      "width": 2560,
+      "height": 1664,
+      "scope": "whole_image",
+      "provenance": "作者发布的动态壁纸静态状态，配方进度 10%，原始 PNG。",
+      "source": "https://github.com/liddiard/solar-dynamic-wallpaper",
+      "thumbnail": "thumbnails/C1-05.webp"
+    },
+    {
+      "id": "C1-06",
+      "title": "正午蓝青天空",
+      "media_type": "image",
+      "path": "media/C1/C1-06.png",
+      "sha256": "8020ad17b2fceba4d9bad78bc07f20e3aac1b3f518ffb5a860b0fae087dbfd95",
+      "width": 2560,
+      "height": 1664,
+      "scope": "whole_image",
+      "provenance": "作者发布的动态壁纸静态状态，配方进度 50%，原始 PNG。",
+      "source": "https://github.com/liddiard/solar-dynamic-wallpaper",
+      "thumbnail": "thumbnails/C1-06.webp"
+    },
+    {
+      "id": "C1-07",
+      "title": "六色标的横向暖红渐变",
+      "media_type": "image",
+      "path": "media/C1/C1-07.png",
+      "sha256": "db8bfdd9c3f0e66eb8159467fadfb60f9a720927b002011eed604e596b8b4a0e",
+      "width": 1920,
+      "height": 1080,
+      "scope": "whole_image",
+      "provenance": "用 Chromium 原样渲染作者的 .young_passion CSS 类，画布为 1920×1080。",
+      "source": "https://github.com/itmeo/webgradients/blob/master/webgradients.css",
+      "thumbnail": "thumbnails/C1-07.webp"
+    },
+    {
+      "id": "C1-08",
+      "title": "中心青蓝径向光场",
+      "media_type": "image",
+      "path": "media/C1/C1-08.png",
+      "sha256": "549b8f4ff4f7b0745ac2fc34e30b804918f501b6d34f630286dc6aba8d13bdb2",
+      "width": 1920,
+      "height": 1080,
+      "scope": "whole_image",
+      "provenance": "用 Chromium 原样渲染作者的 .arielles_smile CSS 类，画布为 1920×1080。",
+      "source": "https://github.com/itmeo/webgradients/blob/master/webgradients.css",
+      "thumbnail": "thumbnails/C1-08.webp"
+    },
+    {
+      "id": "C1-09",
+      "title": "银灰顶光",
+      "media_type": "image",
+      "path": "media/C1/C1-09.png",
+      "sha256": "8b94dfff2a39c14fb79c82ad901d83bb83e92637d1e80d518dd2d869d90dab15",
+      "width": 1920,
+      "height": 1080,
+      "scope": "whole_image",
+      "provenance": "用 Chromium 原样渲染作者的 .loon_crest CSS 类，画布为 1920×1080。",
+      "source": "https://github.com/itmeo/webgradients/blob/master/webgradients.css",
+      "thumbnail": "thumbnails/C1-09.webp"
+    },
+    {
+      "id": "C1-10",
+      "title": "斜向晨光",
+      "media_type": "image",
+      "path": "media/C1/C1-10.png",
+      "sha256": "4ef720fb7d058f85b9b5d9ffba51765d28e913b045572f86813430b2652ecf77",
+      "width": 1920,
+      "height": 1080,
+      "scope": "whole_image",
+      "provenance": "用 Chromium 原样渲染作者的 .sunny_morning CSS 类，画布为 1920×1080。",
+      "source": "https://github.com/itmeo/webgradients/blob/master/webgradients.css",
+      "thumbnail": "thumbnails/C1-10.webp"
+    },
+    {
+      "id": "C1-11",
+      "title": "七锚点柔和彩色光场",
+      "media_type": "image",
+      "path": "media/C1/C1-11.png",
+      "sha256": "81399fa48e08ef4552a9dcb1464b3a749c52904fc6afe629a0fdc40000f77eda",
+      "width": 1920,
+      "height": 1080,
+      "scope": "whole_image",
+      "provenance": "Chromium 渲染作者 .bg-gradient-mesh-soft 的七个径向渐变；透明区域使用 #fff 底色，1920×1080。",
+      "source": "https://github.com/RanaAhmar/tailwind-gradient-presets/blob/main/index.js",
+      "thumbnail": "thumbnails/C1-11.webp"
+    },
+    {
+      "id": "C1-12",
+      "title": "暗底七锚点氛围光",
+      "media_type": "image",
+      "path": "media/C1/C1-12.png",
+      "sha256": "1a6ddf594736c9c8683b33d3767d51daff3cf0fb67e18271b4606afea052ab09",
+      "width": 1920,
+      "height": 1080,
+      "scope": "whole_image",
+      "provenance": "Chromium 渲染作者 .bg-gradient-mesh-dark 的七个径向渐变；透明区域使用 #000 底色，1920×1080。",
+      "source": "https://github.com/RanaAhmar/tailwind-gradient-presets/blob/main/index.js",
+      "thumbnail": "thumbnails/C1-12.webp"
+    },
+    {
+      "id": "C2-01",
+      "title": "薄荷色胶囊与柔和外晕",
+      "media_type": "image",
+      "path": "media/C2/C2-01-clean.png",
+      "sha256": "ca485d0a274aab21f2c97fafa807dff18c6a19eb515b36dc94d73912853dc603",
+      "width": 1440,
+      "height": 900,
+      "scope": "whole_image",
+      "provenance": "CSS Scan 展示的 CSS Scan 第 33 号示例；按发布的 HTML/CSS 在居中画布上独立渲染。保留原文字占位尺寸，只将字形隐藏；原版可单独打开。",
+      "source": "https://getcssscan.com/css-buttons-examples",
+      "thumbnail": "thumbnails/C2-01-clean.webp",
+      "original_path": "media/C2/C2-01.png"
+    },
+    {
+      "id": "C2-02",
+      "title": "圆角按钮与偏移硬投影",
+      "media_type": "image",
+      "path": "media/C2/C2-02-clean.png",
+      "sha256": "4cbe6d4c9c10e34af6de54a4ee0ae7e0d3812231c679f0924bb4545011188cec",
+      "width": 1440,
+      "height": 900,
+      "scope": "whole_image",
+      "provenance": "CSS Scan 展示的 Squareshot 第 56 号示例；按发布的 HTML/CSS 在居中画布上独立渲染。保留原文字占位尺寸，只将字形隐藏；原版可单独打开。",
+      "source": "https://getcssscan.com/css-buttons-examples",
+      "thumbnail": "thumbnails/C2-02-clean.webp",
+      "original_path": "media/C2/C2-02.png"
+    },
+    {
+      "id": "C2-03",
+      "title": "高光胶囊按钮",
+      "media_type": "image",
+      "path": "media/C2/C2-03-clean.png",
+      "sha256": "689204f7e7ae905ab902075b53c3d21182f2246b6a30d930fffb6ed560666ec7",
+      "width": 1440,
+      "height": 900,
+      "scope": "whole_image",
+      "provenance": "CSS Scan 展示的 ios6.netlify.app 第 71 号示例；按发布的 HTML/CSS 在居中画布上独立渲染。保留原文字占位尺寸，只将字形隐藏；原版可单独打开。",
+      "source": "https://getcssscan.com/css-buttons-examples",
+      "thumbnail": "thumbnails/C2-03-clean.webp",
+      "original_path": "media/C2/C2-03.png"
+    },
+    {
+      "id": "C2-04",
+      "title": "叠层按键的厚侧壁",
+      "media_type": "image",
+      "path": "media/C2/C2-04-clean.png",
+      "sha256": "52a3b5f1bdf6245a97edd7efc6e2798ab20fb6f2ec9e66b1a96e1776d77deb9c",
+      "width": 1440,
+      "height": 900,
+      "scope": "whole_image",
+      "provenance": "CSS Scan 展示的 Josh W Comeau 第 82 号示例；按发布的 HTML/CSS 在居中画布上独立渲染。保留原文字占位尺寸，只将字形隐藏；原版可单独打开。",
+      "source": "https://getcssscan.com/css-buttons-examples",
+      "thumbnail": "thumbnails/C2-04-clean.webp",
+      "original_path": "media/C2/C2-04.png"
+    },
+    {
+      "id": "C2-05",
+      "title": "拟态开关的圆形滑块与轨道",
+      "media_type": "image",
+      "path": "media/C2/C2-05.png",
+      "sha256": "bfd095b9c866fe617ae619d794d538048feab7d54d943ca191bbee1b5deca106",
+      "width": 1440,
+      "height": 900,
+      "scope": "whole_image",
+      "provenance": "CSS Scan 展示的 Mauricio Allende 第 7 号示例；按发布的 HTML/CSS 在居中画布上独立渲染。标签文字仅作上下文。",
+      "source": "https://getcssscan.com/css-checkboxes-examples",
+      "thumbnail": "thumbnails/C2-05.webp",
+      "review_note": "原画面为无字开关，保留原尺寸和图像。"
+    },
+    {
+      "id": "C2-06",
+      "title": "半透明渐隐圆环",
+      "media_type": "image",
+      "path": "media/C2/C2-06.png",
+      "sha256": "e136de1e0f29cfe14872a3d1bdd913aacc89b837ba1ed917938ee6ef0097efb6",
+      "width": 1440,
+      "height": 900,
+      "scope": "whole_image",
+      "provenance": "Temani Afif 官方 CSS Loaders 第 3 号；隔离原 CSS，固定动画在 350 毫秒，使用浏览器矢量绘制导出。",
+      "source": "https://css-loaders.com/spinner/#l3",
+      "thumbnail": "thumbnails/C2-06.webp"
+    },
+    {
+      "id": "C2-07",
+      "title": "三层错位开口圆弧",
+      "media_type": "image",
+      "path": "media/C2/C2-07.png",
+      "sha256": "3a21036939cfc18f2fd4db9b7018b0c922ac68b0dbf948122ae2c26fca8cc550",
+      "width": 1440,
+      "height": 900,
+      "scope": "whole_image",
+      "provenance": "Temani Afif 官方 CSS Loaders 第 15 号；隔离原 CSS，固定动画在 430 毫秒，使用浏览器矢量绘制导出。",
+      "source": "https://css-loaders.com/spinner/#l15",
+      "thumbnail": "thumbnails/C2-07.webp"
+    },
+    {
+      "id": "C2-08",
+      "title": "阶梯式同心半环",
+      "media_type": "image",
+      "path": "media/C2/C2-08.png",
+      "sha256": "f302fb7ce008491570290bb34c5923fadc8b61229ded27027cee864a47a77136",
+      "width": 1440,
+      "height": 900,
+      "scope": "whole_image",
+      "provenance": "Temani Afif 官方 CSS Loaders 第 10 号；隔离原 CSS，固定动画在 1150 毫秒，使用浏览器矢量绘制导出。",
+      "source": "https://css-loaders.com/progress/#l10",
+      "thumbnail": "thumbnails/C2-08.webp"
+    },
+    {
+      "id": "C2-09",
+      "title": "斜纹胶囊进度条",
+      "media_type": "image",
+      "path": "media/C2/C2-09.png",
+      "sha256": "8f55bd939bc2a85bfaf250925c26fa8eb849344b2f689de9dc404e3ddfd788c8",
+      "width": 1440,
+      "height": 900,
+      "scope": "whole_image",
+      "provenance": "Temani Afif 官方 CSS Loaders 第 3 号；隔离原 CSS，固定动画在 1200 毫秒，使用浏览器矢量绘制导出。",
+      "source": "https://css-loaders.com/progress/#l3",
+      "thumbnail": "thumbnails/C2-09.webp"
+    },
+    {
+      "id": "C2-10",
+      "title": "小胶囊与空心轨道",
+      "media_type": "image",
+      "path": "media/C2/C2-10.png",
+      "sha256": "331ff1fa14d440236042b6c3f9c1909bb059a2c98170d483349688b0cac96a71",
+      "width": 1440,
+      "height": 900,
+      "scope": "whole_image",
+      "provenance": "Temani Afif 官方 CSS Loaders 第 3 号；隔离原 CSS，固定动画在 300 毫秒，使用浏览器矢量绘制导出。",
+      "source": "https://css-loaders.com/wobbling/#l3",
+      "thumbnail": "thumbnails/C2-10.webp"
+    },
+    {
+      "id": "C2-11",
+      "title": "暗背景上的多色窄亮边",
+      "media_type": "image",
+      "path": "media/C2/C2-11.png",
+      "sha256": "4ee0da315723a6692a21fd12252978da4d6a6246dec7e9e508591e053bd88927",
+      "width": 1280,
+      "height": 720,
+      "scope": "whole_image",
+      "provenance": "项目既有测试图，原尺寸。外部原作者信息缺失。",
+      "source": "../../../apps/shader_deep/test_pic/shiny-rectancle.png",
+      "thumbnail": "thumbnails/C2-11.webp"
+    },
+    {
+      "id": "C2-12",
+      "title": "电视卡片聚焦外晕",
+      "media_type": "image",
+      "path": "media/C2/C2-12.png",
+      "sha256": "ac363c9dc6c694084b8d268e1e2906e7b279052c8e13c2b58c8db1a8fc41a35a",
+      "width": 1920,
+      "height": 1040,
+      "scope": "local_only",
+      "provenance": "Android TV 官方设计图，经项目样本集复用；同一张图含聚焦对照。",
+      "source": "https://developer.android.com/design/ui/tv/guides/styles/focus-system#glow-indication",
+      "thumbnail": "thumbnails/C2-12.webp",
+      "review_note": "图中有人像和标签文字。只看聚焦与普通卡片边缘的光晕差异。"
+    },
+    {
+      "id": "C2-13",
+      "title": "多色液滴的平滑粘连",
+      "media_type": "image",
+      "path": "media/C2/C2-13.png",
+      "sha256": "c78d50634f17aadcf8852fddfb402873f8d407d62f6f9c6f1370258fbe5b51f5",
+      "width": 2208,
+      "height": 1242,
+      "scope": "whole_image",
+      "provenance": "Paper Shaders 作者在线演示的默认效果，原生 WebGL 画布截帧。",
+      "source": "https://shaders.paper.design/metaballs",
+      "thumbnail": "thumbnails/C2-13.webp"
+    },
+    {
+      "id": "C2-14",
+      "title": "沿圆角矩形分布的霓虹光",
+      "media_type": "image",
+      "path": "media/C2/C2-14.png",
+      "sha256": "78a3aee2fcb2cf238a97d73033dc0842053454b958e51553cf84d5b78f6c9e7f",
+      "width": 2208,
+      "height": 1242,
+      "scope": "whole_image",
+      "provenance": "Paper Shaders 作者在线演示的默认效果，原生 WebGL 画布截帧。",
+      "source": "https://shaders.paper.design/pulsing-border",
+      "thumbnail": "thumbnails/C2-14.webp"
+    },
+    {
+      "id": "C2-15",
+      "title": "暗色三层卡片与随形亮边",
+      "media_type": "image",
+      "path": "media/C2/C2-15.png",
+      "sha256": "4c59cae9537ff225749d43dc53bbdebc84eb7461a2797632f1715bc7be20c388",
+      "width": 1600,
+      "height": 1000,
+      "scope": "whole_image",
+      "provenance": "本次为基准专门编写 GLSL，由 Shader Deep 单 Pass WebGL2 渲染。颜色、背景和形状均由坐标函数给出。",
+      "thumbnail": "thumbnails/C2-15.webp",
+      "oracle_glsl_path": "references/C2-15.frag",
+      "oracle_glsl_sha256": "89be9ff5994af966f74dde04044c6464f6a5a803964068adc64b726f069dfe0e"
+    },
+    {
+      "id": "C3-01",
+      "title": "夜空中的绿色极光幕",
+      "media_type": "image",
+      "path": "media/C3/C3-01.png",
+      "sha256": "cbc9a23997fd40f772044174fa87c8776e7b18b559ecc268476ba79bee15279c",
+      "width": 1280,
+      "height": 720,
+      "scope": "whole_image",
+      "provenance": "项目现有参考图原始 PNG；沿用原生 1280×720，原始外部作者未核实。",
+      "source": "../../../apps/shader_deep/test_pic/auroras.png",
+      "thumbnail": "thumbnails/C3-01.webp"
+    },
+    {
+      "id": "C3-02",
+      "title": "落日下的起伏水面",
+      "media_type": "image",
+      "path": "media/C3/C3-02.png",
+      "sha256": "65753b7f316b7c140d10b185124e757f01101939597723197207969e27e3bdae",
+      "width": 1280,
+      "height": 720,
+      "scope": "whole_image",
+      "provenance": "项目现有参考图原始 PNG；沿用原生 1280×720，原始外部作者未核实。",
+      "source": "../../../apps/shader_deep/test_pic/flat-water-effects2.png",
+      "thumbnail": "thumbnails/C3-02.webp"
+    },
+    {
+      "id": "C3-03",
+      "title": "青紫同心软波纹",
+      "media_type": "image",
+      "path": "media/C3/C3-03.png",
+      "sha256": "993461d204a0f4cf1e013f76c9e61e87fc0eb9d8eda081960ec51f3c14053c4e",
+      "width": 1280,
+      "height": 720,
+      "scope": "whole_image",
+      "provenance": "项目现有参考图原始 PNG；沿用原生 1280×720，原始外部作者未核实。",
+      "source": "../../../apps/shader_deep/test_pic/hypnotic-ripples.png",
+      "thumbnail": "thumbnails/C3-03.webp"
+    },
+    {
+      "id": "C3-04",
+      "title": "木纹状扭曲条带",
+      "media_type": "image",
+      "path": "media/C3/C3-04.png",
+      "sha256": "8c3415e5a514542f4b960aeb3c0f32e46fc8fb92623227ac1515196e19a93838",
+      "width": 1600,
+      "height": 900,
+      "scope": "whole_image",
+      "provenance": "《The Book of Shaders》公开示例；未更改片元代码，WebGL 原生渲染 1600×900，u_time=2.75 秒，鼠标设在画布中心。",
+      "source": "https://github.com/patriciogonzalezvivo/thebookofshaders/blob/5a537e76d7367dbbcda537723394b5dc03114449/11/wood.frag",
+      "thumbnail": "thumbnails/C3-04.webp"
+    },
+    {
+      "id": "C3-05",
+      "title": "沿环带展开的细胞裂纹",
+      "media_type": "image",
+      "path": "media/C3/C3-05.png",
+      "sha256": "3dd6e4986af5e37fcf6431dda96f71eb3453e4b3e80ed27b61330e6327bfd3bb",
+      "width": 1600,
+      "height": 900,
+      "scope": "whole_image",
+      "provenance": "《The Book of Shaders》公开示例；未更改片元代码，WebGL 原生渲染 1600×900，u_time=2.75 秒，鼠标设在画布中心。",
+      "source": "https://github.com/patriciogonzalezvivo/thebookofshaders/blob/5a537e76d7367dbbcda537723394b5dc03114449/12/cracks.frag",
+      "thumbnail": "thumbnails/C3-05.webp"
+    },
+    {
+      "id": "C3-06",
+      "title": "多尺度灰度云噪声",
+      "media_type": "image",
+      "path": "media/C3/C3-06.png",
+      "sha256": "00ab6c09c3e6d4106071ac63229c119ced80430a7a9e2ba3b95da70f6b0c0d76",
+      "width": 1600,
+      "height": 900,
+      "scope": "whole_image",
+      "provenance": "《The Book of Shaders》公开示例；未更改片元代码，WebGL 原生渲染 1600×900，u_time=2.75 秒，鼠标设在画布中心。",
+      "source": "https://github.com/patriciogonzalezvivo/thebookofshaders/blob/5a537e76d7367dbbcda537723394b5dc03114449/13/2d-fbm.frag",
+      "thumbnail": "thumbnails/C3-06.webp"
+    },
+    {
+      "id": "C3-07",
+      "title": "蓝灰色域扭曲云团",
+      "media_type": "image",
+      "path": "media/C3/C3-07.png",
+      "sha256": "730542972ef1367ff7e4d7c62eb47211abdb9872d23c1e5d4ae05a30f3b89eca",
+      "width": 1600,
+      "height": 900,
+      "scope": "whole_image",
+      "provenance": "《The Book of Shaders》公开示例；未更改片元代码，WebGL 原生渲染 1600×900，u_time=2.75 秒，鼠标设在画布中心。",
+      "source": "https://github.com/patriciogonzalezvivo/thebookofshaders/blob/5a537e76d7367dbbcda537723394b5dc03114449/13/clouds.frag",
+      "thumbnail": "thumbnails/C3-07.webp"
+    },
+    {
+      "id": "C3-08",
+      "title": "脊线状发亮噪声",
+      "media_type": "image",
+      "path": "media/C3/C3-08.png",
+      "sha256": "a7b00f28832b372ca0f6365ae68c88d3ba6e4c05706f8d1f784ec8781dd950ad",
+      "width": 1600,
+      "height": 900,
+      "scope": "whole_image",
+      "provenance": "《The Book of Shaders》公开示例；未更改片元代码，WebGL 原生渲染 1600×900，u_time=2.75 秒，鼠标设在画布中心。",
+      "source": "https://github.com/patriciogonzalezvivo/thebookofshaders/blob/5a537e76d7367dbbcda537723394b5dc03114449/13/ridge.frag",
+      "thumbnail": "thumbnails/C3-08.webp"
+    },
+    {
+      "id": "C3-09",
+      "title": "红绿色域中的流线卷曲",
+      "media_type": "image",
+      "path": "media/C3/C3-09.png",
+      "sha256": "ea629a49ce197fc206a61a8b33ff40c129c57641281c4bc9cd3716c370e0e1eb",
+      "width": 2184,
+      "height": 1228,
+      "scope": "whole_image",
+      "provenance": "Paper Shaders 作者官方演示的默认效果；直接导出 WebGL 画布的原生像素，保留分辨率。",
+      "source": "https://shaders.paper.design/warp",
+      "thumbnail": "thumbnails/C3-09.webp"
+    },
+    {
+      "id": "C3-10",
+      "title": "向中心旋卷的几何缎带",
+      "media_type": "image",
+      "path": "media/C3/C3-10.png",
+      "sha256": "131c94c8528eef563ab12738c9285fb68453fe8b503c1b62b0258e84bbec9470",
+      "width": 2184,
+      "height": 1228,
+      "scope": "whole_image",
+      "provenance": "Paper Shaders 作者官方演示的默认效果；直接导出 WebGL 画布的原生像素，保留分辨率。",
+      "source": "https://shaders.paper.design/swirl",
+      "thumbnail": "thumbnails/C3-10.webp"
+    },
+    {
+      "id": "C3-11",
+      "title": "深蓝底上的电光状细丝",
+      "media_type": "image",
+      "path": "media/C3/C3-11.png",
+      "sha256": "71b6d60903d09bb9ccb20e8ca16c7a673f2471f3e3a813b5c56b1e78a1ccf146",
+      "width": 2184,
+      "height": 1228,
+      "scope": "whole_image",
+      "provenance": "Paper Shaders 作者官方演示的默认效果；直接导出 WebGL 画布的原生像素，保留分辨率。",
+      "source": "https://shaders.paper.design/neuro-noise",
+      "thumbnail": "thumbnails/C3-11.webp"
+    },
+    {
+      "id": "C3-12",
+      "title": "弥散色带上的细颗粒",
+      "media_type": "image",
+      "path": "media/C3/C3-12.png",
+      "sha256": "81e153e8264eda3cebf05c99fd7d4dc3d00ad01157024bbd8524f47801fdd1b8",
+      "width": 2184,
+      "height": 1228,
+      "scope": "whole_image",
+      "provenance": "Paper Shaders 作者官方演示的默认效果；直接导出 WebGL 画布的原生像素，保留分辨率。",
+      "source": "https://shaders.paper.design/grain-gradient",
+      "thumbnail": "thumbnails/C3-12.webp"
+    },
+    {
+      "id": "C3-13",
+      "title": "黑底烟雾涡环",
+      "media_type": "image",
+      "path": "media/C3/C3-13.png",
+      "sha256": "28cea8833cf676fae7c1a5ab17b9766a91ab2fa5fcbfac93770d8eb5344d821f",
+      "width": 2184,
+      "height": 1228,
+      "scope": "whole_image",
+      "provenance": "Paper Shaders 作者官方演示的默认效果；直接导出 WebGL 画布的原生像素，保留分辨率。",
+      "source": "https://shaders.paper.design/smoke-ring",
+      "thumbnail": "thumbnails/C3-13.webp"
+    },
+    {
+      "id": "C3-14",
+      "title": "多层排列的起伏细波",
+      "media_type": "image",
+      "path": "media/C3/C3-14.png",
+      "sha256": "1f3bf55ec4b4f9d18adf0959013d5497a6328af196ab2e0dc36a5698f0aaae6d",
+      "width": 2200,
+      "height": 1238,
+      "scope": "whole_image",
+      "provenance": "Paper Shaders 作者官方演示的默认效果；直接导出 WebGL 画布的原生像素，保留分辨率。",
+      "source": "https://shaders.paper.design/waves",
+      "thumbnail": "thumbnails/C3-14.webp"
+    },
+    {
+      "id": "C3-15",
+      "title": "花朵底图上的细纹与纸褶",
+      "media_type": "image",
+      "path": "media/C3/C3-15.png",
+      "sha256": "17a5f4286e59d761bea9deabcf7be3ebbe9b1639408dd1d38650c5ddc3352e83",
+      "width": 2184,
+      "height": 1228,
+      "scope": "local_only",
+      "provenance": "Paper Shaders 作者官方演示的默认效果；直接导出 WebGL 画布的原生像素，保留分辨率。",
+      "source": "https://shaders.paper.design/paper-texture",
+      "thumbnail": "thumbnails/C3-15.webp",
+      "review_note": "底图为实拍花朵。只看纸褶与细纹，整图像素不作正样本验收。"
+    },
+    {
+      "id": "C4-01",
+      "title": "磨砂圆片软化蓝色圆的边缘",
+      "media_type": "image",
+      "path": "media/C4/C4-01.png",
+      "sha256": "4b98572449bf26744a76d3f9271bc10397e3b1c05512b2fcab5624442f7a6252",
+      "width": 1280,
+      "height": 720,
+      "scope": "whole_image",
+      "provenance": "项目已有参考 PNG；未核实外部作者，保持原始尺寸。",
+      "source": "../../../apps/shader_deep/test_pic/supah-frosted-glass.png",
+      "thumbnail": "thumbnails/C4-01.webp"
+    },
+    {
+      "id": "C4-02",
+      "title": "两块不规则透镜覆盖渐变网格",
+      "media_type": "image",
+      "path": "media/C4/C4-02.png",
+      "sha256": "2ea796bd2f17cb908e340317b4059df0632ce7630f8cd829f723b59e074cfb67",
+      "width": 1280,
+      "height": 720,
+      "scope": "whole_image",
+      "provenance": "项目已有参考 PNG；未核实外部作者，保持原始尺寸。",
+      "source": "../../../apps/shader_deep/test_pic/liquid-galss-test.png",
+      "thumbnail": "thumbnails/C4-02.webp"
+    },
+    {
+      "id": "C4-03",
+      "title": "Liquid Glass 透镜横跨明暗边界",
+      "media_type": "image",
+      "path": "media/C4/C4-03.png",
+      "sha256": "69f8326f53e9d898525786254937c8fe5ead1717f051d3b59d222197f87a9ba5",
+      "width": 960,
+      "height": 540,
+      "scope": "whole_image",
+      "provenance": "Apple 官方材质演示 · WWDC25 截帧；复用现有样本集的原始像素。",
+      "source": "https://developer.apple.com/videos/play/wwdc2025/219/?time=155",
+      "thumbnail": "thumbnails/C4-03.webp"
+    },
+    {
+      "id": "C4-04",
+      "title": "文件资源管理器的亚克力菜单",
+      "media_type": "image",
+      "path": "media/C4/C4-04.png",
+      "sha256": "619f4a78df9d604bd7cb1eed5346fa65a126b3aada39717919ee00a7f4c5087d",
+      "width": 1591,
+      "height": 871,
+      "scope": "local_only",
+      "provenance": "Windows 官方系统界面图；复用现有样本集的原始像素。",
+      "source": "https://learn.microsoft.com/en-us/windows/apps/design/style/acrylic#transient-surfaces",
+      "thumbnail": "thumbnails/C4-04.webp",
+      "review_note": "文件管理器含文字、图标和真实桌面。只考菜单局部透色。"
+    },
+    {
+      "id": "C4-05",
+      "title": "Android 窗口内局部背景模糊",
+      "media_type": "image",
+      "path": "media/C4/C4-05.png",
+      "sha256": "446e838522738086a134dc27b96066a381f10352900cd1b707094d986b7370ab",
+      "width": 640,
+      "height": 1387,
+      "scope": "local_only",
+      "provenance": "AOSP 官方图 1a，窗口背景模糊；原始 PNG。",
+      "source": "https://source.android.com/docs/core/display/window-blurs",
+      "thumbnail": "thumbnails/C4-05.webp",
+      "review_note": "桌面图标与壁纸缺少解析输入。只考窗口内虚化边界。"
+    },
+    {
+      "id": "C4-06",
+      "title": "条纹玻璃将花瓣切成重复条带",
+      "media_type": "image",
+      "path": "media/C4/C4-06.png",
+      "sha256": "483f6aeefeca87a5a1312ee2f0486dba90f57f55b6a32a6bb37ca76f9c0a7a8c",
+      "width": 1140,
+      "height": 642,
+      "scope": "local_only",
+      "provenance": "Paper Shaders 官方交互样例，浏览器截取实际渲染画布，保留作者默认配置。",
+      "source": "https://shaders.paper.design/fluted-glass",
+      "thumbnail": "thumbnails/C4-06.webp",
+      "review_note": "花朵底图来自照片。只看条纹折射，整图题改用 C4-13。"
+    },
+    {
+      "id": "C4-07",
+      "title": "透镜边缘将花瓣轮廓分成彩边",
+      "media_type": "image",
+      "path": "media/C4/C4-07.png",
+      "sha256": "d3063716a7bf31afe1a706e0320f65096581eedce11c29cb41dc516878e67bde",
+      "width": 1140,
+      "height": 642,
+      "scope": "local_only",
+      "provenance": "Paper Shaders 官方交互样例，浏览器截取实际渲染画布，保留作者默认配置。",
+      "source": "https://shaders.paper.design/lens-distortion",
+      "thumbnail": "thumbnails/C4-07.webp",
+      "review_note": "花朵照片影响整图相似度。只看色散，网格整图题改用 C4-14。"
+    },
+    {
+      "id": "C4-08",
+      "title": "纹样测试板上的粗糙透射阵列",
+      "media_type": "image",
+      "path": "media/C4/C4-08.png",
+      "sha256": "b30a1a0db0c1f21e1f2becb49c6dc12f389018adba17c97cca059e63f5d23f00",
+      "width": 1673,
+      "height": 831,
+      "scope": "local_only",
+      "provenance": "Khronos 官方 glTF 测试资产，取作者随模型发布的全尺寸参考图。",
+      "source": "https://github.com/KhronosGroup/glTF-Sample-Assets/tree/main/Models/TransmissionRoughnessTest",
+      "thumbnail": "thumbnails/C4-08.webp",
+      "review_note": "只评分标记测试板上各材质窗的透射差异，排除表头文字。"
+    },
+    {
+      "id": "C4-09",
+      "title": "彩色透射球与棋盘底纹",
+      "media_type": "image",
+      "path": "media/C4/C4-09.png",
+      "sha256": "92bf0e05bf25dea32d46ec2f4d72915db73d4dc3b7eae419def8f367aa524c81",
+      "width": 1105,
+      "height": 718,
+      "scope": "local_only",
+      "provenance": "Khronos 官方 glTF 测试资产，取作者随模型发布的全尺寸参考图。",
+      "source": "https://github.com/KhronosGroup/glTF-Sample-Assets/tree/main/Models/TransmissionTest",
+      "thumbnail": "thumbnails/C4-09.webp",
+      "review_note": "只评分球内棋盘的透色与变形，排除文字标注。"
+    },
+    {
+      "id": "C4-10",
+      "title": "树林环境中的折射雕像",
+      "media_type": "image",
+      "path": "media/C4/C4-10.png",
+      "sha256": "82380938996e5651a2094a7d5bd2f1ed8181d33545ac85b1662940f50bde522e",
+      "width": 1280,
+      "height": 720,
+      "scope": "local_only",
+      "provenance": "three.js 作者交互示例，截取浏览器实际渲染画面，画布 1280×720。",
+      "source": "https://threejs.org/examples/webgl_materials_cubemap_refraction.html",
+      "thumbnail": "thumbnails/C4-10.webp",
+      "review_note": "依赖摄影环境与雕像几何，左上含性能计数。限局部环境折射观察。"
+    },
+    {
+      "id": "C4-11",
+      "title": "棋盘格前的琥珀色透明龙",
+      "media_type": "image",
+      "path": "media/C4/C4-11.png",
+      "sha256": "f32766f66065cb3688ccd16acd5579977b5c71ce1bdce3d366d6f360d4eac0ed",
+      "width": 1280,
+      "height": 720,
+      "scope": "local_only",
+      "provenance": "three.js 作者交互示例，截取浏览器实际渲染画面，画布 1280×720。",
+      "source": "https://threejs.org/examples/webgl_materials_physical_transmission_alpha.html",
+      "thumbnail": "thumbnails/C4-11.webp",
+      "review_note": "外部龙模型和调试色块妨碍整图评价。只比较透明区域里可辨识的棋盘线。"
+    },
+    {
+      "id": "C4-12",
+      "title": "水波折射池底网格与球体",
+      "media_type": "image",
+      "path": "media/C4/C4-12.png",
+      "sha256": "9959a3baa2af0d5f8f5c2144943db796e2e111ce8ba39f7b7fd190dc37858c14",
+      "width": 1280,
+      "height": 1000,
+      "scope": "whole_image",
+      "provenance": "Evan Wallace 原作 WebGL Water，触发水面涟漪后截取真实浏览器画布。",
+      "source": "https://madebyevan.com/webgl-water/",
+      "thumbnail": "thumbnails/C4-12.webp"
+    },
+    {
+      "id": "C4-13",
+      "title": "斜条与色块上的竖纹玻璃",
+      "media_type": "image",
+      "path": "media/C4/C4-13.png",
+      "sha256": "ce1b2fc6fb05c38896982607868229c03134c52f816c93630f8f6b2cd5cb773f",
+      "width": 1600,
+      "height": 1000,
+      "scope": "whole_image",
+      "provenance": "本次为基准专门编写 GLSL，由 Shader Deep 单 Pass WebGL2 渲染。颜色、背景和形状均由坐标函数给出。",
+      "thumbnail": "thumbnails/C4-13.webp",
+      "oracle_glsl_path": "references/C4-13.frag",
+      "oracle_glsl_sha256": "0f4e79141b0abca020436065f3090f6d2b14d572cedb40b2cd7afec9d0805167"
+    },
+    {
+      "id": "C4-14",
+      "title": "网格与黑色斜带上的色散透镜",
+      "media_type": "image",
+      "path": "media/C4/C4-14.png",
+      "sha256": "076ee10ce0a097c65686c4553fb08bc9f20b2a3810131764822d9037fc401f81",
+      "width": 1600,
+      "height": 1000,
+      "scope": "whole_image",
+      "provenance": "本次为基准专门编写 GLSL，由 Shader Deep 单 Pass WebGL2 渲染。颜色、背景和形状均由坐标函数给出。",
+      "thumbnail": "thumbnails/C4-14.webp",
+      "oracle_glsl_path": "references/C4-14.frag",
+      "oracle_glsl_sha256": "a45b28589ea84d59537bd48722b952c7248adc23c34894010918c9069ec89947"
+    },
+    {
+      "id": "C4-15",
+      "title": "渐变场上的双层磨砂卡片",
+      "media_type": "image",
+      "path": "media/C4/C4-15.png",
+      "sha256": "a6c889541042baea550a3775247193b41fe8daaef517ce3d5bde466d9650844b",
+      "width": 1600,
+      "height": 1000,
+      "scope": "whole_image",
+      "provenance": "本次为基准专门编写 GLSL，由 Shader Deep 单 Pass WebGL2 渲染。颜色、背景和形状均由坐标函数给出。",
+      "thumbnail": "thumbnails/C4-15.webp",
+      "oracle_glsl_path": "references/C4-15.frag",
+      "oracle_glsl_sha256": "9c0175d5dc72c37ec666ff3825791ca6b6df97a2496c81ac217bdc37b50276cc"
+    },
+    {
+      "id": "C5-01",
+      "title": "折面凸多面体",
+      "media_type": "image",
+      "path": "media/C5/C5-01.png",
+      "sha256": "217980601087217368638797d071789b6e404877cf5b69290dd919f39a17a677",
+      "width": 1440,
+      "height": 900,
+      "scope": "whole_image",
+      "provenance": "Three.js 官方交互示例；原生 1440×900 WebGL 画布截帧，隐藏页面控件。",
+      "source": "https://threejs.org/examples/webgl_geometry_convex.html",
+      "thumbnail": "thumbnails/C5-01.webp"
+    },
+    {
+      "id": "C5-02",
+      "title": "清漆球体的复合高光",
+      "media_type": "image",
+      "path": "media/C5/C5-02.png",
+      "sha256": "22c6f6298934d9cec16e6ed3603ead8f6d04a66643f01ae11e3d7f8a8d89f8a9",
+      "width": 1440,
+      "height": 900,
+      "scope": "local_only",
+      "provenance": "Three.js 官方交互示例；原生 1440×900 WebGL 画布截帧，隐藏页面控件。",
+      "source": "https://threejs.org/examples/webgl_materials_physical_clearcoat.html",
+      "thumbnail": "thumbnails/C5-02.webp",
+      "review_note": "只评球面清漆和高光，原片环境是摄影街景。整图题改用 C5-13。"
+    },
+    {
+      "id": "C5-03",
+      "title": "茶壶的曲面高光",
+      "media_type": "image",
+      "path": "media/C5/C5-03.png",
+      "sha256": "43af20bdcbcb2e72a09ea22e6c75da7b48f51a8c06aafa90f245c09cc62b42cb",
+      "width": 1440,
+      "height": 900,
+      "scope": "local_only",
+      "provenance": "Three.js 官方交互示例；原生 1440×900 WebGL 画布截帧，隐藏页面控件。",
+      "source": "https://threejs.org/examples/webgl_geometry_teapot.html",
+      "thumbnail": "thumbnails/C5-03.webp",
+      "review_note": "原参考采用茶壶曲面模型。保留原换光对照，仅评指定部位的高光响应。"
+    },
+    {
+      "id": "C5-04",
+      "title": "雕塑的材质捕捉着色",
+      "media_type": "image",
+      "path": "media/C5/C5-04.png",
+      "sha256": "253cf947ee727c15004bad4d924779e3e379c00023174131ba0dbd95c41d27b4",
+      "width": 1440,
+      "height": 900,
+      "scope": "local_only",
+      "provenance": "Three.js 官方交互示例；原生 1440×900 WebGL 画布截帧，隐藏页面控件。",
+      "source": "https://threejs.org/examples/webgl_materials_matcap.html",
+      "thumbnail": "thumbnails/C5-04.webp",
+      "review_note": "人头模型的精细几何来自外部资产，仅评局部材质着色。"
+    },
+    {
+      "id": "C5-05",
+      "title": "弯管的扫掠曲面",
+      "media_type": "image",
+      "path": "media/C5/C5-05.png",
+      "sha256": "5084dc774678bfaae3765a7aa6fb74175ba677e31fad642ac81d9cef944f43e5",
+      "width": 1440,
+      "height": 900,
+      "scope": "whole_image",
+      "provenance": "Three.js 官方交互示例；原生 1440×900 WebGL 画布截帧，隐藏页面控件。",
+      "source": "https://threejs.org/examples/webgl_geometry_extrude_splines.html",
+      "thumbnail": "thumbnails/C5-05.webp"
+    },
+    {
+      "id": "C5-06",
+      "title": "环境映射与曲面反射",
+      "media_type": "image",
+      "path": "media/C5/C5-06.png",
+      "sha256": "e3cd20baff66f2c5155b7fa85d9455d9733b8d818e32c2892997e9839194e811",
+      "width": 1440,
+      "height": 900,
+      "scope": "local_only",
+      "provenance": "Three.js 官方交互示例；原生 1440×900 WebGL 画布截帧，隐藏页面控件。",
+      "source": "https://threejs.org/examples/webgl_materials_cubemap.html",
+      "thumbnail": "thumbnails/C5-06.webp",
+      "review_note": "环境摄影与人头模型均引入额外条件，限局部反射观察。"
+    },
+    {
+      "id": "C5-07",
+      "title": "卡通着色的离散明暗面",
+      "media_type": "image",
+      "path": "media/C5/C5-07.png",
+      "sha256": "5d8394673935a642ed2a2307e6bfa921425b81d70ae4b9b853c2710584fbc844",
+      "width": 1440,
+      "height": 900,
+      "scope": "whole_image",
+      "provenance": "Three.js 官方交互示例；原生 1440×900 WebGL 画布截帧，隐藏页面控件。",
+      "source": "https://threejs.org/examples/webgl_materials_toon.html",
+      "thumbnail": "thumbnails/C5-07.webp"
+    },
+    {
+      "id": "C5-08",
+      "title": "聚光灯与受光物体",
+      "media_type": "image",
+      "path": "media/C5/C5-08.png",
+      "sha256": "79acc35a59784a6acb8c7c8b9157d64528e87f82294443c2b1366a8065ca7505",
+      "width": 1440,
+      "height": 900,
+      "scope": "local_only",
+      "provenance": "Three.js 官方交互示例；原生 1440×900 WebGL 画布截帧，隐藏页面控件。",
+      "source": "https://threejs.org/examples/webgl_lights_spotlight.html",
+      "thumbnail": "thumbnails/C5-08.webp",
+      "review_note": "含外部雕塑几何，仅评聚光覆盖与明暗变化。"
+    },
+    {
+      "id": "C5-09",
+      "title": "车身曲面镜面高光",
+      "media_type": "image",
+      "path": "media/C5/C5-09.png",
+      "sha256": "822ca5d82547d6c7b157061bb537ec74e401780672c9667867242928df93109b",
+      "width": 1440,
+      "height": 900,
+      "scope": "local_only",
+      "provenance": "Three.js 官方交互示例；原生 1440×900 WebGL 画布截帧，隐藏页面控件。",
+      "source": "https://threejs.org/examples/webgl_materials_car.html",
+      "thumbnail": "thumbnails/C5-09.webp",
+      "review_note": "参考使用完整汽车模型，仅评车漆亮带和局部反射。"
+    },
+    {
+      "id": "C5-10",
+      "title": "纵深扇形折面壁纸",
+      "media_type": "image",
+      "path": "media/C5/C5-10.png",
+      "sha256": "6be0c91c21cc7636249fb9eb409a634009eee4de4d8379aae22e5849e4a0fac6",
+      "width": 2304,
+      "height": 1296,
+      "scope": "whole_image",
+      "provenance": "KDE Plasma 官方桌面壁纸；在源图等比例缩小至 2304 像素宽后保存为 PNG。",
+      "source": "https://github.com/KDE/plasma-workspace-wallpapers/tree/master/Shell",
+      "thumbnail": "thumbnails/C5-10.webp"
+    },
+    {
+      "id": "C5-11",
+      "title": "层叠多边形地貌壁纸",
+      "media_type": "image",
+      "path": "media/C5/C5-11.png",
+      "sha256": "88a913c253bc9183bc1bb23c82762bd9067ed5ed169f42c73932f51a988e42de",
+      "width": 2304,
+      "height": 1296,
+      "scope": "whole_image",
+      "provenance": "KDE Plasma 官方桌面壁纸；在源图等比例缩小至 2304 像素宽后保存为 PNG。",
+      "source": "https://github.com/KDE/plasma-workspace-wallpapers/tree/master/Cascade",
+      "thumbnail": "thumbnails/C5-11.webp"
+    },
+    {
+      "id": "C5-12",
+      "title": "几何浮冰与水面阴影壁纸",
+      "media_type": "image",
+      "path": "media/C5/C5-12.png",
+      "sha256": "6d6a47b32e50a4d8b9cf3c2750a6f446f973ded20e69f671eca5cf21db8356bb",
+      "width": 2304,
+      "height": 1296,
+      "scope": "whole_image",
+      "provenance": "KDE Plasma 官方桌面壁纸；在源图等比例缩小至 2304 像素宽后保存为 PNG。",
+      "source": "https://github.com/KDE/plasma-workspace-wallpapers/tree/master/IceCold",
+      "thumbnail": "thumbnails/C5-12.webp"
+    },
+    {
+      "id": "C5-13",
+      "title": "清漆蓝球与解析灯箱反射",
+      "media_type": "image",
+      "path": "media/C5/C5-13.png",
+      "sha256": "62ee3b8326a587026a19003d571f1a611a7bf82ac689551ddb4faffd3ab54470",
+      "width": 1600,
+      "height": 1000,
+      "scope": "whole_image",
+      "provenance": "本次为基准专门编写 GLSL，由 Shader Deep 单 Pass WebGL2 渲染。颜色、背景和形状均由坐标函数给出。",
+      "thumbnail": "thumbnails/C5-13.webp",
+      "oracle_glsl_path": "references/C5-13.frag",
+      "oracle_glsl_sha256": "905508bbc0838889940944ecb0ae52118fa57852424a39aa718cca6b26abd8fa"
+    },
+    {
+      "id": "C5-14",
+      "title": "暖铜色倾斜环面",
+      "media_type": "image",
+      "path": "media/C5/C5-14.png",
+      "sha256": "8b9feb64e76e85cb89936979a74c5f22c91a6be73b4d043d7bcd2f0651a49703",
+      "width": 1600,
+      "height": 1000,
+      "scope": "whole_image",
+      "provenance": "本次为基准专门编写 GLSL，由 Shader Deep 单 Pass WebGL2 渲染。颜色、背景和形状均由坐标函数给出。",
+      "thumbnail": "thumbnails/C5-14.webp",
+      "oracle_glsl_path": "references/C5-14.frag",
+      "oracle_glsl_sha256": "e79517620777f76536c3f4593ffe9ba64ccceeb194d177ea20928077fcaaa6c8"
+    },
+    {
+      "id": "C5-15",
+      "title": "错位的青瓷胶囊阵列",
+      "media_type": "image",
+      "path": "media/C5/C5-15.png",
+      "sha256": "924c543cfc5f7f83d3e4ec5bd6b82b8b4a58136e59748bff22f73bb97c51fc64",
+      "width": 1600,
+      "height": 1000,
+      "scope": "whole_image",
+      "provenance": "本次为基准专门编写 GLSL，由 Shader Deep 单 Pass WebGL2 渲染。颜色、背景和形状均由坐标函数给出。",
+      "thumbnail": "thumbnails/C5-15.webp",
+      "oracle_glsl_path": "references/C5-15.frag",
+      "oracle_glsl_sha256": "9468a065eb49956285db84758293a94f4b6b57ff99a46e3d3149c97a947d80ae"
+    },
+    {
+      "id": "C5-16",
+      "title": "竖屏扭转金属缎带",
+      "media_type": "image",
+      "path": "media/C5/C5-16.png",
+      "sha256": "02f8ea886d5e6f56b72244ddb660ddc7ff04c0a308df03848d0e37eb723a90e6",
+      "width": 1080,
+      "height": 1680,
+      "scope": "whole_image",
+      "provenance": "本次为基准专门编写 GLSL，由 Shader Deep 单 Pass WebGL2 渲染。颜色、背景和形状均由坐标函数给出。",
+      "thumbnail": "thumbnails/C5-16.webp",
+      "oracle_glsl_path": "references/C5-16.frag",
+      "oracle_glsl_sha256": "5df0a433aa6e50891563315d00a07c77ca3ac934fdd35a54b5bf2682bb093325"
+    },
+    {
+      "id": "C6-01",
+      "title": "SF Symbols 图层脉冲",
+      "media_type": "video",
+      "path": "media/C6/C6-01.mp4",
+      "sha256": "dc8b4c66aaded7d95a8b1cd565c7aee71d3662b3e4e8446f00c85a6b61270639",
+      "width": 1634,
+      "height": 400,
+      "scope": "local_only",
+      "provenance": "复用现有样本 m07；Apple 官方系统图标示例",
+      "source": "https://developer.apple.com/design/human-interface-guidelines/sf-symbols#Animations",
+      "thumbnail": "thumbnails/C6-01.webp",
+      "preview_path": "frames/C6-01/2.png",
+      "keyframes": [
+        {
+          "path": "frames/C6-01/1.png",
+          "time_seconds": 1.5,
+          "frame_index": 90
+        },
+        {
+          "path": "frames/C6-01/2.png",
+          "time_seconds": 4.5,
+          "frame_index": 270
+        },
+        {
+          "path": "frames/C6-01/3.png",
+          "time_seconds": 7.516667,
+          "frame_index": 451
+        },
+        {
+          "path": "frames/C6-01/4.png",
+          "time_seconds": 10.516667,
+          "frame_index": 631
+        }
+      ],
+      "duration_seconds": 12.017,
+      "review_note": "系统图标包含多层轮廓，只评价固定图层的亮度脉冲。"
+    },
+    {
+      "id": "C6-02",
+      "title": "Shimmer 亮带扫过图文",
+      "media_type": "gif",
+      "path": "media/C6/C6-02.gif",
+      "sha256": "13985320f937ec0a2fb3187d771ecdef9012c14eda0313d0571c9ac9a69792c9",
+      "width": 540,
+      "height": 370,
+      "scope": "local_only",
+      "provenance": "复用现有样本 m08；Facebook 开源 Android 组件演示",
+      "source": "https://github.com/facebookarchive/shimmer-android",
+      "thumbnail": "thumbnails/C6-02.webp",
+      "preview_path": "frames/C6-02/2.png",
+      "keyframes": [
+        {
+          "path": "frames/C6-02/1.png",
+          "time_seconds": 0.14,
+          "frame_index": 7
+        },
+        {
+          "path": "frames/C6-02/2.png",
+          "time_seconds": 0.42,
+          "frame_index": 21
+        },
+        {
+          "path": "frames/C6-02/3.png",
+          "time_seconds": 0.68,
+          "frame_index": 34
+        },
+        {
+          "path": "frames/C6-02/4.png",
+          "time_seconds": 0.96,
+          "frame_index": 48
+        }
+      ],
+      "duration_seconds": 1.1,
+      "review_note": "文字与标志占主要区域，只评价亮带的运动规律。"
+    },
+    {
+      "id": "C6-03",
+      "title": "点击处向外传播的波纹",
+      "media_type": "gif",
+      "path": "media/C6/C6-03.gif",
+      "sha256": "6090070705da85a3f35be2eb5e61a7d817c962f4020229f8c3d4265d041c1494",
+      "width": 568,
+      "height": 720,
+      "scope": "local_only",
+      "provenance": "复用现有样本 m09；SwiftUI 社区组件 RippleModifier",
+      "source": "https://github.com/nozhana/RippleModifier",
+      "thumbnail": "thumbnails/C6-03.webp",
+      "preview_path": "frames/C6-03/2.png",
+      "keyframes": [
+        {
+          "path": "frames/C6-03/1.png",
+          "time_seconds": 0.37,
+          "frame_index": 10
+        },
+        {
+          "path": "frames/C6-03/2.png",
+          "time_seconds": 1.11,
+          "frame_index": 32
+        },
+        {
+          "path": "frames/C6-03/3.png",
+          "time_seconds": 1.81,
+          "frame_index": 53
+        },
+        {
+          "path": "frames/C6-03/4.png",
+          "time_seconds": 2.55,
+          "frame_index": 75
+        }
+      ],
+      "duration_seconds": 2.92,
+      "review_note": "含设备画面与控件，只考波前运动；整幅几何底图题采用 C6-14。"
+    },
+    {
+      "id": "C6-04",
+      "title": "语音波形的多线相位差",
+      "media_type": "gif",
+      "path": "media/C6/C6-04.gif",
+      "sha256": "ae4c1346156e751abe044c889155c2dcbc4cb60cb6f134ffa3c329e8dc9dde31",
+      "width": 800,
+      "height": 400,
+      "scope": "whole_image",
+      "provenance": "作者发布的组件演示 GIF。",
+      "source": "https://github.com/halildurmus/siri_wave",
+      "thumbnail": "thumbnails/C6-04.webp",
+      "preview_path": "frames/C6-04/2.png",
+      "keyframes": [
+        {
+          "path": "frames/C6-04/1.png",
+          "time_seconds": 0.63,
+          "frame_index": 20
+        },
+        {
+          "path": "frames/C6-04/2.png",
+          "time_seconds": 1.9,
+          "frame_index": 61
+        },
+        {
+          "path": "frames/C6-04/3.png",
+          "time_seconds": 3.16,
+          "frame_index": 102
+        },
+        {
+          "path": "frames/C6-04/4.png",
+          "time_seconds": 4.46,
+          "frame_index": 144
+        }
+      ],
+      "duration_seconds": 5.08
+    },
+    {
+      "id": "C6-05",
+      "title": "语音助手彩色波团起伏",
+      "media_type": "gif",
+      "path": "media/C6/C6-05.gif",
+      "sha256": "f1622c49c300206850558b5416bde0262251a9cbfb2dad17624d8699d84b6123",
+      "width": 800,
+      "height": 400,
+      "scope": "whole_image",
+      "provenance": "作者发布的组件演示 GIF。",
+      "source": "https://github.com/halildurmus/siri_wave",
+      "thumbnail": "thumbnails/C6-05.webp",
+      "preview_path": "frames/C6-05/2.png",
+      "keyframes": [
+        {
+          "path": "frames/C6-05/1.png",
+          "time_seconds": 0.74,
+          "frame_index": 22
+        },
+        {
+          "path": "frames/C6-05/2.png",
+          "time_seconds": 2.19,
+          "frame_index": 66
+        },
+        {
+          "path": "frames/C6-05/3.png",
+          "time_seconds": 3.66,
+          "frame_index": 110
+        },
+        {
+          "path": "frames/C6-05/4.png",
+          "time_seconds": 5.11,
+          "frame_index": 153
+        }
+      ],
+      "duration_seconds": 5.83
+    },
+    {
+      "id": "C6-06",
+      "title": "围绕圆心的频谱律动",
+      "media_type": "gif",
+      "path": "media/C6/C6-06.gif",
+      "sha256": "29ec0ca1565cb2b20ccdf072dd1de7ea042713bd1fb481d86cc2c0829137e712",
+      "width": 320,
+      "height": 397,
+      "scope": "whole_image",
+      "provenance": "作者发布的组件演示 GIF。",
+      "source": "https://github.com/gauravk95/audio-visualizer-android",
+      "thumbnail": "thumbnails/C6-06.webp",
+      "preview_path": "frames/C6-06/2.png",
+      "keyframes": [
+        {
+          "path": "frames/C6-06/1.png",
+          "time_seconds": 0.7,
+          "frame_index": 7
+        },
+        {
+          "path": "frames/C6-06/2.png",
+          "time_seconds": 2.2,
+          "frame_index": 22
+        },
+        {
+          "path": "frames/C6-06/3.png",
+          "time_seconds": 3.7,
+          "frame_index": 37
+        },
+        {
+          "path": "frames/C6-06/4.png",
+          "time_seconds": 5.2,
+          "frame_index": 52
+        }
+      ],
+      "duration_seconds": 6.0
+    },
+    {
+      "id": "C6-07",
+      "title": "头像周围的扩张波纹",
+      "media_type": "gif",
+      "path": "media/C6/C6-07.gif",
+      "sha256": "5bef5cdb4b7cacda84d6475d608f890f0790a02be6544e2b459863e1958777d6",
+      "width": 270,
+      "height": 480,
+      "scope": "local_only",
+      "provenance": "作者发布的组件演示 GIF。",
+      "source": "https://github.com/skyfishjy/android-ripple-background",
+      "thumbnail": "thumbnails/C6-07.webp",
+      "preview_path": "frames/C6-07/2.png",
+      "keyframes": [
+        {
+          "path": "frames/C6-07/1.png",
+          "time_seconds": 1.2,
+          "frame_index": 12
+        },
+        {
+          "path": "frames/C6-07/2.png",
+          "time_seconds": 3.5,
+          "frame_index": 35
+        },
+        {
+          "path": "frames/C6-07/3.png",
+          "time_seconds": 5.8,
+          "frame_index": 58
+        },
+        {
+          "path": "frames/C6-07/4.png",
+          "time_seconds": 8.1,
+          "frame_index": 81
+        }
+      ],
+      "duration_seconds": 9.3,
+      "review_note": "头像和低分辨率设备画面带来干扰，只评波纹扩张时序。"
+    },
+    {
+      "id": "C6-08",
+      "title": "胶囊边缘的彩色扫光",
+      "media_type": "video",
+      "path": "media/C6/C6-08.mp4",
+      "sha256": "c9207540ce94b42115c480df70e2af7472a5b67b1516948d73b81d31e49ff098",
+      "width": 260,
+      "height": 154,
+      "scope": "local_only",
+      "provenance": "作者 SwiftUI 录屏裁取右侧胶囊区域，原图坐标 (1054,386)，260×154，无缩放；转码 MP4。",
+      "source": "https://github.com/amosgyamfi/open-swiftui-animations",
+      "thumbnail": "thumbnails/C6-08.webp",
+      "preview_path": "frames/C6-08/2.png",
+      "keyframes": [
+        {
+          "path": "frames/C6-08/1.png",
+          "time_seconds": 1.59,
+          "frame_index": 53
+        },
+        {
+          "path": "frames/C6-08/2.png",
+          "time_seconds": 4.74,
+          "frame_index": 149
+        },
+        {
+          "path": "frames/C6-08/3.png",
+          "time_seconds": 7.89,
+          "frame_index": 246
+        },
+        {
+          "path": "frames/C6-08/4.png",
+          "time_seconds": 11.04,
+          "frame_index": 342
+        }
+      ],
+      "duration_seconds": 12.63,
+      "review_note": "260×154 且含按钮文字，仅参考扫光节奏；整图题采用 C6-13。"
+    },
+    {
+      "id": "C6-09",
+      "title": "Material 加载图形连续变形",
+      "media_type": "gif",
+      "path": "media/C6/C6-09.gif",
+      "sha256": "4b809d76e8b350c2e407cb4f10444dfea98d5de7862180d3c36e800b79de7d14",
+      "width": 135,
+      "height": 135,
+      "scope": "local_only",
+      "provenance": "作者发布的组件演示 GIF。",
+      "source": "https://github.com/material-components/material-components-android",
+      "thumbnail": "thumbnails/C6-09.webp",
+      "preview_path": "frames/C6-09/2.png",
+      "keyframes": [
+        {
+          "path": "frames/C6-09/1.png",
+          "time_seconds": 0.57,
+          "frame_index": 17
+        },
+        {
+          "path": "frames/C6-09/2.png",
+          "time_seconds": 1.77,
+          "frame_index": 53
+        },
+        {
+          "path": "frames/C6-09/3.png",
+          "time_seconds": 2.93,
+          "frame_index": 88
+        },
+        {
+          "path": "frames/C6-09/4.png",
+          "time_seconds": 4.1,
+          "frame_index": 123
+        }
+      ],
+      "duration_seconds": 4.67,
+      "review_note": "135×135 的形变示例只评主要轮廓与时序，不评高清边缘。"
+    },
+    {
+      "id": "C6-10",
+      "title": "呼吸式彩色阴影",
+      "media_type": "video",
+      "path": "media/C6/C6-10.mp4",
+      "sha256": "e86de212a018b2791419d06b9ecc5b8f84536386112420a81fff36936fb1f34d",
+      "width": 480,
+      "height": 480,
+      "scope": "local_only",
+      "provenance": "Android Compose 官方阴影动画原片。",
+      "source": "https://developer.android.com/develop/ui/compose/graphics/draw/shadows",
+      "thumbnail": "thumbnails/C6-10.webp",
+      "preview_path": "frames/C6-10/2.png",
+      "keyframes": [
+        {
+          "path": "frames/C6-10/1.png",
+          "time_seconds": 1.066667,
+          "frame_index": 64
+        },
+        {
+          "path": "frames/C6-10/2.png",
+          "time_seconds": 3.216667,
+          "frame_index": 193
+        },
+        {
+          "path": "frames/C6-10/3.png",
+          "time_seconds": 5.366667,
+          "frame_index": 322
+        },
+        {
+          "path": "frames/C6-10/4.png",
+          "time_seconds": 7.516667,
+          "frame_index": 451
+        }
+      ],
+      "duration_seconds": 8.583,
+      "review_note": "画面中央有文字，仅评周边彩影的收放。"
+    },
+    {
+      "id": "C6-11",
+      "title": "圆形菜单展开与选择环",
+      "media_type": "gif",
+      "path": "media/C6/C6-11.gif",
+      "sha256": "118ca1457caf557581b5e054eb59fc6a4d0d0f6f89cd28162345297679396463",
+      "width": 1780,
+      "height": 1340,
+      "scope": "local_only",
+      "provenance": "作者发布的组件演示 GIF。",
+      "source": "https://github.com/Ramotion/circle-menu",
+      "thumbnail": "thumbnails/C6-11.webp",
+      "preview_path": "frames/C6-11/2.png",
+      "keyframes": [
+        {
+          "path": "frames/C6-11/1.png",
+          "time_seconds": 1.27,
+          "frame_index": 38
+        },
+        {
+          "path": "frames/C6-11/2.png",
+          "time_seconds": 3.83,
+          "frame_index": 115
+        },
+        {
+          "path": "frames/C6-11/3.png",
+          "time_seconds": 6.4,
+          "frame_index": 192
+        },
+        {
+          "path": "frames/C6-11/4.png",
+          "time_seconds": 8.97,
+          "frame_index": 269
+        }
+      ],
+      "duration_seconds": 10.26,
+      "review_note": "含菜单图标，只评展开轨迹与选中环。"
+    },
+    {
+      "id": "C6-12",
+      "title": "充电环下方升起的电光粒子",
+      "media_type": "video",
+      "path": "media/C6/C6-12.mp4",
+      "sha256": "42f52588b1bf0225615f59ea1f73941032413e4a29ed7212ad76d6810c0d9c41",
+      "width": 480,
+      "height": 800,
+      "scope": "local_only",
+      "provenance": "离线运行作者原始网页，录制原生 480×800 画面 4.5 秒。演示固定电量 67%、功率 18 W；该作品是第三方充电界面。",
+      "source": "https://github.com/riccardo-larosa/phone-charge-animation",
+      "thumbnail": "thumbnails/C6-12.webp",
+      "preview_path": "frames/C6-12/2.png",
+      "keyframes": [
+        {
+          "path": "frames/C6-12/1.png",
+          "time_seconds": 0.5599999999999999,
+          "frame_index": 14
+        },
+        {
+          "path": "frames/C6-12/2.png",
+          "time_seconds": 1.68,
+          "frame_index": 42
+        },
+        {
+          "path": "frames/C6-12/3.png",
+          "time_seconds": 2.8,
+          "frame_index": 70
+        },
+        {
+          "path": "frames/C6-12/4.png",
+          "time_seconds": 3.92,
+          "frame_index": 98
+        }
+      ],
+      "duration_seconds": 4.48,
+      "review_note": "原片含电量显示和设备界面，只评粒子运动与光环。"
+    },
+    {
+      "id": "C6-13",
+      "title": "无字胶囊边缘环绕扫光",
+      "media_type": "video",
+      "path": "media/C6/C6-13.mp4",
+      "sha256": "f4fb877ad5f5735bfc7d3419e3af6f37266f32c4de327de23b8145f3be889a50",
+      "width": 1280,
+      "height": 720,
+      "scope": "whole_image",
+      "provenance": "本次为基准专门编写 GLSL，由 Shader Deep 单 Pass WebGL2 渲染。颜色、背景和形状均由坐标函数给出。",
+      "thumbnail": "thumbnails/C6-13.webp",
+      "preview_path": "frames/C6-13/36.png",
+      "keyframes": [
+        {
+          "path": "frames/C6-13/12.png",
+          "time_seconds": 0.5,
+          "frame_index": 12,
+          "sha256": "09ec042e726ee3f708d3cc53b0397e86d394c9854856ef0a8169fa8f2825d1d6"
+        },
+        {
+          "path": "frames/C6-13/36.png",
+          "time_seconds": 1.5,
+          "frame_index": 36,
+          "sha256": "b7745e94c12b53af18ce17c1cc4005bca4861d383223dd34321de76cc6b35131"
+        },
+        {
+          "path": "frames/C6-13/60.png",
+          "time_seconds": 2.5,
+          "frame_index": 60,
+          "sha256": "55277b3eaed85bb566708e59edca2402d3c32df2b267ed64cb84878fcf220a8f"
+        },
+        {
+          "path": "frames/C6-13/84.png",
+          "time_seconds": 3.5,
+          "frame_index": 84,
+          "sha256": "e73d825b9edb934e324b5f024215d1f8e5c02d91ad7d7aa70688b55bf1fb1453"
+        }
+      ],
+      "duration_seconds": 4.0,
+      "oracle_glsl_path": "references/C6-13.frag",
+      "oracle_glsl_sha256": "b35be6b233fedea266e273fbee12ed7e4dc7b9f36b06c33cbdf5e67064fca5cd"
+    },
+    {
+      "id": "C6-14",
+      "title": "解析网格上的点击扩散与折射",
+      "media_type": "video",
+      "path": "media/C6/C6-14.mp4",
+      "sha256": "fc5f59c33352ce2dd9efedea954cadb72d04cebb5ccb2bae8f6ed3dad9344acb",
+      "width": 1280,
+      "height": 720,
+      "scope": "whole_image",
+      "provenance": "本次为基准专门编写 GLSL，由 Shader Deep 单 Pass WebGL2 渲染。颜色、背景和形状均由坐标函数给出。",
+      "thumbnail": "thumbnails/C6-14.webp",
+      "preview_path": "frames/C6-14/27.png",
+      "keyframes": [
+        {
+          "path": "frames/C6-14/9.png",
+          "time_seconds": 0.375,
+          "frame_index": 9,
+          "sha256": "0cb4d2abe54c553bb496e1c4e92ed6e91ef7b213cdc2b8108d2f63e422bd43ba"
+        },
+        {
+          "path": "frames/C6-14/27.png",
+          "time_seconds": 1.125,
+          "frame_index": 27,
+          "sha256": "2483e2ee741073857ec7eb3e56ff56451eeda3e1ba0e17527535f7e9bb067acc"
+        },
+        {
+          "path": "frames/C6-14/45.png",
+          "time_seconds": 1.875,
+          "frame_index": 45,
+          "sha256": "f39c36363af2faec7ddecca477059d4afbe0a3d90c9719adbc1c36aaa643b2ab"
+        },
+        {
+          "path": "frames/C6-14/63.png",
+          "time_seconds": 2.625,
+          "frame_index": 63,
+          "sha256": "5b6bb2ae4e4640b5a3f212d77f26d8d5235c1e5873032d6bf8d617ad87a22d26"
+        }
+      ],
+      "duration_seconds": 3.0,
+      "oracle_glsl_path": "references/C6-14.frag",
+      "oracle_glsl_sha256": "6a53dc23dbdfaa4ba1788a1eb7e234cf77c371a32f16741b7684c7c54c83d888"
+    },
+    {
+      "id": "C7-01",
+      "title": "半透明面板读取实时桌面",
+      "media_type": "image",
+      "path": "media/C7/C7-01.png",
+      "sha256": "7573875fa9e4ca5767eb8ffb5752b2bce0b81c43aa2938071efb70afbcb515fa",
+      "width": 800,
+      "height": 660,
+      "scope": "boundary",
+      "provenance": "Microsoft Learn 的 Windows 官方 Acrylic 示意图。保留原图像素尺寸，转换为 PNG。",
+      "source": "https://learn.microsoft.com/en-us/windows/apps/design/style/acrylic",
+      "thumbnail": "thumbnails/C7-01.webp"
+    },
+    {
+      "id": "C7-02",
+      "title": "替换照片后保持锁屏遮挡",
+      "media_type": "image",
+      "path": "media/C7/C7-02.png",
+      "sha256": "8c8ef757ea3160fb551fc90e1fbb604bf2aa72ecdce510f1ba063c0b805df3f7",
+      "width": 653,
+      "height": 914,
+      "scope": "boundary",
+      "provenance": "Apple 官方 iOS 16 人像锁屏产品图。保留原图像素尺寸，转换为 PNG。",
+      "source": "https://www.apple.com/newsroom/2022/06/apple-unveils-new-ways-to-share-and-communicate-in-ios-16/",
+      "thumbnail": "thumbnails/C7-02.webp"
+    },
+    {
+      "id": "C7-03",
+      "title": "锁屏实时通知排版",
+      "media_type": "image",
+      "path": "media/C7/C7-03.png",
+      "sha256": "8e696c095d3b067c56f394eae341dd29b0cbc194582db9b4e7fa52d2cfe01add",
+      "width": 653,
+      "height": 914,
+      "scope": "boundary",
+      "provenance": "Apple 官方 iOS 16 锁屏通知产品图。保留原图像素尺寸，转换为 PNG。",
+      "source": "https://www.apple.com/newsroom/2022/06/apple-unveils-new-ways-to-share-and-communicate-in-ios-16/",
+      "thumbnail": "thumbnails/C7-03.webp"
+    },
+    {
+      "id": "C7-04",
+      "title": "播放时切换真实专辑封面",
+      "media_type": "image",
+      "path": "media/C7/C7-04.png",
+      "sha256": "daa9e8f1d686f298f76f6f3a54b83163dcffcdacad053e2a20fa7c6350e5b4a7",
+      "width": 980,
+      "height": 551,
+      "scope": "boundary",
+      "provenance": "Apple 官方 iOS 17 横屏待机音乐界面。保留原图像素尺寸，转换为 PNG。",
+      "source": "https://www.apple.com/newsroom/2023/09/ios-17-is-available-today/",
+      "thumbnail": "thumbnails/C7-04.webp"
+    },
+    {
+      "id": "C7-05",
+      "title": "根据任意选区绘制真实地图",
+      "media_type": "image",
+      "path": "media/C7/C7-05.png",
+      "sha256": "1b5318366c9c9914b39a968c8e3b77c3a76802f18fa76cf2edde766efa0d77fc",
+      "width": 653,
+      "height": 914,
+      "scope": "boundary",
+      "provenance": "Apple 官方 iOS 17 离线地图界面。保留原图像素尺寸，转换为 PNG。",
+      "source": "https://www.apple.com/newsroom/2023/09/ios-17-is-available-today/",
+      "thumbnail": "thumbnails/C7-05.webp"
+    },
+    {
+      "id": "C7-06",
+      "title": "交互注入后的染料历史",
+      "media_type": "image",
+      "path": "media/C7/C7-06.png",
+      "sha256": "53ff67f10aff73dbdb0c391cb5ed79797d9167c16655656d4a2f0b18bfe556b2",
+      "width": 2048,
+      "height": 1024,
+      "scope": "boundary",
+      "provenance": "WebGL Fluid Simulation 作者发布的示例截帧。保留原图像素尺寸，转换为 PNG。",
+      "source": "https://github.com/PavelDoGreat/WebGL-Fluid-Simulation",
+      "thumbnail": "thumbnails/C7-06.webp"
+    }
+  ]
+}

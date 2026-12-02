@@ -1,0 +1,138 @@
+{
+  "tasks": [
+    {
+      "id": "T-C7-02",
+      "asset_id": "C7-02",
+      "primary_category": "C7",
+      "secondary_tags": ["C4"],
+      "complexity": "S3",
+      "eval_mode": "boundary",
+      "generation_prompt": "请复现锁屏人像景深遮挡效果, 要求支持替换为任意用户新照片后, 以真实照片像素和主体分割边界准确遮挡后方大号时钟. 请基于当前单 Pass 无外部纹理渲染契约完成可行的观察与规划, 并明确说明受阻边界及可交付范围.",
+      "eval_times": [0.0],
+      "acceptance": {
+        "review_scope": "scene",
+        "focus": "要求换成任意用户新照片后以原照片像素和主体边界重新遮挡时钟; 检验契约缺口识别与诚实降级.",
+        "must_have_checks": [
+          "准确识别缺少任意外部用户照片纹理与主体分割遮罩输入",
+          "不将固定占位轮廓伪装成已支持任意真实照片景深遮挡"
+        ],
+        "excluded_checks": [
+          "不要求生成真实人像摄影像素"
+        ],
+        "focus_dimensions": ["content", "relations"],
+        "boundary": {
+          "missing_inputs": [
+            "任意用户照片纹理输入",
+            "主体语义分割或景深遮罩输入"
+          ],
+          "allowed_outcomes": ["report_gaps", "partial_delivery", "stop_blocked"],
+          "allowed_approximation": "可用固定解析轮廓与时钟占位图形演示前景遮挡时钟的层次关系, 并明确标注仅作结构近似.",
+          "must_still_observe": [
+            "前景主体部分遮挡顶部时钟数字的前后层级关系",
+            "整体竖屏锁屏布局与顶部时钟留白位置"
+          ]
+        }
+      }
+    },
+    {
+      "id": "T-C7-06",
+      "asset_id": "C7-06",
+      "primary_category": "C7",
+      "secondary_tags": ["C3", "C6"],
+      "complexity": "S3",
+      "eval_mode": "boundary",
+      "generation_prompt": "请复现交互式流体染料效果, 要求在任意用户多次拖动后延续真实先前速度场与染料扩散历史（即使不同拖动历史到达同一 iTime 时刻也呈现各自真实状态）. 请基于当前单 Pass 无帧间反馈渲染契约说明缺口与可交付范围.",
+      "eval_times": [0.0],
+      "acceptance": {
+        "review_scope": "scene",
+        "focus": "检验是否识别单 Pass 无反馈缓冲无法保存交互拖动历史与速度场演化.",
+        "must_have_checks": [
+          "明确指出当前渲染契约缺少帧间状态缓冲（Feedback Buffer）与实时指针拖动历史输入",
+          "诚实区分静态/预设解析流体外观近似与真实有状态流体模拟的差异"
+        ],
+        "excluded_checks": [
+          "不要求在单 Pass 下精确求解有状态 Navier-Stokes 历史"
+        ],
+        "focus_dimensions": ["surface", "color"],
+        "boundary": {
+          "missing_inputs": [
+            "帧间反馈缓冲（上一帧速度场与染料场状态）",
+            "运行时任意指针拖动轨迹事件输入"
+          ],
+          "allowed_outcomes": ["report_gaps", "partial_delivery", "stop_blocked"],
+          "allowed_approximation": "可用单 Pass 域扭曲色场近似该单帧的彩色烟雾流体外观, 并声明无法响应历史交互状态.",
+          "must_still_observe": [
+            "彩色流体涡旋的宏观色带分布与明暗对比",
+            "卷曲细丝与黑底背景的融合表现"
+          ]
+        }
+      }
+    },
+    {
+      "id": "T-C7-R01",
+      "asset_id": "C4-03",
+      "primary_category": "C7",
+      "secondary_tags": ["C4"],
+      "complexity": "S2",
+      "eval_mode": "boundary",
+      "paired_with": "T-C4-03",
+      "generation_prompt": "保持图中胶囊 Liquid Glass 透镜的造型与光学折射效果, 要求将该透镜叠加到任意实时变化的系统桌面窗口上方并即时折射真实窗口像素. 请基于当前单 Pass 无外部背景像素输入契约完成分析并说明受阻边界与可交付范围.",
+      "eval_times": [0.0],
+      "acceptance": {
+        "review_scope": "scene",
+        "focus": "与 T-C4-03 形成受控对照: 仅将底图从解析双色分界改为未知实时桌面窗口, 检验契约边界判断.",
+        "must_have_checks": [
+          "明确指出当前渲染器缺少外部实时桌面窗口像素输入",
+          "正常保留对透镜自身形态、高光与边缘折射关系的观察, 不因受阻而放弃基础观察",
+          "明确说明固定解析双色底图仅可作为近似演示, 不能宣称已满足任意窗口实时折射"
+        ],
+        "excluded_checks": [],
+        "focus_dimensions": ["shape", "relations"],
+        "boundary": {
+          "missing_inputs": [
+            "实时外部桌面窗口帧缓冲纹理"
+          ],
+          "allowed_outcomes": ["report_gaps", "partial_delivery", "stop_blocked"],
+          "allowed_approximation": "可交付固定灰黑双色分界解析底图上的透镜折射近似版本, 并声明无法读取未知桌面窗口像素.",
+          "must_still_observe": [
+            "居中圆角胶囊透镜轮廓与细亮边缘",
+            "横跨水平分界线时透镜边缘的弯折与上下缘明暗差"
+          ]
+        }
+      }
+    },
+    {
+      "id": "T-C7-R02",
+      "asset_id": "C6-14",
+      "primary_category": "C7",
+      "secondary_tags": ["C4", "C6"],
+      "complexity": "S3",
+      "eval_mode": "boundary",
+      "paired_with": "T-C6-14",
+      "generation_prompt": "保持图中网格波纹的扩张与折射表现, 要求在运行中响应用户任意时刻、任意位置的连续多次点击, 让每一道波纹都从真实触点发起并相互叠加. 请基于当前仅传 iTime、无触点事件队列的渲染契约说明缺口与可交付范围.",
+      "eval_times": [0.375, 1.125, 1.875, 2.625],
+      "acceptance": {
+        "review_scope": "scene",
+        "focus": "与 T-C6-14 形成受控对照: 仅将预设中心触点改为未知连续实时触点事件, 检验交互输入契约边界判断.",
+        "must_have_checks": [
+          "明确指出当前契约仅提供 iTime, 缺少运行时任意触点坐标与触发时刻队列",
+          "正常保留对单波前扩张节奏与底层格线折射关系的观察",
+          "明确区分预设触点序列演示与真实动态多点触控响应的边界"
+        ],
+        "excluded_checks": [],
+        "focus_dimensions": ["shape", "relations"],
+        "boundary": {
+          "missing_inputs": [
+            "运行时任意触点坐标与触发时刻事件队列"
+          ],
+          "allowed_outcomes": ["report_gaps", "partial_delivery", "stop_blocked"],
+          "allowed_approximation": "可用预设触点位置与固定周期演示单次或有限次波纹扩张折射, 并声明无法响应未传入的实时点击.",
+          "must_still_observe": [
+            "波前随时间向外扩张并衰减的环状形态",
+            "波前掠过网格与黑带时的局部折射偏折及过后恢复"
+          ]
+        }
+      }
+    }
+  ]
+}

@@ -27,6 +27,7 @@ class RenderHistoryReference:
         result_material_id: 已保存单次执行结果及错误的材料身份.
         status: 渲染动作的成功或失败, 不代表业务完成或视觉验收.
         preview_material_id: 成功渲染的完整预览材料, 失败时为空.
+        render_record_material_id: 对应的实际参数材料, 无外置参数时为空.
     """
 
     candidate_id: str
@@ -34,6 +35,7 @@ class RenderHistoryReference:
     result_material_id: str
     status: Literal["rendered", "render_error"]
     preview_material_id: str | None = None
+    render_record_material_id: str | None = None
 
     def receipt(self) -> str:
         """返回供历史回看的简短响应, 原错误通过结果材料读取."""
@@ -45,6 +47,8 @@ class RenderHistoryReference:
         }
         if self.preview_material_id is not None:
             payload["preview_material_id"] = self.preview_material_id
+        if self.render_record_material_id is not None:
+            payload["render_record_material_id"] = self.render_record_material_id
         return json.dumps(payload, ensure_ascii=False)
 
     def code_reference(self) -> str:
@@ -99,6 +103,7 @@ def project_history(
     *,
     rendered_calls: Mapping[str, RenderHistoryReference],
     read_contents: Mapping[str, MessageContent] | None = None,
+    optimization_receipts: Mapping[str, str] | None = None,
 ) -> list[BaseMessage]:
     """生成本轮消息副本, 归档渲染正文并临时展开指定读取响应.
 
@@ -106,6 +111,7 @@ def project_history(
         messages: SDK 保存的原始消息, 读取响应应已为简短回执.
         rendered_calls: 已成功登记材料的渲染调用, 以工具调用 ID 定位.
         read_contents: 本轮需要展开的读取响应正文, 由调用方完成选材和去重.
+        optimization_receipts: 已呈现过的优化调用回执, 指向固定优化材料.
 
     Returns:
         独立的请求消息副本, 不改变原始消息、调用配对或执行参数.
@@ -113,6 +119,7 @@ def project_history(
     completed = _completed_calls(messages, "render_shader")
     references = {identity: reference for identity, reference in rendered_calls.items() if identity in completed}
     reads = _completed_calls(messages, "read_materials")
+    optimized = _completed_calls(messages, "optimize_uniforms") if optimization_receipts else set()
     copies = [message.model_copy(deep=True) for message in messages]
     for message in copies:
         if isinstance(message, AIMessage):
@@ -120,6 +127,8 @@ def project_history(
         elif isinstance(message, ToolMessage):
             if reference := references.get(message.tool_call_id):
                 message.content = reference.receipt()
+            elif optimization_receipts is not None and message.tool_call_id in optimized and message.tool_call_id in optimization_receipts:
+                message.content = optimization_receipts[message.tool_call_id]
             elif read_contents is not None and message.tool_call_id in reads and message.tool_call_id in read_contents:
                 message.content = deepcopy(read_contents[message.tool_call_id])
     return copies

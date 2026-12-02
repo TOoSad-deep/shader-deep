@@ -1,0 +1,14 @@
+{
+  "dependencies": ["."],
+  "graphs": {"shader_deep_workflow": "shader_deep.studio:graph"},
+  "env": ".env",
+  "http": {
+    "cors": {
+      "allow_origins": ["https://smith.langchain.com"],
+      "allow_methods": ["*"],
+      "allow_headers": ["*"],
+      "allow_credentials": true
+    },
+    "disable_webhooks": true
+  }
+}

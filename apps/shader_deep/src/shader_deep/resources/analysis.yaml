@@ -3,6 +3,7 @@
 max_model_calls: 20
 max_request_retries: 2
 request_timeout_seconds: 240
+# 包内通用上限; GLM-5.3-Flash 默认取其 131072 token 的已核实上限.
 max_output_tokens: 163840
 stream_model_responses: true
 # 相对路径基于本 YAML 所在目录.

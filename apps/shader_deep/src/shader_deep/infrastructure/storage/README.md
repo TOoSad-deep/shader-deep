@@ -20,6 +20,7 @@
 | [generation_inputs.py](generation_inputs.py)、[scene_inputs.py](scene_inputs.py) | 捕获单方案或两元素来源, 形成后续请求使用的固定材料 |
 | [generation_comparison.py](generation_comparison.py) | 比较索引及显式人工选择, 不代替子运行的候选选择 |
 | [visual_memory.py](visual_memory.py) | `VisualMemory`: 集中材料索引、稳定 ID、目录分页、校验回读及原像素裁剪 |
+| [benchmark_dataset.py](benchmark_dataset.py) | `read_benchmark_dataset` / `build_agent_input`: 读取校验测试集目录、核验摘要并剥离真值 GLSL |
 | [artifacts.py](artifacts.py)、[snapshots.py](snapshots.py) | 创建独立运行目录, 写公开投影与单文件快照 |
 
 ## 输入、输出与状态

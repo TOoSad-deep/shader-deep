@@ -6,14 +6,16 @@ import hashlib
 from typing import TYPE_CHECKING
 
 from deepagents import create_deep_agent
-from langchain.agents.middleware import SummarizationMiddleware
+from langchain.agents.middleware import ModelRetryMiddleware, SummarizationMiddleware
 from langchain.messages import HumanMessage
 from langchain_core.callbacks import UsageMetadataCallbackHandler
 
 from shader_deep.agents.generation.middleware import GenerationContextMiddleware, GenerationLoopMiddleware
 from shader_deep.agents.generation.prompts import MEMORY_PROMPT, SYSTEM_PROMPT
 from shader_deep.domain.generation import ScenePlanningBinding
-from shader_deep.infrastructure.llm.client import build_model
+from shader_deep.infrastructure.llm.budget import BudgetChatOpenAI, budget_active
+from shader_deep.infrastructure.llm.client import GLM_FLASH_MODELS, GLM_WORKFLOW_REQUEST_OUTPUT, build_model
+from shader_deep.infrastructure.llm.transport import _retryable
 
 if TYPE_CHECKING:
     from langchain_core.language_models import BaseChatModel
@@ -77,11 +79,24 @@ def _run_config(session: RenderSession, usage: UsageMetadataCallbackHandler | No
     }
 
 
+def _generation_model(model: BaseChatModel | None) -> BaseChatModel:
+    client = model if model is not None else build_model()
+    if not isinstance(client, BudgetChatOpenAI) or client.model_name not in GLM_FLASH_MODELS:
+        return client
+    explicit_limits = {"max_tokens", "max_completion_tokens"}
+    if client.max_tokens is not None or explicit_limits.intersection(client.extra_body or {}):
+        return client
+    if explicit_limits.intersection(client.model_kwargs):
+        return client
+    # 同次回复包含推理和完整 GLSL; 按生成阶段显式给出上限, 实际请求仍须逐次预留剩余额度.
+    return client.model_copy(update={"max_tokens": GLM_WORKFLOW_REQUEST_OUTPUT})
+
+
 def _execute(session: RenderSession, *, model: BaseChatModel | None = None) -> None:
     # tools() 将绑定会话的方法包装成模型 Tool; 模型只需提交业务参数.
     tools = session.tools()
     # 比较流程共用一次构造的客户端配置, 每项仍创建独立 Agent 和消息历史.
-    model = model if model is not None else build_model()
+    model = _generation_model(model)
     agent = create_deep_agent(
         model=model,
         tools=tools,
@@ -100,6 +115,8 @@ def _execute(session: RenderSession, *, model: BaseChatModel | None = None) -> N
                 reference_copy=session.reference_copy,
             ),
             GenerationLoopMiddleware(session, tools),
+            # 工作流关闭了 SDK 重试. 放在逻辑轮次和材料装配之后, 只重发实际请求.
+            *([ModelRetryMiddleware(max_retries=2, retry_on=_retryable, on_failure="error")] if budget_active() else []),
         ],
     )
     messages = [HumanMessage(content="完成本次生成任务: 渲染并查看预览后用 finish_shader 选择版本; 无法继续时用 stop_generation 说明原因.")]

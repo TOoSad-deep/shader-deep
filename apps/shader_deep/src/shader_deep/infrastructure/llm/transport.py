@@ -3,16 +3,16 @@
 from __future__ import annotations
 
 import json
-from typing import TYPE_CHECKING, cast
+from time import sleep
+from typing import TYPE_CHECKING, Literal, TypeVar, cast
 
 import httpx2
 from langchain_core.exceptions import ModelAPIError, ModelError
 from langchain_core.messages import AIMessage, AIMessageChunk
 from langchain_core.messages.tool import tool_call
 
-# 本模块只适配请求/响应协议. 原生角色的 ModelRetryMiddleware 决定是否重试请求,
-# 业务工具是否接受结果仍由角色和领域层决定, 不在传输层重放任务.
-from shader_deep.infrastructure.llm.budget import BudgetChatOpenAI
+# 重试仅重发模型请求. 业务工具是否接受结果仍由角色和领域层决定.
+from shader_deep.infrastructure.llm.budget import BudgetChatOpenAI, ModelBudgetExhaustedError
 from shader_deep.infrastructure.llm.openrouter import (
     RAW_REASONING,
     ReasoningBuffer,
@@ -22,7 +22,7 @@ from shader_deep.infrastructure.llm.openrouter import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Iterator
+    from collections.abc import AsyncIterator, Callable, Iterator
 
     from langchain_core.callbacks import AsyncCallbackManagerForLLMRun, CallbackManagerForLLMRun
     from langchain_core.language_models import LanguageModelInput
@@ -34,6 +34,7 @@ if TYPE_CHECKING:
     from shader_deep.infrastructure.llm.options import ModelOptions
 
 MAX_CAUSE_DEPTH = 5
+_T = TypeVar("_T")
 RAW_TOOL_CALLS = "analysis_raw_tool_calls"
 
 
@@ -164,11 +165,12 @@ class AnalysisChatOpenAI(BudgetChatOpenAI):
         return result
 
 
-def validate_analysis_message(message: AIMessage) -> AIMessage:
+def validate_analysis_message(message: AIMessage, *, stage: Literal["Analysis", "Planning", "Review"] = "Analysis") -> AIMessage:
     """工具执行前核对结束标记与原始 JSON, 不使用流式解析器猜补的参数.
 
     Args:
         message: 完整接收后的模型响应, 包含适配器保存的原始参数.
+        stage: 产生此模型响应的角色, 用于定位截断.
 
     Returns:
         仅含严格原始 JSON 解码结果的消息.
@@ -180,7 +182,7 @@ def validate_analysis_message(message: AIMessage) -> AIMessage:
     """
     finish = message.response_metadata.get("finish_reason")
     if finish == "length":
-        msg = "Analysis response reached output limit; no tools executed"
+        msg = f"{stage} response reached output limit; no tools executed"
         raise ValueError(msg)
     raw = message.additional_kwargs.get(RAW_TOOL_CALLS, [])
     if not (raw or message.tool_calls or message.invalid_tool_calls):
@@ -189,10 +191,10 @@ def validate_analysis_message(message: AIMessage) -> AIMessage:
         # 缺少正常结束标记按传输不完整处理, 让框架在限定次数内重新请求.
         msg = "Incomplete model response: no successful finish marker for tool arguments"
         raise ModelAPIError(msg)
-    return _strict_tool_calls(message, raw)
+    return _strict_tool_calls(message, raw, stage=stage)
 
 
-def _strict_tool_calls(message: AIMessage, raw: object) -> AIMessage:
+def _strict_tool_calls(message: AIMessage, raw: object, *, stage: str) -> AIMessage:
     """整条响应通过严格检查后才允许执行其中任何工具."""
     if not isinstance(raw, list) or not raw:
         msg = "Missing original tool arguments; no tools executed"
@@ -208,7 +210,14 @@ def _strict_tool_calls(message: AIMessage, raw: object) -> AIMessage:
         if not isinstance(identity, str) or not identity or identity in identities or not isinstance(name, str) or not name:
             msg = "Missing or ambiguous tool call identity; no tools executed"
             raise ValueError(msg)
-        arguments = decode_object(call["args"])
+        try:
+            arguments = decode_object(call["args"])
+        except json.JSONDecodeError as exc:
+            # 记录实际结束标记和位置; 原始工具参数可能含图像或正文, 不写入诊断.
+            finish = message.response_metadata.get("finish_reason")
+            position = f"line={exc.lineno}, column={exc.colno}"
+            msg = f"{stage} {name[:80]!r} arguments contain invalid JSON (finish_reason={finish}, {position}); no tools executed"
+            raise ValueError(msg) from exc
         identities.add(identity)
         accepted.append(tool_call(name=name, args=arguments, id=identity))
     extra = {key: value for key, value in message.additional_kwargs.items() if key != "tool_calls"}
@@ -255,10 +264,32 @@ def configure_analysis_model(model: ChatOpenAI, options: ModelOptions) -> ChatOp
     )
 
 
+def invoke_with_transport_retry(operation: Callable[[], _T], *, max_retries: int = 2) -> _T:
+    """在暂时性模型请求失败后进行有限退避重试.
+
+    Args:
+        operation: 自行预留和结算预算的单次请求.
+        max_retries: 首次失败后允许的重发次数.
+
+    Returns:
+        首次成功请求的结果. 非瞬断或最后一次失败时保留原异常.
+    """
+    for attempt in range(max_retries):
+        try:
+            return operation()
+        except Exception as exc:
+            if not _retryable(exc):
+                raise
+            sleep(min(2**attempt, 60))
+    return operation()
+
+
 def _retryable(error: Exception) -> bool:
     """区分暂时性传输故障与重试无法解决的本地配置、客户端错误."""
     # 收到 SSE 响应头后, SDK 可能直接抛出读取连接时的传输异常.
     # 先完整接收并校验模型响应, 避免在半截工具参数上执行工具.
+    if isinstance(error, (ModelBudgetExhaustedError, ValueError)):
+        return False
     if isinstance(error, (httpx2.NetworkError, httpx2.TimeoutException, httpx2.RemoteProtocolError)):
         return True
     if not isinstance(error, ModelError) or not error.is_retryable:
@@ -273,3 +304,15 @@ def _retryable(error: Exception) -> bool:
             return False
         cause = cause.__cause__
     return True
+
+
+def transport_failure_chain(error: Exception) -> list[str]:
+    """保留可重试传输错误的异常类型链, 不复制底层请求地址、报文或凭据."""
+    if not _retryable(error):
+        return []
+    cause: BaseException | None = error
+    names: list[str] = []
+    while cause is not None and len(names) < MAX_CAUSE_DEPTH:
+        names.append(type(cause).__name__)
+        cause = cause.__cause__
+    return names

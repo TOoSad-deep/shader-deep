@@ -5,6 +5,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
+from shader_deep.infrastructure.llm.client import configured_output_default
+
 if TYPE_CHECKING:
     from pathlib import Path
 
@@ -48,7 +50,7 @@ class AnalysisOptions:
     max_request_retries: int = 2
     request_timeout_seconds: int = 120
     stream_model_responses: bool = True
-    max_output_tokens: int = 16384
+    max_output_tokens: int = field(default_factory=lambda: configured_output_default(16_384))
     outline_max_output_tokens: int | None = None
     integration_max_output_tokens: int | None = None
     worker_max_output_tokens: int | None = None

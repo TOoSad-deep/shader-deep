@@ -13,6 +13,7 @@ from langchain_core.callbacks import UsageMetadataCallbackHandler
 from shader_deep.agents.analysis.native import analysis_input, build_analysis_agent
 from shader_deep.infrastructure.analysis_logging import log_analysis
 from shader_deep.infrastructure.llm.client import build_model
+from shader_deep.infrastructure.llm.transport import transport_failure_chain
 from shader_deep.workflows.analysis.session import AnalysisSession
 
 if TYPE_CHECKING:
@@ -104,6 +105,8 @@ def execute_scene_analysis(
         interrupted, failure = error, "分析运行被用户中断"
     except Exception as error:  # noqa: BLE001  # 图异常后仍核查已有接受快照.
         failure = f"{type(error).__name__}: {error}"
+        if chain := transport_failure_chain(error):
+            session.record_runtime({"transport_failure_chain": list(chain)})
         with suppress(OSError):
             log_analysis(directory, "观察图执行失败", level=logging.ERROR, details={"error": failure})
     try:

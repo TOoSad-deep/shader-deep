@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING
 from shader_deep.infrastructure.storage.observation_package import read_observation_package
 from shader_deep.infrastructure.storage.review_package import read_review_package
 from shader_deep.workflows.optimization_workflow import GateADecision, GateBDecision, advance_workflow, read_workflow, start_workflow
-from shader_deep.workflows.optimization_workflow.storage import _asset
+from shader_deep.workflows.optimization_workflow.storage import _asset, _budget_gate_from_history
 
 if TYPE_CHECKING:
     from shader_deep.workflows.optimization_workflow import WorkflowState
@@ -25,18 +25,20 @@ def _arguments() -> argparse.Namespace:
     start.add_argument("request")
     start.add_argument("--output-dir", type=Path)
     start.add_argument("--max-rounds", type=int, default=4)
+    start.add_argument("--time", type=float, default=0.0, help="初始渲染时刻, 单位为秒")
     start.add_argument("--max-model-calls", type=int)
     start.add_argument("--max-output-tokens", type=int, help="所有模型请求共用的输出 token 总预算")
     start.add_argument("--max-total-tokens", type=int, help="可选的输入与输出 token 总预算")
     start.add_argument("--model-context-tokens", type=int, help="所有参与模型的单请求上下文硬上界, 配合总量预算")
+    start.add_argument("--no-visual-memory", action="store_true", help="生成阶段发送全量预览, 用于基准对照")
     status = commands.add_parser("status", help="读取门禁状态、预算与制品位置")
     status.add_argument("directory", type=Path)
     panel = commands.add_parser("panel", help="核对门禁的观察依据、方案或候选评审测量")
     panel.add_argument("directory", type=Path)
     advance = commands.add_parser("advance", help="读取人工决策 JSON 并执行当前门禁")
     advance.add_argument("directory", type=Path)
-    advance.add_argument("decision_file", type=Path)
-    retry = commands.add_parser("retry-criteria", help="用原观察、规划和剩余额度重试首次标准整理或重拟门禁 A 草案")
+    advance.add_argument("decision_file", type=Path, help="门禁决策 JSON, 人工数值调参可指定 parameter_names")
+    retry = commands.add_parser("retry-criteria", help="用当前观察、规划和剩余额度重试标准整理或重拟门禁 A 草案")
     retry.add_argument("directory", type=Path)
     retry.add_argument("--reason", help="门禁 A 要求重新草拟时必填。说明当前草案的问题")
     return parser.parse_args()
@@ -80,9 +82,17 @@ def main() -> int:
                 for key in ("max_model_calls", "max_output_tokens", "max_total_tokens", "model_context_tokens")
                 if (value := getattr(args, key)) is not None
             }
-            result = start_workflow(args.png, args.request, output_dir=args.output_dir, max_rounds=args.max_rounds, **limits)
+            result = start_workflow(
+                args.png,
+                args.request,
+                output_dir=args.output_dir,
+                max_rounds=args.max_rounds,
+                time=args.time,
+                visual_memory=not args.no_visual_memory,
+                **limits,
+            )
         else:
-            result = read_workflow(args.directory)
+            result = _budget_gate_from_history(read_workflow(args.directory))
             if args.command == "panel":
                 sys.stdout.write(json.dumps(_panel(result), indent=2, ensure_ascii=False) + "\n")
                 return 1 if result.phase == "blocked" else 0

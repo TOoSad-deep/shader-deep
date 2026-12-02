@@ -56,6 +56,17 @@ class NativeTransportTests(TestCase):
                 with self.assertRaises(ValueError):
                     validate_analysis_message(response)
 
+    def test_review_rejects_malformed_json_according_to_the_actual_finish_marker(self) -> None:
+        for streaming in (False, True):
+            for finish in ("length", "tool_calls", "stop"):
+                with self.subTest(streaming=streaming, finish=finish):
+                    response = _fixture('{"answers": ', streaming=streaming, finish=finish)
+                    error = "Review response reached output limit" if finish == "length" else f"Review 'probe'.*invalid JSON.*{finish}.*column=13"
+                    with self.assertRaisesRegex(ValueError, error) as raised:
+                        validate_analysis_message(response, stage="Review")
+                    self.assertNotIn("answers", str(raised.exception))
+                    self.assertFalse(_retryable(raised.exception))
+
     def test_missing_finish_is_retryable_and_length_is_explicit_failure(self) -> None:
         for streaming in (False, True):
             with self.subTest(streaming=streaming):
@@ -64,8 +75,12 @@ class NativeTransportTests(TestCase):
                     validate_analysis_message(response)
                 self.assertTrue(_retryable(raised.exception))
                 response = _fixture('{"value":1}', streaming=streaming, finish="length")
-                with self.assertRaisesRegex(ValueError, "output limit; no tools executed"):
+                with self.assertRaisesRegex(ValueError, "Analysis response reached output limit; no tools executed"):
                     validate_analysis_message(response)
+                with self.assertRaisesRegex(ValueError, "Planning response reached output limit; no tools executed"):
+                    validate_analysis_message(response, stage="Planning")
+                with self.assertRaisesRegex(ValueError, "Review response reached output limit; no tools executed"):
+                    validate_analysis_message(response, stage="Review")
 
     def test_valid_original_parameters_replace_client_interpretation(self) -> None:
         for streaming in (False, True):

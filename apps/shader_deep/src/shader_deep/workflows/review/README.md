@@ -22,9 +22,13 @@ V2 已注册工具的参数或领域校验被拒时，运行目录的 `results/l
 
 CLI 将输入文件读取与格式错误归为退出码 2. 运行目录创建、输入副本和结果写入故障归为退出码 1, 标准输出提供 JSON 失败索引.
 
-[options.py](options.py) 管理预算和传输配置，[configuration.py](configuration.py) 读取默认 YAML 或调用方指定配置。逻辑调用默认最多 3 次，网络额外重试默认 2 次。输入和条件在本轮固定，更换标准或图片时创建新运行。
+[options.py](options.py) 管理预算和传输配置，[configuration.py](configuration.py) 读取默认 YAML 或调用方指定配置。独立评审默认最多 12 次逻辑调用，网络额外重试默认 2 次。启动环境配置为 GLM-5.3-Flash 时，评审单次输出默认 131,072 token，其余模型沿用 8,192。独立 CLI 或 Python 可显式覆盖。整体工作流的评审单次默认上限及剩余额度见[工作流预算](../optimization_workflow/README.md)。输入和条件在本轮固定，更换标准或图片时创建新运行。
+
+`run_review` 与 `run_workflow_review` 可通过关键字 `model` 注入调用方的模型。省略时使用当前模型配置。
 
 [工作流行为测试](../../../../tests/unit_tests/workflows/test_review.py)检查公开调用、交付、主动停止、图异常与发布失败。[实施记录](../../../../docs/work-items/independent-visual-review-implementation-20261117.md)维护进度，工程命令见[开发指南](../../../../docs/development.md)。
 [评审证据回归](../../../../tests/unit_tests/workflows/test_review_evidence.py)从公开入口核对测量入模、视图不足和完整视图中的实际缺项，并正式回读报告。
 
 工作流 V2 报告按未评项保存 `evidence_gaps`。程序核对共享画布、覆盖与成对采样，已有像素可补采时登记 `insufficient_crop_or_sample`；缺帧、缺上下文或位置无法核实时登记 `missing_context_or_frame`。同一候选的补采保留首次报告，冻结标准与原始 PNG 身份继续沿用。
+
+从整图标准派生局部试验时，参考框和候选框都完全位于目标区域内的人工采样会进入局部评审，沿用原标签和坐标。测量与参数优化按原始位深识别 PNG 的透明色键，再计算白底合成颜色。

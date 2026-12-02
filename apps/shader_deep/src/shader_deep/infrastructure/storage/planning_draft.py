@@ -29,9 +29,17 @@ class PlanningDraftStore(JsonDraftStore[ScenePlanningSubmission]):
             observations: 已捕获的固定全图观察.
             lock: 调用方共用的操作锁.
         """
+        self.diagnostics: dict[str, JsonValue] | None = None
 
         def validation(report: ScenePlanningSubmission) -> dict[str, JsonValue]:
             issues = diagnose_scene_planning(report, observations)
+            # 同一类断链可能遍及多处. 请求和终态各保留一个代表路径, 完整列表仍随保存工具回执返回.
+            examples: dict[str, JsonValue] = {}
+            for issue in issues:
+                if len(examples) == 4:  # noqa: PLR2004  # 固定上下文仅展示最多四类问题.
+                    break
+                examples.setdefault(issue.code, {"code": issue.code, "path": issue.path[:180], "message": issue.message[:240]})
+            self.diagnostics = {"issue_count": len(issues), "examples": list(examples.values())}
             return {"valid": not issues, "issues": [issue.model_dump(mode="json") for issue in issues]}
 
         super().__init__(run_dir, filename="planning.json", model_type=ScenePlanningSubmission, validation=validation, lock=lock)

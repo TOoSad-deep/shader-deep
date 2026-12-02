@@ -23,6 +23,7 @@ from shader_deep.infrastructure.storage.observation_package import (
 from shader_deep.infrastructure.storage.planning_inputs import reference_size
 from shader_deep.infrastructure.storage.snapshots import write_snapshot
 from shader_deep.workflows.analysis.pipeline import execute_scene_analysis
+from shader_deep.workflows.configuration import load_analysis_options
 from shader_deep.workflows.options import AnalysisOptions, observation_option_diagnostics, validate_observation_options
 from shader_deep.workflows.outcomes import AnalysisOutcome
 
@@ -170,7 +171,7 @@ def run_analysis_task(
         ValueError: 任务、配置、原图或模型配置无效.
         OSError: 必需文件或最终诊断无法读写.
     """
-    options = options or AnalysisOptions()
+    options = options or load_analysis_options()
     task = _validate_task(state, task_id, options)
     target = state["targets"][task.target_version]
     root = asset_root if asset_root is not None else Path.cwd()

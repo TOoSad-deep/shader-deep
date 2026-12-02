@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <link rel="icon" href="data:,">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="shader-token" content="__TOKEN__">
+  <meta name="color-scheme" content="dark">
+  <title>Shader Deep Studio · 本地工作台</title>
+  <link rel="stylesheet" href="/studio.css">
+  <link rel="stylesheet" href="/studio-workspace.css">
+  <link rel="stylesheet" href="/bench-workspace.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-left">
+      <button type="button" class="brand" data-nav="studio" aria-label="返回 Shader Deep 工作台">
+        <span class="brand-mark" aria-hidden="true">S</span>
+        <span class="brand-name">Shader Deep</span>
+        <span class="brand-tag">STUDIO v2</span>
+      </button>
+      <nav class="primary-nav" aria-label="主工作区">
+        <button type="button" class="nav-tab" data-nav="studio" aria-current="page">
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true"><rect x="1.5" y="2" width="4" height="12" rx="1" stroke="currentColor" stroke-width="1.3"/><rect x="7" y="2" width="7.5" height="7" rx="1" stroke="currentColor" stroke-width="1.3"/><rect x="7" y="10.5" width="7.5" height="3.5" rx="1" stroke="currentColor" stroke-width="1.3"/></svg>
+          <span>工作台</span>
+          <span class="nav-badge" id="nav-pending-badge" hidden>0</span>
+        </button>
+        <button type="button" class="nav-tab" data-nav="canvas">
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true"><circle cx="3.5" cy="4.5" r="2" stroke="currentColor" stroke-width="1.3"/><circle cx="12.5" cy="4.5" r="2" stroke="currentColor" stroke-width="1.3"/><circle cx="8" cy="12" r="2" stroke="currentColor" stroke-width="1.3"/><path d="M5.3 5.2L10.6 4.7M4.7 6.2L6.8 10.3M11.3 6.2L9.2 10.3" stroke="currentColor" stroke-width="1.2"/></svg>
+          <span>自由画布</span>
+        </button>
+        <button type="button" class="nav-tab" data-nav="bench">
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true"><rect x="1.5" y="1.5" width="5.5" height="5.5" rx="1" stroke="currentColor" stroke-width="1.3"/><rect x="9" y="1.5" width="5.5" height="5.5" rx="1" stroke="currentColor" stroke-width="1.3"/><rect x="1.5" y="9" width="5.5" height="5.5" rx="1" stroke="currentColor" stroke-width="1.3"/><rect x="9" y="9" width="5.5" height="5.5" rx="1" stroke="currentColor" stroke-width="1.3"/></svg>
+          <span>评测中心</span>
+        </button>
+        <button type="button" class="nav-tab" data-nav="lab">
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M5.5 4.5L2 8l3.5 3.5M10.5 4.5L14 8l-3.5 3.5M9 2.5L7 13.5" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          <span>GLSL 沙盒</span>
+        </button>
+      </nav>
+    </div>
+
+    <div class="topbar-right">
+      <button type="button" class="icon-btn" id="open-shortcuts" title="键盘快捷键 (?)" aria-label="查看键盘快捷键">?</button>
+      <button type="button" class="btn primary sm" id="open-new-run">
+        <span aria-hidden="true">＋</span> 新建运行
+      </button>
+      <button type="button" class="env-trigger" id="env-trigger" popovertarget="env-popover">
+        <span class="status-dot" aria-hidden="true"></span>
+        <span class="env-trigger-text">连接本地服务中</span>
+      </button>
+    </div>
+  </header>
+
+  <!-- 顶栏只读环境与模型状态 Popover（遵循 Popover API + CSS Anchor Positioning 渐进增强） -->
+  <div id="env-popover" popover="auto" class="env-popover" aria-label="本地环境与模型状态">
+    <div class="popover-head"><strong>本地运行环境</strong><span class="tiny mono" id="env-origin"></span></div>
+    <dl class="env-list">
+      <div><dt>模型配置</dt><dd id="env-model">读取中</dd></div>
+      <div><dt>追踪开关</dt><dd id="env-tracing">读取中</dd></div>
+      <div><dt>工作台任务</dt><dd id="env-jobs">读取中</dd></div>
+      <div><dt>制品目录</dt><dd id="env-output" class="mono">读取中</dd></div>
+    </dl>
+    <div class="popover-foot"><a class="text-btn" href="/classic">打开经典工作台 ↗</a></div>
+  </div>
+  <div id="connection-error" role="alert" hidden></div>
+
+  <!-- 四个一级工作区容器（常驻 DOM，切换不销毁画布拓扑与 WebGL2 上下文） -->
+  <main class="app-main" id="app-main">
+    <section class="view-panel" id="view-studio" data-view="studio"></section>
+    <section class="view-panel" id="view-canvas" data-view="canvas" hidden></section>
+    <section class="view-panel" id="view-bench" data-view="bench" hidden></section>
+    <section class="view-panel" id="view-lab" data-view="lab" hidden></section>
+  </main>
+
+  <!-- 全局新建运行模态抽屉（closedby="any" + 兼容降级） -->
+  <dialog id="new-run-dialog" class="drawer-dialog" closedby="any" aria-labelledby="new-run-title">
+    <div class="dialog-shell" id="new-run-shell"></div>
+  </dialog>
+
+  <!-- 键盘快捷键说明弹窗 -->
+  <dialog id="shortcuts-dialog" class="modal-dialog" closedby="any" aria-labelledby="shortcuts-dialog-title" style="width:min(520px,92vw)">
+    <header class="dialog-head">
+      <div>
+        <div class="tiny mono">KEYBOARD SHORTCUTS</div>
+        <h2 id="shortcuts-dialog-title">工作台全局快捷键</h2>
+      </div>
+      <button type="button" class="icon-btn" id="shortcuts-dialog-close" aria-label="关闭快捷键说明">×</button>
+    </header>
+    <div class="dialog-body">
+      <div class="shortcuts-grid">
+        <div><kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd> <kbd>4</kbd><span>在工作台或沙盒切换图像对比模式</span></div>
+        <div><kbd>B</kbd><span>切换工作台或沙盒的图像底板</span></div>
+        <div><kbd>[</kbd> / <kbd>]</kbd><span>查看上一个或下一个运行阶段</span></div>
+        <div><kbd>D</kbd><span>调整工作台制品抽屉高度</span></div>
+        <div><kbd>J</kbd> / <kbd>K</kbd><span>切换连续审阅队列中的题目</span></div>
+        <div><kbd>Del</kbd> / <kbd>⌫</kbd><span>删除画布中选中的节点或连线</span></div>
+        <div><kbd>N</kbd><span>打开「新建运行」抽屉</span></div>
+        <div><kbd>?</kbd><span>打开 / 关闭本快捷键面板</span></div>
+        <div><kbd>Esc</kbd><span>关闭当前抽屉、弹窗或环境状态卡</span></div>
+      </div>
+    </div>
+  </dialog>
+
+  <div class="toast-region" id="toast-region" aria-live="polite"></div>
+
+  <noscript><p class="noscript-note">请启用 JavaScript 以使用 Shader Deep Studio 工作台。</p></noscript>
+
+  <script src="/studio-live.js"></script>
+  <script src="/studio-inspector.js"></script>
+  <script src="/studio-gates.js"></script>
+  <script src="/studio-view.js"></script>
+  <script src="/webgl-lab.js"></script>
+  <script src="/canvas-view.js"></script>
+  <script src="/bench-view.js"></script>
+  <script src="/new-run-drawer.js"></script>
+  <script src="/studio-app.js"></script>
+</body>
+</html>

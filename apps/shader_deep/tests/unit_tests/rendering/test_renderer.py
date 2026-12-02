@@ -54,6 +54,14 @@ class RendererInputTests(TestCase):
 
 
 class OptimizationSessionTests(TestCase):
+    def test_invalid_output_sizes_fail_before_readback(self) -> None:
+        renderer, page = WebGL2Renderer(), Mock(spec=Page)
+        page.evaluate.return_value = {"ok": True, "value": None}
+        with patch.object(renderer, "_page", page), renderer.optimization_session(SHADER, 10, 10, 0.0, uniforms={}) as session:
+            for sizes in ([], [(5,)], [(True, 1)], [(2.5, 1)], [(0, 2)], [(6, 2)], [(1, 7)]):
+                with self.subTest(sizes=sizes), self.assertRaisesRegex(ValueError, "output size"):
+                    session.read_regions({}, [(1, 2, 6, 8)], output_sizes=sizes)
+
     def test_primary_browser_error_survives_cleanup_error(self) -> None:
         renderer, page = WebGL2Renderer(), Mock(spec=Page)
         page.evaluate.side_effect = [{"ok": True, "value": None}, PlaywrightError("draw crashed"), PlaywrightError("cleanup crashed")]

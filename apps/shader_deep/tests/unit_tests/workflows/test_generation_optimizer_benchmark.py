@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import json
 import tempfile
 import unittest
@@ -15,9 +16,11 @@ from PIL import Image
 from scripts import benchmark_generation_optimizer as benchmark
 from shader_deep.domain.blackboard import add_candidate
 from shader_deep.domain.tasks import CandidateRecord
+from shader_deep.domain.visual_review import PixelRegion
 from shader_deep.infrastructure.storage.artifacts import save_run
 from shader_deep.infrastructure.storage.snapshots import write_snapshot
 from tests.unit_tests.fixtures._planning_fixture import planning_report
+from tests.unit_tests.fixtures._review_fixture import transparent_gray2_png
 
 if TYPE_CHECKING:
     from shader_deep.agents.generation.options import GenerationOptions
@@ -26,6 +29,19 @@ if TYPE_CHECKING:
 
 
 class GenerationOptimizerBenchmarkTests(unittest.TestCase):
+    def test_selected_roi_score_uses_the_gray2_transparency_key(self) -> None:
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        case = replace(
+            benchmark._case(str(planning_report(root / "source")), "S1", "full"),
+            reference=transparent_gray2_png(),
+            size=(4, 1),
+            region=PixelRegion(left=1, top=0, right=2, bottom=1),
+        )
+        for alpha, expected in ((0, 0.0), (255, 0.75)):
+            with self.subTest(alpha=alpha), Image.new("RGBA", case.size, (85, 85, 85, alpha)) as rendered, io.BytesIO() as stream:
+                rendered.save(stream, format="PNG")
+                self.assertEqual(benchmark._error(case, stream.getvalue()), expected)
+
     def test_equal_inputs_and_budgets_actual_selected_roi_and_missing_usage(self) -> None:
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         packages = [planning_report(root / str(i), color=(10, 20, value, 255)) for i, value in enumerate((30, 48))]

@@ -1,0 +1,64 @@
+{
+  "tasks": [
+    {
+      "id": "T-C3-04",
+      "asset_id": "C3-04",
+      "primary_category": "C3",
+      "secondary_tags": [],
+      "complexity": "S1",
+      "eval_mode": "appearance",
+      "generation_prompt": "使用单 Pass GLSL 复现黑白木纹状扭曲条带图案, 准确还原条带的频谱密度、黑白对比以及绕过扭曲涡眼时的弯曲走向与间距变化.",
+      "eval_times": [0.0],
+      "acceptance": {
+        "review_scope": "scene",
+        "focus": "观察黑白纹路绕过涡眼时的转弯和间距变化.",
+        "must_have_checks": [
+          "黑白条带的整体尺度、对比度与弯曲流向接近参考",
+          "涡眼附近的条带转向自然连续, 不退化为规则直条纹或杂乱雪花噪点"
+        ],
+        "excluded_checks": [],
+        "focus_dimensions": ["surface", "shape", "color"]
+      }
+    },
+    {
+      "id": "T-C3-07",
+      "asset_id": "C3-07",
+      "primary_category": "C3",
+      "secondary_tags": ["C1"],
+      "complexity": "S2",
+      "eval_mode": "appearance",
+      "generation_prompt": "使用单 Pass GLSL 复现蓝灰色域扭曲云团效果, 兼顾大尺度深蓝灰云块的宏观轮廓与叠加其上的浅色扭曲雾脉细纹.",
+      "eval_times": [0.0],
+      "acceptance": {
+        "review_scope": "scene",
+        "focus": "沿深色大云块追踪浅色雾脉, 分别比较宏观轮廓与细纹.",
+        "must_have_checks": [
+          "蓝灰整体色调与大尺度明暗云块分布符合参考",
+          "域扭曲形成的多尺度流动雾脉层次清晰, 不糊成均匀噪声"
+        ],
+        "excluded_checks": [],
+        "focus_dimensions": ["color", "surface"]
+      }
+    },
+    {
+      "id": "T-C3-12",
+      "asset_id": "C3-12",
+      "primary_category": "C3",
+      "secondary_tags": ["C1"],
+      "complexity": "S2",
+      "eval_mode": "appearance",
+      "generation_prompt": "使用单 Pass GLSL 复现弥散色带上的细颗粒渐变壁纸, 同时保留宏观色彩分布与明暗交界处可控尺度的细颗粒纹理质感.",
+      "eval_times": [0.0],
+      "acceptance": {
+        "review_scope": "scene",
+        "focus": "固定在明暗交界处比较颗粒尺度和覆盖范围, 同时保留宏观渐变.",
+        "must_have_checks": [
+          "宏观色带的色相、位置与明暗层次保持一致",
+          "明暗交界与过渡区域具备均匀细颗粒质感, 颗粒尺度不过粗也未完全消失"
+        ],
+        "excluded_checks": [],
+        "focus_dimensions": ["color", "surface"]
+      }
+    }
+  ]
+}

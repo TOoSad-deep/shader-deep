@@ -2,20 +2,34 @@
 
 from __future__ import annotations
 
+import fcntl
 import hmac
 import json
 import secrets
+from contextlib import ExitStack
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from typing import Literal
 from urllib.parse import unquote, urlsplit
 
-from pydantic import ValidationError
+from langsmith.utils import tracing_is_enabled
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from shader_deep.domain.visual_review import ReviewValidationError
+from shader_deep.infrastructure.llm.client import model_configuration_status
+from shader_deep.web.bench import Bench
+from shader_deep.web.canvas import CanvasRuns
 from shader_deep.web.jobs import ANALYSIS_PERSPECTIVES_MIGRATION, Jobs, Submission
 
 ASSETS = Path(__file__).parent / "assets"
-MAX_BODY = 17 * 1024 * 1024
+STATIC_TYPES = {".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8"}
+MAX_BODY = 34 * 1024 * 1024
+
+
+class _CanvasImport(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    port: Literal["obs", "plan"]
+    client_request_id: str = Field(default="", max_length=128)
 
 
 def _validation_message(error: ValidationError) -> str:
@@ -35,6 +49,10 @@ def _validation_message(error: ValidationError) -> str:
     for issue in issues:
         if issue["loc"] == () and issue["type"] == "value_error" and str(issue.get("ctx", {}).get("error", "")) == ANALYSIS_PERSPECTIVES_MIGRATION:
             return ANALYSIS_PERSPECTIVES_MIGRATION
+    if issues and error.title != "Submission":
+        issue = issues[0]
+        field = ".".join(map(str, issue["loc"]))[:100] or "请求"
+        return f"{field} · {issue['msg'][:240]}"
     return "参数无效, 请检查图片、要求和数值范围"
 
 
@@ -43,15 +61,39 @@ class LocalServer(ThreadingHTTPServer):
 
     def __init__(self, port: int, directory: Path) -> None:
         """绑定本机端口, 输出制品只写入明确目录."""
-        self.jobs = Jobs(directory)
-        self.token = secrets.token_urlsafe(32)
-        super().__init__(("127.0.0.1", port), Handler)
-        self.origin = f"http://127.0.0.1:{self.server_port}"
+        super().__init__(("127.0.0.1", port), Handler, bind_and_activate=False)
+        self._resources = ExitStack()
+        self._resources.callback(super().server_close)
+        try:
+            self.server_bind()
+            self.origin = f"http://127.0.0.1:{self.server_port}"
+            self.token = secrets.token_urlsafe(32)
+            self.directory = directory.resolve()
+            self._lock_directory()
+            self.jobs = Jobs(self.directory)
+            self._resources.callback(self.jobs.close)
+            self.canvas = CanvasRuns(self.directory / "canvas")
+            self._resources.callback(self.canvas.close)
+            self.bench = Bench(self.jobs)
+            self._resources.callback(self.bench.close)
+            self.server_activate()
+        except BaseException:
+            self.server_close()
+            raise
+
+    def _lock_directory(self) -> None:
+        """同一输出目录仅由一个服务调度或恢复任务."""
+        self.directory.mkdir(parents=True, exist_ok=True)
+        lock = self._resources.enter_context((self.directory / ".studio.lock").open("a"))
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as error:
+            msg = f"另一个工作台正在使用此输出目录: {self.directory}"
+            raise OSError(msg) from error
 
     def server_close(self) -> None:
-        """关闭服务并回收任务子进程."""
-        self.jobs.close()
-        super().server_close()
+        """依次停止派发、回收工作进程、关闭监听并释放目录锁."""
+        self._resources.close()
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -73,9 +115,17 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
-        self.send_header("Content-Security-Policy", "default-src 'self'; img-src 'self' blob: data:; object-src 'none'; frame-ancestors 'none'")
-        self.end_headers()
-        self.wfile.write(body)
+        self.send_header(
+            "Content-Security-Policy",
+            "default-src 'self'; script-src 'self'; style-src 'self'; style-src-attr 'unsafe-inline'; "
+            "img-src 'self' blob: data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'",
+        )
+        try:
+            self.end_headers()
+            self.wfile.write(body)
+        except (BrokenPipeError, ConnectionResetError):
+            # 页面刷新或关闭会取消进行中的轮询, 此时没有连接可接收另一份错误响应.
+            self.close_connection = True
 
     def _json(self, status: int, value: object) -> None:
         self._send(status, json.dumps(value, ensure_ascii=False).encode(), "application/json; charset=utf-8")
@@ -90,34 +140,71 @@ class Handler(BaseHTTPRequestHandler):
             return
         try:
             self._get(unquote(urlsplit(self.path).path))
-        except (KeyError, OSError, ValueError):
+        except (KeyError, OSError):
             self._json(404, {"error": "页面、任务或文件不存在"})
+        except ValueError as error:
+            self._json(404, {"error": str(error)})
 
     def _get(self, path: str) -> None:
-        if path == "/":
-            page = (ASSETS / "index.html").read_text(encoding="utf-8").replace("__TOKEN__", self.server.token)
+        if path in {"/", "/studio-v2.html", "/classic"}:
+            filename = "index.html" if path == "/classic" else "studio.html"
+            page = (ASSETS / filename).read_text(encoding="utf-8").replace("__TOKEN__", self.server.token)
             self._send(200, page.encode(), "text/html; charset=utf-8")
-        elif path in {"/app.js", "/style.css"}:
-            self._send(200, (ASSETS / path[1:]).read_bytes(), "text/javascript" if path.endswith(".js") else "text/css")
-        elif path == "/api/jobs":
-            with self.server.jobs.lock:
-                self._json(200, [job.snapshot() for job in reversed(list(self.server.jobs.items.values()))])
-        elif path.startswith("/files/"):
-            _, _, identity, relative = path.split("/", 3)
-            file = self.server.jobs.items[identity].file(relative)
-            content = "image/png" if file.suffix == ".png" else "text/plain; charset=utf-8"
-            self._send(200, file.read_bytes(), content)
-        else:
-            self._json(404, {"error": "页面不存在"})
+            return
+        if path.count("/") == 1 and Path(path).suffix in STATIC_TYPES:
+            asset = ASSETS / path[1:]
+            self._send(200, asset.read_bytes(), STATIC_TYPES[asset.suffix])
+            return
+        match path.split("/")[1:]:
+            case ["api", "environment"]:
+                self._json(200, {"model": model_configuration_status(), "tracing": bool(tracing_is_enabled()), "output": str(self.server.directory)})
+            case ["api", "jobs"]:
+                with self.server.jobs.lock:
+                    records = [job.snapshot() for job in reversed(self.server.jobs.items.values())]
+                self._json(200, records)
+            case ["files", identity, *parts] if parts:
+                self._artifact(self.server.jobs.items[identity].file("/".join(parts)))
+            case ["api", "canvas", "runs"]:
+                self._json(200, self.server.canvas.list_runs())
+            case ["api", "canvas", "runs", identity]:
+                self._json(200, self.server.canvas.snapshot(identity))
+            case ["canvas-files", identity, node, port]:
+                self._artifact(self.server.canvas.file(identity, node, port))
+            case ["api", "bench", *resource]:
+                self._bench_get(resource)
+            case _:
+                self._json(404, {"error": "页面不存在"})
+
+    def _bench_get(self, resource: list[str]) -> None:
+        match resource:
+            case ["catalog"]:
+                self._json(200, self.server.bench.catalog())
+            case ["batches"]:
+                self._json(200, self.server.bench.batches())
+            case ["reference", task]:
+                self._send(200, self.server.bench.reference(task), "image/png")
+            case ["reference", task, index] if index.isdecimal():
+                self._send(200, self.server.bench.reference(task, int(index)), "image/png")
+            case ["reference", task, "probe", index] if index.isdecimal():
+                self._send(200, self.server.bench.probe(task, int(index)), "image/png")
+            case _:
+                self._json(404, {"error": "页面不存在"})
+
+    def _artifact(self, path: Path) -> None:
+        content = "image/png" if path.suffix == ".png" else "text/plain; charset=utf-8"
+        self._send(200, path.read_bytes(), content)
 
     def do_POST(self) -> None:
         """要求页面令牌与同源请求后, 才能启动或停止任务."""
         token = self.headers.get("X-Shader-Token", "")
-        if not self._allowed() or self.headers.get("Origin") != self.server.origin or not hmac.compare_digest(token, self.server.token):
+        if not self._allowed() or self.headers.get("Origin") != self.server.origin:
             self._json(403, {"error": "页面会话已失效, 请刷新页面"})
             return
+        if not hmac.compare_digest(token, self.server.token):
+            self._json(403, {"code": "stale_session", "error": "页面会话已失效, 请刷新页面"})
+            return
         try:
-            self._post()
+            self._post(self._request_body())
         except ValidationError as error:
             self._json(400, {"error": _validation_message(error)})
         except (ValueError, KeyError) as exc:
@@ -125,21 +212,39 @@ class Handler(BaseHTTPRequestHandler):
         except OSError:
             self._json(500, {"error": "本地文件或进程启动失败, 请检查输出目录权限"})
 
-    def _post(self) -> None:
+    def _request_body(self) -> bytes:
         length = int(self.headers.get("Content-Length", "0"))
         if not 0 < length <= MAX_BODY or self.headers.get("Content-Type") != "application/json":
             msg = "请求格式错误或图片过大"
             raise ValueError(msg)
-        body = self.rfile.read(length)
-        if self.path == "/api/jobs":
-            job = self.server.jobs.start(Submission.model_validate_json(body))
-            self._json(201, {"id": job.identity})
-        elif self.path.startswith("/api/stop/"):
-            with self.server.jobs.lock:
-                self.server.jobs.items[self.path.removeprefix("/api/stop/")].stop()
-            self._json(200, {"ok": True})
-        elif self.path.startswith("/api/advance/"):
-            self.server.jobs.advance(self.path.removeprefix("/api/advance/"), body)
-            self._json(202, {"ok": True})
-        else:
-            self._json(404, {"error": "操作不存在"})
+        return self.rfile.read(length)
+
+    def _post(self, body: bytes) -> None:
+        match urlsplit(self.path).path.split("/")[1:]:
+            case ["api", "jobs"]:
+                job = self.server.jobs.start(Submission.model_validate_json(body))
+                self._json(201, {"id": job.identity})
+            case ["api", "stop", identity]:
+                with self.server.jobs.lock:
+                    self.server.jobs.items[identity].stop()
+                self._json(200, {"ok": True})
+            case ["api", "advance", identity]:
+                self.server.jobs.advance(identity, body)
+                self._json(202, {"ok": True})
+            case ["api", "canvas", "runs"]:
+                self._json(201, self.server.canvas.start(body))
+            case ["api", "canvas", "runs", identity, "stop"]:
+                self._json(200, self.server.canvas.stop(identity))
+            case ["api", "canvas", "runs", identity, "nodes", node, "import"]:
+                request = _CanvasImport.model_validate_json(body)
+                package = self.server.canvas.package(identity, node, request.port)
+                job = self.server.jobs.import_directory(package, name=f"{identity}/{node}", client_request_id=request.client_request_id)
+                self._json(201, {"id": job.identity})
+            case ["api", "bench", "batches"]:
+                self._json(201, self.server.bench.start(body))
+            case ["api", "bench", "batches", identity, "grade"]:
+                self._json(200, self.server.bench.grade(identity, body))
+            case ["api", "bench", "batches", identity, "stop"]:
+                self._json(200, self.server.bench.stop(identity))
+            case _:
+                self._json(404, {"error": "操作不存在"})

@@ -21,7 +21,7 @@ from shader_deep.domain.generation import GenerationBinding
 from shader_deep.domain.tasks import BlackboardState, CandidateRecord, ResultRecord, TargetRecord, TaskRecord
 from shader_deep.infrastructure.storage.generation_inputs import CapturedBaseline, CapturedGenerationInputs
 
-PNG = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/lXkAAAAASUVORK5CYII=")
+PNG = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=")
 BASE_CODE = "void mainImage(out vec4 c, in vec2 p) { c = vec4(0.25); }"
 
 

@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import re
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, TypeVar
 
@@ -15,6 +15,7 @@ from pydantic import ValidationError
 from shader_deep.agents.generation.options import GenerationOptions
 from shader_deep.domain.visual_review import DIMENSION_IDS, BoundReviewCriteria, ReviewRequest
 from shader_deep.infrastructure.llm.budget import RequestBudget, TokenBalance, meter_requests, workflow_model
+from shader_deep.infrastructure.llm.client import workflow_role_output_limit
 from shader_deep.infrastructure.storage.artifacts import create_run_directory
 from shader_deep.infrastructure.storage.observation_package import read_observation_package
 from shader_deep.infrastructure.storage.planning_inputs import OBSERVATION_CONTENT_FILES, capture_planning_source, content_sha256, package_asset
@@ -22,14 +23,14 @@ from shader_deep.infrastructure.storage.planning_package import read_planning_pa
 from shader_deep.infrastructure.storage.snapshots import write_snapshot
 from shader_deep.workflows.analysis.contracts import AnalysisRevision
 from shader_deep.workflows.analysis.entry import run_analysis
+from shader_deep.workflows.configuration import load_analysis_options
 from shader_deep.workflows.optimization_workflow.contracts import ObservationCascade
 from shader_deep.workflows.optimization_workflow.storage import _asset, _fingerprint, _relative, _save, _trace
-from shader_deep.workflows.options import AnalysisOptions
 from shader_deep.workflows.planning.cascade import PlanningRevision, observation_impact
 from shader_deep.workflows.planning.entry import run_planning
 from shader_deep.workflows.planning.options import PlanningOptions
 from shader_deep.workflows.planning.review_criteria import InvalidCriteriaOutputError, draft_scene_review_criteria
-from shader_deep.workflows.review import freeze_workflow_review
+from shader_deep.workflows.review import ReviewOptions, freeze_workflow_review
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -44,7 +45,6 @@ if TYPE_CHECKING:
     from shader_deep.workflows.outcomes import AnalysisOutcome
 
 _T = TypeVar("_T")
-_ANALYSIS_CALLS = 20
 _PLANNING_CALLS = 20
 
 
@@ -103,9 +103,14 @@ class _Context:
             max_attempts=attempts,
             max_model_calls=calls,
             output_dir=self.directory / "generation",
+            visual_memory=state.visual_memory,
             optimize_parameters=True,
             vista_root=self.directory / "vista" if state.vista_reference_record is not None else None,
         )
+
+    def review_options(self, *, calls: int, output_dir: Path | None = None) -> ReviewOptions:
+        options = ReviewOptions(max_model_calls=calls, output_dir=output_dir)
+        return replace(options, max_output_tokens=workflow_role_output_limit(options.max_output_tokens, self.model))
 
     def budget(self) -> RequestBudget:
         s = self.state
@@ -195,23 +200,56 @@ def _observation_records(observations: SceneObservations) -> dict[str, str]:
     return {item.id: item.model_dump_json() for group in (observations.elements, observations.features, observations.relations) for item in group}
 
 
+def _has_remaining_budget(state: WorkflowState) -> bool:
+    return (
+        not state.budget_stop
+        and state.remaining_model_calls > 0
+        and state.remaining_output_tokens > 0
+        and (state.remaining_total_tokens is None or state.remaining_total_tokens >= (state.model_context_tokens or 1))
+    )
+
+
 def _observe(context: _Context, revision: ObservationRevisionRequest | None) -> bool:
+    options = load_analysis_options()
     prior_path = context.state.observation_path
     previous = None if revision is None else AnalysisRevision(observation_dir=context.asset(prior_path), request=revision)
     outcome = context.invoke(
         "analysis",
-        _ANALYSIS_CALLS,
+        options.max_model_calls,
         lambda calls: run_analysis(
             context.reference(),
             context.state.request,
-            options=AnalysisOptions(max_model_calls=calls, output_dir=context.directory / "analysis"),
+            options=replace(
+                options,
+                max_model_calls=calls,
+                max_output_tokens=workflow_role_output_limit(options.max_output_tokens, context.model),
+                output_dir=context.directory / "analysis",
+            ),
             revision=previous,
             model=context.model,
         ),
         _analysis_calls,
     )
     if outcome.report_dir is None:
-        context.update(phase="blocked", reason=f"Analysis ended {outcome.stop_reason}; see {_relative(context.directory, outcome.run_dir)}")
+        location = _relative(context.directory, outcome.run_dir)
+        result = json.loads((outcome.run_dir / "result.json").read_bytes())
+        reason = f"Analysis ended {outcome.stop_reason}; see {location}"
+        if result.get("error") == "ValueError: Analysis response reached output limit; no tools executed":
+            reason = f"观察模型的单次回复达到输出上限。本条回复没有执行工具。运行记录 {location}"
+        error_type = str(result.get("error") or "").partition(":")[0]
+        chain = (result.get("execution") or {}).get("transport_failure_chain") or []
+        connection_failed = bool(chain) or error_type in {"APIConnectionError", "OpenAIConnectionError", "APITimeoutError", "OpenAITimeoutError"}
+        retryable = (
+            connection_failed and prior_path is None and revision is None and context.state.round == 0 and _has_remaining_budget(context.state)
+        )
+        if connection_failed:
+            detail = " → ".join(chain) if chain else error_type
+            reason = f"观察阶段的模型请求未成功 ({detail})。运行记录 {location}"
+            if retryable:
+                reason += "。请检查连接或服务状态后重试观察。"
+            elif not _has_remaining_budget(context.state):
+                reason += "。剩余预算不足以再次请求模型。"
+        context.update(phase="gate_a" if retryable else "blocked", reason=reason, observation_retry_available=retryable)
         return False
     location = _relative(context.directory, outcome.report_dir)
     _, observations = read_observation_package(outcome.report_dir)
@@ -219,6 +257,7 @@ def _observe(context: _Context, revision: ObservationRevisionRequest | None) -> 
     after = _observation_records(observations)
     changed = tuple(sorted(ref for ref in before.keys() | after.keys() if before.get(ref) != after.get(ref)))
     context.update(
+        observation_retry_available=False,
         observation_path=location,
         observation_versions=(*context.state.observation_versions, location),
         changed_observation_ids=changed,
@@ -314,10 +353,19 @@ def _plan(context: _Context, feedback: tuple[str, ...] = (), revision: PlanningR
         return
     stopped = outcome.report_dir is None and outcome.observation_revision_request is None
     reason = outcome.error
+    truncated = reason == "ValueError: Planning response reached output limit; no tools executed"
+    state = context.state
+    retryable = stopped and (truncated or reason == "model_call_limit") and state.round == 0 and state.max_rounds > 1 and _has_remaining_budget(state)
+    if stopped and truncated:
+        remaining = context.state.remaining_output_tokens
+        location = _relative(context.directory, outcome.run_dir)
+        reason = f"规划模型的单次回复达到输出上限。本条回复没有执行工具。全局剩余可分配输出额度 {remaining} token。运行记录 {location}"
     if stopped and not reason:
         reason = f"Planning ended {outcome.stop_reason}; see {_relative(context.directory, outcome.run_dir)}"
+    if retryable:
+        reason = f"规划未发布方案 ({reason})。可在本轮观察包上重新规划, 使用原任务剩余额度。"
     context.update(
-        phase="blocked" if stopped else "gate_a",
+        phase="blocked" if stopped and not retryable else "gate_a",
         planning_path=_relative(context.directory, outcome.report_dir) if outcome.report_dir is not None else None,
         observation_revision_request=outcome.observation_revision_request,
         reason=reason,
@@ -336,7 +384,7 @@ def _prepare_criteria(
         return
     draft = (
         previous
-        if previous is not None and not affected
+        if previous is not None and not affected and redraft_reason is None
         else context.invoke(
             "criteria",
             1,
@@ -356,7 +404,7 @@ def _prepare_criteria(
     if context.state.phase == "blocked" or redraft_reason is not None:
         context.update(criteria_path=_relative(context.directory, path), phase="gate_a", reason=None)
     else:
-        context.update(criteria_path=_relative(context.directory, path))
+        context.update(criteria_path=_relative(context.directory, path), reason=None)
     if redraft_reason is not None:
         _trace(context.state, "criteria_redrafted", previous_draft=prior_path, new_draft=context.state.criteria_path, reason=redraft_reason)
 
@@ -376,24 +424,33 @@ def _criteria_failed(state: WorkflowState) -> bool:
     try:
         path = _asset(Path(state.directory), "workflow-trace.jsonl")
         with path.open(encoding="utf-8") as stream:
-            failure, stop = (json.loads(line) for line in deque(stream, maxlen=2))
+            rows = (json.loads(line) for line in stream)
+            tail = deque((row for row in rows if isinstance(row, dict) and row.get("event") != "gate_submitted"), maxlen=2)
     except (OSError, ValueError):
         return False
-    if not isinstance(failure, dict) or not isinstance(stop, dict):
+    if not tail:
         return False
+    stop = tail[-1]
+    if state.phase == "blocked":
+        if len(tail) != tail.maxlen or (stop.get("event"), stop.get("phase"), stop.get("revision")) != ("state", "blocked", state.revision):
+            return False
+        failure = tail[0]
+    else:
+        failure = stop
+    return _matching_criteria_failure(state, failure)
+
+
+def _matching_criteria_failure(state: WorkflowState, failure: dict[str, object]) -> bool:
     error = failure.get("error")
+    if not isinstance(error, str) or state.reason != f"criteria: {error}":
+        return False
     invalid_output = failure.get("invalid_output")
     return bool(
-        isinstance(error, str)
-        and stop.get("event") == "state"
-        and stop.get("phase") == "blocked"
-        and stop.get("revision") == state.revision
-        and failure.get("revision") == state.revision - 1
+        failure.get("revision") == state.revision - 1
         and failure.get("event") == "stage_error"
         and failure.get("stage") == "criteria"
         and failure.get("observation") == state.observation_path
         and failure.get("planning") == state.planning_path
-        and state.reason == f"criteria: {error}"
         and (
             invalid_output is True
             or (
@@ -407,10 +464,7 @@ def _criteria_failed(state: WorkflowState) -> bool:
 def _criteria_retry_ready(state: WorkflowState) -> bool:
     return not (
         state.phase not in {"gate_a", "blocked"}
-        or state.round
         or state.inflight
-        or state.candidates
-        or state.sketch_id
         or state.observation_revision_request
         or state.frozen_criteria_path
         or state.frozen_criteria_sha256
@@ -424,23 +478,24 @@ def _criteria_retry_ready(state: WorkflowState) -> bool:
 
 
 def _criteria_retry_available(state: WorkflowState) -> bool:
-    """供控制面与 Web 判断是否可请求首次草案重试或人工重拟."""
+    """供控制面与 Web 判断是否可重试草案整理或人工重拟."""
     if not _criteria_retry_ready(state):
         return False
-    if state.phase == "gate_a":
-        return state.criteria_path is not None
-    return state.criteria_path is None and _criteria_failed(state)
+    if state.criteria_path is not None:
+        return state.phase == "gate_a"
+    return _criteria_failed(state)
 
 
 def _require_criteria_retry(context: _Context, reason: str | None = None) -> None:
     state = context.state
-    if state.phase == "gate_a" and _criteria_retry_ready(state) and (reason is None or not state.criteria_path):
+    redraft = state.criteria_path is not None
+    if redraft and state.phase == "gate_a" and _criteria_retry_ready(state) and reason is None:
         msg = "Redrafting at Gate A requires a published unfrozen draft and an explicit reason"
         raise ValueError(msg)
-    if not _criteria_retry_available(state) or (state.phase == "blocked" and reason is not None):
-        msg = "Only an unfrozen first criteria draft blocked by invalid model output can be retried with remaining budget"
+    if not _criteria_retry_available(state) or (not redraft and reason is not None):
+        msg = "Only unfrozen criteria blocked by invalid model output can be retried with remaining budget"
         raise ValueError(msg)
-    if state.phase == "gate_a" and ((draft := _read_draft(context)).scope != "scene" or draft.requirements != state.request):
+    if redraft and ((draft := _read_draft(context)).scope != "scene" or draft.requirements != state.request):
         msg = "Redrafting requires the current unfrozen scene draft for this request"
         raise ValueError(msg)
     observation = context.asset(state.observation_path)
@@ -450,6 +505,20 @@ def _require_criteria_retry(context: _Context, reason: str | None = None) -> Non
     if manifest.reference.sha256 != state.reference_sha256 or digest != package.source.observation_sha256 or package.source.request != state.request:
         msg = "Criteria retry requires the original reference, observation and planning package for this request"
         raise ValueError(msg)
+
+
+def _resume_criteria(context: _Context, reason: str | None) -> None:
+    state = context.state
+    cascade = state.observation_cascades[-1] if state.observation_cascades else None
+    if cascade is None or cascade.observation_path != state.observation_path or (reason is not None and not cascade.affected_criteria_sources):
+        _prepare_criteria(context, redraft_reason=reason)
+        return
+    if state.criteria_path is not None:
+        previous = _read_draft(context)
+    else:
+        prior = _prior_material(context, cascade.previous_planning_path, cascade.previous_criteria_path, cascade.frozen_criteria_sha256)
+        previous = prior.criteria if prior is not None else None
+    _prepare_criteria(context, previous, cascade.affected_criteria_sources, redraft_reason=reason)
 
 
 def _upstream(

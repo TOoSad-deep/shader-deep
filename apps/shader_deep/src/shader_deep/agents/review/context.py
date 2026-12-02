@@ -28,7 +28,12 @@ def review_message(session: ReviewSession) -> HumanMessage:
                 "每张 PNG 对应标签所示的采集窗口。请按各自实际入画的范围描述参考和候选。"
                 "局部差异可以说明该项要求未满足; 窗口外的对象外形或场景状态仍须相应视图才能判断。"
             )
-        payload["answerable_checks"] = [item.model_dump(mode="json", exclude={"unassessed"}) for item in session.checks if not item.unassessed]
+        payload["answerable_checks"] = [item.model_dump(mode="json", exclude={"unassessed"}) for item in session.active_batch]
+        if session.intermediate_batch:
+            payload["batch_instructions"] = (
+                "本轮只对 answerable_checks 中的项目对照双图。每项写简短可核验的视觉依据, 调用一次 record_review_batch 保存全部本批答案。"
+                "其他维度将在后续请求中评审。"
+            )
         payload["answered_check_ids"] = [answer.check_id for answer in session.check_answers]
         payload["evidence_gap_notes"] = (
             "单项证据不足时填写 unassessed_reason 和 evidence_gap。"

@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from shader_deep.workflows.review.configuration import apply_review_overrides, load_review_options
 from shader_deep.workflows.review.options import ReviewOptions
@@ -20,6 +22,14 @@ class ReviewConfigurationTests(unittest.TestCase):
             self.assertEqual(options.output_dir, path.parent.resolve() / "reports")
             self.assertEqual(apply_review_overrides(options, {"max_model_calls": 2}).max_model_calls, 2)
             self.assertEqual(options.max_model_calls, 7)
+
+    def test_glm_output_limit_matches_model_and_explicit_lower_limits_win(self) -> None:
+        with patch.dict(os.environ, {"OPENROUTER_MODEL": "z-ai/glm-5.3-flash"}, clear=True):
+            self.assertEqual(ReviewOptions().max_output_tokens, 131_072)
+            self.assertEqual(load_review_options().max_output_tokens, 131_072)
+            self.assertEqual(ReviewOptions(max_output_tokens=2048).max_output_tokens, 2048)
+        with patch.dict(os.environ, {"MICU_MODEL": "other"}, clear=True):
+            self.assertEqual(load_review_options().max_output_tokens, 8192)
 
     def test_invalid_parameters_are_rejected_before_execution(self) -> None:
         for field, value in (

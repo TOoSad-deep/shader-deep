@@ -16,6 +16,8 @@ from shader_deep.workflows.generation import _run_session
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
+    from langchain_core.language_models import BaseChatModel
+
     from shader_deep.agents.generation.contracts import GenerationOutcome
     from shader_deep.agents.generation.options import GenerationOptions
     from shader_deep.domain.local_probe import LocalProbeBinding, VerifiedSnippet
@@ -91,6 +93,7 @@ def run_generation_from_planning(
     local_probe: LocalProbeBinding | None = None,
     revision_candidate: CandidateRecord | None = None,
     revision_guidance: str | None = None,
+    model: BaseChatModel | None = None,
 ) -> GenerationOutcome:
     """从正式规划包显式选择整图方案并执行有预算的生成.
 
@@ -103,6 +106,7 @@ def run_generation_from_planning(
         local_probe: 可选的局部试验绑定, 省略时运行整图.
         revision_candidate: 作为本次修改起点的历史已渲染候选.
         revision_guidance: 人工批准的修订靶点和保护要求.
+        model: 可选的生成模型, 省略时使用默认模型.
 
     Returns:
         实际候选、预览、来源及结束状态.
@@ -128,4 +132,5 @@ def run_generation_from_planning(
         prepared.inputs.options,
         run_dir=prepared.run_dir,
         inputs=prepared.inputs,
+        model=model,
     )

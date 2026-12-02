@@ -2,3 +2,5 @@
 !.env.example
 output/playwright/
 runs/
+benchmarks/*/runs/*
+!benchmarks/*/runs/.gitkeep

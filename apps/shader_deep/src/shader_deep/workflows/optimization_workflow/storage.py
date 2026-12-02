@@ -17,6 +17,7 @@ if TYPE_CHECKING:
     from collections.abc import Iterator
 
 WORKFLOW_FILE = "workflow.json"
+EXHAUSTED_AT_GATE = "Global model budget exhausted; archived available candidates and outstanding findings"
 
 
 def _fingerprint(path: Path) -> str:
@@ -65,6 +66,47 @@ def _trace(state: WorkflowState, event: str, **details: object) -> None:
     }
     with (Path(state.directory) / "workflow-trace.jsonl").open("a", encoding="utf-8") as log:
         log.write(json.dumps(row, ensure_ascii=False) + "\n")
+
+
+def _previous_gate(state: WorkflowState) -> dict[str, object]:
+    """依据归档前最后的状态确认门禁, 人工归档不可重新打开."""
+    rows = (Path(state.directory) / "workflow-trace.jsonl").read_text(encoding="utf-8").splitlines()
+    previous = {}
+    for line in reversed(rows):
+        row = json.loads(line)
+        if not isinstance(row, dict) or type(row.get("revision")) is not int:
+            return {}
+        if row["revision"] >= state.revision:
+            continue
+        if row.get("event") == "state" and row.get("phase") in {"blocked", "completed"}:
+            break
+        if row.get("event") == "gate_submitted":
+            return {} if row.get("action") == "archive" else previous
+        if not previous and row.get("phase") in {"gate_a", "gate_b"}:
+            previous = row
+    return previous
+
+
+def _budget_gate_from_history(state: WorkflowState) -> WorkflowState:
+    """旧版可能在正式评审已落盘后因额度用尽自动归档, 仅恢复有完整证据的人工门禁视图."""
+    if state.phase != "blocked" or state.delivery_path or not state.reason or not (state.review_only_gate or state.comparison_only_gate):
+        return state
+    if state.reason not in (state.budget_stop, EXHAUSTED_AT_GATE) and not state.reason.startswith("Global model-call budget exhausted before "):
+        return state
+    try:
+        before = _previous_gate(state)
+    except (OSError, ValueError):
+        return state
+    if (
+        before.get("phase") == "gate_b"
+        and state.review_only_gate
+        and state.current_candidate
+        and before.get("candidate") == state.current_candidate.id
+    ):
+        return state.model_copy(update={"phase": "gate_b"})
+    if before.get("phase") == "gate_a" and state.comparison_only_gate and before.get("criteria") == state.frozen_criteria_path:
+        return state.model_copy(update={"phase": "gate_a"})
+    return state
 
 
 def read_workflow(directory: Path) -> WorkflowState:

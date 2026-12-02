@@ -108,6 +108,40 @@ class WebJobsTests(TestCase):
         self.assertIsNone(job.details()["selected_candidate_id"])
         self.assertIn("candidate-001.png", json.dumps(job.snapshot()["files"]))
 
+    def test_inactive_workflow_polls_reuse_archives_until_state_or_log_changes(self) -> None:
+        job = self.job("workflow")
+        directory = job.root / "output" / "run-workflow"
+        directory.mkdir(parents=True)
+        record = directory / "workflow.json"
+        record.write_text('{"phase":"gate_a","revision":1}')
+        log = job.root / "stderr.log"
+        log.write_text("gate a")
+        first = job.snapshot()
+        with (
+            patch.object(Path, "rglob", side_effect=AssertionError("unchanged archives must not be listed again")),
+            patch("shader_deep.web.jobs._object", side_effect=AssertionError("unchanged state must not be decoded again")),
+        ):
+            self.assertEqual(job.snapshot(), first)
+
+        record.write_text('{"phase":"gate_b","revision":22,"current_candidate":{"render_record_path":"params.json"}}')
+        (directory / "params.json").write_text('{"parameter_specs":[{"name":"uRed"}]}')
+        second = job.snapshot()
+        self.assertEqual(second["status"], "gate_b")
+        self.assertEqual(second["workflow"], {"criteria_retry_available": False, "parameter_names": ["uRed"]})
+
+        (directory / "candidate.png").write_bytes(png_bytes())
+        log.write_text("gate b: candidate")
+        latest = job.snapshot()
+        self.assertEqual(latest["log"], "gate b: candidate")
+        self.assertIn("candidate.png", json.dumps(latest["files"]))
+
+    def test_active_workflow_polls_read_new_artifacts_even_before_next_checkpoint(self) -> None:
+        job = self.job("workflow", code=None)
+        self.assertEqual(job.snapshot()["status"], "running")
+        (job.root / "candidate.png").write_bytes(png_bytes())
+        self.assertIn("candidate.png", json.dumps(job.snapshot()["files"]))
+        job.process.poll.return_value = 0
+
     def test_download_rejects_traversal_and_external_symlinks(self) -> None:
         job = self.job()
         secret = self.root / "secret.txt"
@@ -184,6 +218,22 @@ class WebJobsTests(TestCase):
                     with patch("shader_deep.cli.analysis.run_analysis", return_value=outcome) as run, patch("sys.stdout"), patch("sys.stderr"):
                         self.assertEqual(analysis_main(), 0)
                     self.assertEqual(run.call_args.args[:2], (self.root / "reference.png", prompt))
+
+    def test_workflow_advanced_options_are_validated_and_passed_to_the_cli(self) -> None:
+        values = {"mode": "workflow", "prompt": "--help", "max_rounds": 2, "max_output_tokens": 1400, "time": -0.25}
+        for time_value in (-0.25, -1e-05):
+            request = Submission.model_validate({**values, "time": time_value})
+            command = _command(request, self.root, None)
+            with self.subTest(time=time_value), patch("sys.argv", command[3:]):
+                options = workflow_arguments()
+                self.assertEqual((options.max_rounds, options.max_output_tokens, options.time), (2, 1400, time_value))
+                self.assertEqual(options.request, request.prompt)
+        for field, invalid in (("max_rounds", 6), ("max_output_tokens", 0), ("time", float("inf")), ("time", "4")):
+            with self.subTest(field=field, invalid=invalid), self.assertRaises(ValidationError):
+                Submission.model_validate({**values, field: invalid})
+        default = _command(Submission(mode="workflow", prompt="生成"), self.root, None)
+        for flag in ("--max-rounds", "--max-output-tokens", "--time"):
+            self.assertNotIn(flag, default)
 
     def test_blocked_draft_can_retry_only_with_current_revision_and_invalid_output_trace(self) -> None:
         job = self.job("workflow", code=1)

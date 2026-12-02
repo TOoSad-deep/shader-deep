@@ -71,8 +71,8 @@ class ReviewGuard(AgentMiddleware[AgentState[object], None]):
     def _refusal(self, request: ToolCallRequest, *, aborted: bool = False) -> ToolMessage | None:
         if self.session.finished:
             reason = "评审会话已结束"
-        elif request.tool_call["name"] not in self.allowed_tools:
-            reason = f"本轮只允许 {', '.join(sorted(self.allowed_tools))}"
+        elif request.tool_call["name"] not in self.session.visible_tools(self.allowed_tools):
+            reason = f"本轮只允许 {', '.join(sorted(self.session.visible_tools(self.allowed_tools)))}"
         elif aborted:
             reason = "前序工具执行异常, 本批后续工具已停止"
         else:

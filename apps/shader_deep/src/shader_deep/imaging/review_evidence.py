@@ -20,8 +20,8 @@ from shader_deep.domain.visual_review import (
     UnassessedItem,
 )
 from shader_deep.imaging.measurements import ReferenceMeasurements
-from shader_deep.imaging.png16 import BIT_DEPTH, display_png16
-from shader_deep.imaging.png_chunks import GRAYSCALE_COLOR_TYPES, copy_png_color_chunks, expand_low_depth_gray, is_low_depth_gray
+from shader_deep.imaging.png_chunks import GRAYSCALE_COLOR_TYPES, copy_png_color_chunks
+from shader_deep.imaging.png_display import display_pixels
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -164,15 +164,6 @@ def inherit_workflow_samples(
     return _append_pairs(request.samples, pairs, reference, rendered, windows)
 
 
-def _display_rgba(original: Image.Image, content: bytes) -> Image.Image:
-    if content[24] == BIT_DEPTH:
-        return display_png16(content)
-    if is_low_depth_gray(content):
-        with expand_low_depth_gray(original, content) as gray:
-            return gray.convert("RGBA")
-    return original.convert("RGBA")
-
-
 def label_review_png(content: bytes, role: Literal["reference", "rendered"]) -> bytes:
     """在原图像素上方增加角色栏, 仅供模型展示使用.
 
@@ -185,7 +176,7 @@ def label_review_png(content: bytes, role: Literal["reference", "rendered"]) -> 
     """
     label, color = ("REFERENCE", "#153950") if role == "reference" else ("CANDIDATE", "#663c1d")
     font = ImageFont.load_default(size=15)
-    with Image.open(io.BytesIO(content)) as source, _display_rgba(source, content) as image:
+    with Image.open(io.BytesIO(content)) as source, display_pixels(source, content) as pixels, pixels.convert("RGBA") as image:
         # 给小图补足角色栏宽度. 超长窄图避免横向扩展导致分配过大.
         padded = max(image.width, int(font.getlength(label)) + 16)
         width = padded if (padded - image.width) * image.height < _ROLE_BAR_PIXEL_BUDGET else image.width
