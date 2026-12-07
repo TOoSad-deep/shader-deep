@@ -135,14 +135,16 @@ def _workflow_artifact(directory: Path, relative: str, asset: str | None) -> Jso
     return None
 
 
-def _can_retry_criteria(directory: Path, raw: dict[str, JsonValue]) -> bool:
-    if raw.get("phase") not in ("gate_a", "blocked"):
-        return False
+def _bound_workflow(directory: Path, raw: dict[str, JsonValue]) -> WorkflowState | None:
     try:
         state = WorkflowState.model_validate(raw)
-        return Path(state.directory) == directory and _criteria_retry_available(state)
-    except (OSError, ValueError):
-        return False
+    except ValueError:
+        return None
+    return state if Path(state.directory) == directory else None
+
+
+def _can_retry_criteria(state: WorkflowState | None) -> bool:
+    return state is not None and _criteria_retry_available(state)
 
 
 def _modified(path: Path | None) -> tuple[int, int] | None:
@@ -246,13 +248,9 @@ class Job:
             and path
             and raw.get("phase") == "blocked"
             and (raw.get("current_candidate") or raw.get("comparison_candidate_ids"))
+            and (state := _bound_workflow(path.parent, raw)) is not None
         ):
-            try:
-                state = WorkflowState.model_validate(raw)
-                if Path(state.directory) == path.parent:
-                    raw["phase"] = _budget_gate_from_history(state).phase
-            except ValueError:
-                pass  # 损坏的旧快照仍可查看其受阻记录.
+            raw["phase"] = _budget_gate_from_history(state).phase
         return raw
 
     def _details_path(self) -> Path | None:
@@ -269,7 +267,12 @@ class Job:
     def _workflow_details(self, directory: Path, state: dict[str, JsonValue], code: int | None) -> dict[str, JsonValue]:
         details: dict[str, JsonValue] = {}
         if code is not None:
-            details["criteria_retry_available"] = _can_retry_criteria(directory, state)
+            workflow = _bound_workflow(directory, state) if state.get("phase") in ("gate_a", "gate_b", "blocked") else None
+            details["criteria_retry_available"] = _can_retry_criteria(workflow)
+            if state.get("phase") in ("gate_a", "gate_b"):
+                # null 表示快照无法校验, 工作台仍可读取已有材料.
+                details["review_only_gate"] = workflow.review_only_gate if workflow is not None else None
+                details["comparison_only_gate"] = workflow.comparison_only_gate if workflow is not None else None
         if code == WORKFLOW_DECISION_ERROR and self.decision_log_offset is not None:
             failure = _tail(self.root / "stderr.log", self.decision_log_offset).strip().splitlines()
             details["decision_error"] = failure[-1] if failure else "决定未生效, 请核对当前门禁条件"
@@ -701,7 +704,7 @@ class Jobs:
             if phase == "blocked" and (selected.action != "retry_criteria" or selected.reason is not None):
                 msg = "受阻任务仅支持原样重试可恢复的标准草拟"
                 raise ValueError(msg)
-            if selected.action == "retry_criteria" and not _can_retry_criteria(directory, state):
+            if selected.action == "retry_criteria" and not _can_retry_criteria(_bound_workflow(directory, state)):
                 msg = "当前任务无法重试标准草拟, 请检查运行状态与剩余额度"
                 raise ValueError(msg)
             if selected.action == "retry_criteria" and bool(state.get("criteria_path")) != (selected.reason is not None):

@@ -12,7 +12,7 @@ from unittest import TestCase
 from playwright.sync_api import expect, sync_playwright
 
 from shader_deep.web.server import LocalServer
-from shader_deep.workflows.optimization_workflow.contracts import WorkflowState
+from shader_deep.workflows.optimization_workflow.contracts import WorkflowCandidate, WorkflowState
 from tests.unit_tests.fixtures._planning_fixture import planning_report
 
 
@@ -81,6 +81,71 @@ class StudioFailureEvidenceTests(TestCase):
         self.page.locator("#gate-action").select_option("reroute")
         self.page.locator("#gate-route").select_option("observation_error")
         self.page.locator("#gate-reason").fill("核对观察的局部颜色")
+
+    def test_budget_gate_actions_follow_the_active_plan_and_comparison(self) -> None:
+        path = self.waiting / "workflow.json"
+        prior = WorkflowState.model_validate_json(path.read_bytes())
+        digest = prior.reference_sha256
+        candidate = WorkflowCandidate(
+            id="C1",
+            native_id="C1",
+            task_id="T1",
+            sketch_id="S1",
+            scope="scene",
+            time=0,
+            observation_path="observations",
+            planning_path="plan-v1",
+            scene_criteria_path="criteria.json",
+            scene_criteria_sha256=digest,
+            criteria_sha256=digest,
+            run_path="generation",
+            code_path="source.glsl",
+            preview_path="reference.png",
+            code_sha256=digest,
+            preview_sha256=digest,
+            review_path="review",
+            review_sha256=digest,
+            verdict="no_major_issue_observed",
+        )
+        reviewed = prior.model_copy(
+            update={
+                "remaining_model_calls": 0,
+                "current_candidate": candidate,
+                "candidates": (candidate,),
+                "planning_path": candidate.planning_path,
+                "frozen_criteria_sha256": digest,
+            }
+        )
+        compared = reviewed.model_copy(update={"phase": "gate_a", "comparison_candidate_ids": (candidate.id,), "comparison_path": "comparison.json"})
+        cases = (
+            (reviewed, "review_only_gate", True, "accept", "reroute"),
+            (reviewed.model_copy(update={"planning_path": "plan-v2"}), "review_only_gate", False, "accept", "reroute"),
+            (compared, "comparison_only_gate", True, "select_comparison", "replan"),
+            (compared.model_copy(update={"comparison_path": None}), "comparison_only_gate", False, "select_comparison", "replan"),
+        )
+        for state, flag, limited, action, other in cases:
+            with self.subTest(gate=flag, limited=limited):
+                path.write_text(state.model_dump_json())
+                jobs = self.page.request.get(self.origin + "/api/jobs").json()
+                job = next(item for item in jobs if item["id"] == "web-dispute")
+                self.assertIs(job["workflow"][flag], limited)
+                if self.page.url == "about:blank":
+                    self.page.goto(self.origin + "/?run=web-dispute")
+                menu = self.page.locator("#gate-action option")
+                expect(self.page.locator(f'#gate-action option[value="{action}"]')).to_be_attached()
+                expect(self.page.locator(f'#gate-action option[value="{other}"]')).to_have_count(0 if limited else 1)
+                if limited:
+                    self.assertEqual(menu.evaluate_all("items => items.map(item => item.value)"), [action, "archive"])
+
+    def test_unreadable_gate_remains_visible_without_enabling_submission(self) -> None:
+        path = self.waiting / "workflow.json"
+        state = json.loads(path.read_bytes())
+        state["remaining_model_calls"] = -1
+        path.write_text(json.dumps(state))
+        self.page.goto(self.origin + "/?run=web-dispute")
+        expect(self.page.locator("#studio-run-status")).to_be_visible()
+        expect(self.page.locator("#gate-submit")).to_be_visible()
+        expect(self.page.locator("#gate-submit")).to_be_disabled()
 
     def test_terminal_stage_requires_matching_trace(self) -> None:
         self.page.goto(self.origin + "/?run=web-output")

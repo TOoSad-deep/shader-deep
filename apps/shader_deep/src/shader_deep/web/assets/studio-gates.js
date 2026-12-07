@@ -410,6 +410,11 @@
       }));
       showDiagnosis(history ? loadDiagnosis(workflowFile(job,viewed.diagnosis_path)) : currentDiagnosis,viewKey);
     }
+    function updateSubmit(job) {
+      const readOnly = job?.workflow?.review_only_gate === null;
+      $("gate-submit").disabled = readOnly || gateSubmitting || options.isBusy();
+      $("gate-submit").textContent = readOnly ? "快照无法校验，仅供查看" : "提交决定";
+    }
     function renderGate(job,viewedCandidate) {
       const phase = job.status;
       const criteriaRetry = job.workflow?.criteria_retry_available;
@@ -417,8 +422,9 @@
       $("workflow-panel").hidden = job.mode !== "workflow" || (!["gate_a","gate_b"].includes(phase) && !blockedDraft);
       if ($("workflow-panel").hidden) { if (job.mode !== "workflow" || phase !== "running") shownGate = shownGateView = ""; return; }
       const state = job.details, current = state.current_candidate;
-      $("gate-submit").disabled = gateSubmitting || options.isBusy();
-      const key = `${job.id}-${phase}-${state.revision}-${current?.id || ""}-${Boolean(criteriaRetry)}`;
+      updateSubmit(job);
+      const budgetOnly = phase === "gate_b" ? job.workflow.review_only_gate : job.workflow.comparison_only_gate;
+      const key = `${job.id}-${phase}-${state.revision}-${current?.id || ""}-${Boolean(criteriaRetry)}-${budgetOnly}`;
       const viewed = viewedCandidate || current;
       const failure = job.workflow.decision_error;
       if (failure) { $("gate-error").textContent = failure; $("gate-error").hidden = false; }
@@ -431,9 +437,6 @@
       $("gate-title").textContent = phase === "gate_a" ? (state.observation_retry_available ? "等待重试观察" : state.observation_path && !state.planning_path && !state.observation_revision_request ? "等待重新规划" : "确认方案与评审标准") : blockedDraft ? "标准草拟受阻" : "验收或修订";
       renderBudget($("gate-budget"), state);
       const rollback = reviewedCandidates(state).filter(candidate => candidate.id !== current?.id);
-      const exhausted = state.budget_stop || state.remaining_model_calls === 0 || state.remaining_output_tokens === 0 || state.remaining_total_tokens === 0;
-      const manualOnly = exhausted && phase === "gate_b" && current?.scope === "scene" && current.review_path && current.verdict;
-      const compareOnly = exhausted && phase === "gate_a" && state.comparison_candidate_ids?.length;
       const retryMissingDraft = criteriaRetry && !state.criteria_path;
       const actions = blockedDraft ? [["retry_criteria","重试标准草拟"]] : phase === "gate_a"
         ? [
@@ -456,8 +459,8 @@
           ...(rollback.length ? [["rollback","回滚到已评审候选"]] : []),
           ["archive","归档"],
         ];
-      const permitted = manualOnly ? ["accept","archive"] : compareOnly ? ["select_comparison","archive"] : null;
-      const available = permitted ? actions.filter(([action]) => permitted.includes(action)) : actions;
+      const manualAction = phase === "gate_b" ? "accept" : "select_comparison";
+      const available = budgetOnly ? actions.filter(([action]) => action === manualAction || action === "archive") : actions;
       const sketches = job.workflow.sketches || [];
       const routes = sketches.reduce((count, sketch) => count + 1 + (sketch.alternatives?.length || 0),0);
       const unavailable = {
@@ -559,7 +562,7 @@
     for (const id of ["gate-alternative","gate-route","gate-probe","gate-second"]) $(id).onchange = gateInputs;
     $("gate-form").onsubmit = async (event) => {
       event.preventDefault();
-      if (gateSubmitting || panel.hidden) return;
+      if ($("gate-submit").disabled || panel.hidden) return;
       const job = options.getJob(), box = $("gate-error");
       box.hidden = true; gateSubmitting = true; $("gate-submit").disabled = true;
       try {
@@ -570,7 +573,7 @@
         await options.refresh();
       }
       catch (failure) { if (options.getJob()?.id === job?.id) { box.textContent = failure.message; box.hidden = false; } }
-      finally { gateSubmitting = false; $("gate-submit").disabled = options.isBusy(); }
+      finally { gateSubmitting = false; updateSubmit(options.getJob()); }
     };
     return {render: renderGate};
   }

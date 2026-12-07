@@ -146,7 +146,10 @@ class WebJobsTests(TestCase):
         (directory / "params.json").write_text('{"parameter_specs":[{"name":"uRed"}]}')
         second = job.snapshot()
         self.assertEqual(second["status"], "gate_b")
-        self.assertEqual(second["workflow"], {"criteria_retry_available": False, "parameter_names": ["uRed"]})
+        self.assertEqual(
+            second["workflow"],
+            {"criteria_retry_available": False, "parameter_names": ["uRed"], "review_only_gate": None, "comparison_only_gate": None},
+        )
 
         (directory / "candidate.png").write_bytes(png_bytes())
         log.write_text("gate b: candidate")
