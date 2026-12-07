@@ -13,6 +13,13 @@ import zipfile
 from pathlib import Path
 
 FRAMEWORKS = ("deepagents", "langchain", "langgraph", "openai", "anthropic")
+RETIRED_FILES = {
+    "shader_deep/domain/five_libraries/operations.py",
+    "shader_deep/infrastructure/storage/analysis_materials.py",
+    "shader_deep/web/assets/app.js",
+    "shader_deep/web/assets/index.html",
+    "shader_deep/web/assets/style.css",
+}
 IMPORT_CHECK = """
 import sys, importlib, pkgutil
 from pathlib import Path
@@ -107,6 +114,10 @@ def check_wheel(wheel: Path) -> None:
     with tempfile.TemporaryDirectory(prefix="shader-installed-") as directory:
         root = Path(directory)
         with zipfile.ZipFile(wheel) as archive:
+            entries = set(archive.namelist())
+            if retired := RETIRED_FILES & entries:
+                msg = f"Wheel contains retired files: {', '.join(sorted(retired))}"
+                raise ValueError(msg)
             required = {
                 "shader_deep/resources/analysis.yaml",
                 "shader_deep/resources/planning.yaml",
@@ -125,15 +136,12 @@ def check_wheel(wheel: Path) -> None:
                 "shader_deep/resources/skills/scene-observer/references/relations.md",
                 "shader_deep/resources/skills/scene-observer/references/uncertainty.md",
                 "shader_deep/rendering/webgl2.js",
-                "shader_deep/web/assets/index.html",
-                "shader_deep/web/assets/style.css",
-                "shader_deep/web/assets/app.js",
             }
             studio = "shader_deep/web/assets/studio.html"
             required.add(studio)
             html = archive.read(studio).decode()
             required.update("shader_deep/web/assets/" + name for name in re.findall(r'(?:src|href)="/([\w.-]+\.(?:css|js))"', html))
-            if missing := required - set(archive.namelist()):
+            if missing := required - entries:
                 msg = f"Wheel is missing required resources: {', '.join(sorted(missing))}"
                 raise ValueError(msg)
             _check_console_scripts(archive)
@@ -153,6 +161,9 @@ def main() -> int:
         check_wheel(parser.parse_args().wheel.resolve())
     except subprocess.CalledProcessError as exc:
         sys.stderr.write(exc.stdout + exc.stderr)
+        return 1
+    except ValueError as exc:
+        sys.stderr.write(f"{exc}\n")
         return 1
     sys.stdout.write(f"Wheel checks: OK (resources, import isolation, public API, {len(CLI_MODULES)} CLI modules)\n")
     return 0

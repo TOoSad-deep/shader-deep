@@ -117,3 +117,32 @@
 - 图像反馈回归: `make integration_test` 在受限环境因浏览器初始化 `kill EPERM/SIGABRT` 停止; 获准切换宿主执行环境后, 相同命令的最小浏览器检查与 13 项集成测试通过, 保留 Chromium 自身沙箱. 日志分别为 `/private/tmp/shader-deep-generation-input-binding-integration.log` 和同前缀 `-integration-unsandboxed.log`. 集成测试使用模拟模型.
 - 两个实施 subagent 分别负责绑定/捕获与上下文, root 完成准备工作流和交接测试, 独立只读复审已通过. 本记录保留实施与验证证据, 提交及远端交付状态以 Git 记录为准.
 - 未覆盖: 真实模型、报告到生成执行、主动受阻工具和视觉验收属于后续 02.
+
+## 旧版流程与分支
+
+2026-10 的设计以完整五库报告作为生成源。下表和流程图记录当时的交付范围。现行整图流程见[生成架构](../generation-architecture.md#整体流程与职责)。
+
+| 能力阶段 | 实施分支 | 方案文档 | 交付能力 |
+| --- | --- | --- | --- |
+| 一 单方案闭环 | `TOoSad-deep/repo/generation-input-binding` | [01 输入绑定与上下文](generation-01-input-binding.md) | 固定方案可成为完整生成请求, 暂不调用模型 |
+| 一 单方案闭环 | `TOoSad-deep/repo/generation-execution-loop` | [02 生成执行闭环](generation-02-execution-loop.md) | 报告到 GLSL、预览及可解释结束 |
+| 二 方案比较 | `TOoSad-deep/repo/generation-plan-comparison` | [03 多方案比较](generation-03-plan-comparison.md) | 相同输入条件下比较独立试验 |
+| 三 整图组合 | `TOoSad-deep/repo/generation-scene-composition` | [04 多元素整图组合](generation-04-scene-composition.md) | 将选定元素方案合成为整图候选 |
+
+```mermaid
+flowchart TD
+    A[现有分析流程] --> B[五库报告包]
+    B --> C[执行准备 捕获输入并解析显式选择]
+    U[用户执行要求 可选基线 渲染条件] --> C
+    C --> D[固定任务与请求材料]
+    D --> E[生成 Agent]
+    E --> F[受限工具与 RenderSession]
+    F --> G[真实 WebGL2 渲染]
+    G --> H[代码 PNG 或错误记录]
+    H --> I[下一次请求装配]
+    D --> I
+    I --> E
+    F --> J[选中候选或结束原因]
+    J --> K[代码 预览 来源 自检与未完成项]
+    K -.-> L[后续方案比较与整图组合]
+```

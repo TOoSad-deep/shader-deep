@@ -1,0 +1,54 @@
+{
+  "assets": [
+    {
+      "path": "evidence/c0bdfbba116634539cd95fe9f8d46ac1bb3758ab418841e60ad5a5433bc850fa.png",
+      "sha256": "c0bdfbba116634539cd95fe9f8d46ac1bb3758ab418841e60ad5a5433bc850fa"
+    }
+  ],
+  "links": {
+    "F1": [
+      "tmpm9zeqleg-e001"
+    ]
+  },
+  "records": [
+    {
+      "aggregation": "none",
+      "alpha_policy": "composite_on_white_for_statistics",
+      "artifact_path": "evidence/c0bdfbba116634539cd95fe9f8d46ac1bb3758ab418841e60ad5a5433bc850fa.png",
+      "id": "tmpm9zeqleg-e001",
+      "image_sha256": "e6daee5ea5e7f98f03a5f0651facb546e9b4851f160e6106d5a531fa35ded7bb",
+      "image_size": [
+        32,
+        24
+      ],
+      "limitations": [
+        "Visual crop only; does not compute object counts, semantic segmentation or numeric color statistics."
+      ],
+      "mean_luma": null,
+      "mean_rgb": null,
+      "method_version": "reference-pixels-v1",
+      "metrics": [
+        "original_rgba_pixels"
+      ],
+      "parent_task_id": "legacy-example",
+      "profile": [],
+      "profile_digest": null,
+      "question": "检查亮斑颜色区域",
+      "samples_per_value": 1,
+      "spec": {
+        "axis": "x",
+        "kind": "crop",
+        "region": {
+          "bottom": 18,
+          "left": 4,
+          "right": 20,
+          "top": 4
+        }
+      },
+      "target_version": "fixture",
+      "units": "encoded_RGBA_0_255"
+    }
+  ],
+  "reference_sha256": "e6daee5ea5e7f98f03a5f0651facb546e9b4851f160e6106d5a531fa35ded7bb",
+  "schema_version": "analysis_evidence_v1"
+}

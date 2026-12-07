@@ -12,9 +12,9 @@ from shader_deep.domain.blackboard import add_candidate
 from shader_deep.domain.scene import SceneElementSource
 from shader_deep.domain.tasks import CandidateRecord
 from shader_deep.infrastructure.storage.artifacts import save_run
-from shader_deep.infrastructure.storage.report_package import ReferenceAsset, ReportManifest, write_report_package
+from shader_deep.infrastructure.storage.report_package import ReferenceAsset, ReportManifest
 from shader_deep.workflows.generation_from_report import _prepare_generation
-from tests.unit_tests.infrastructure.test_report_package import package_libraries
+from tests.unit_tests.fixtures._legacy_report_fixture import package_libraries, write_report_fixture
 
 CIRCLE_CODE = """void mainImage(out vec4 c, in vec2 p) {
     vec2 uv = p / iResolution.xy;
@@ -54,7 +54,7 @@ def scene_reports(root: Path) -> tuple[Path, Path]:
         library = library.model_copy(
             update={"elements": (element,), "features": (feature, library.features[1]), "mechanisms": (mechanism, library.mechanisms[1])}
         )
-        reports.append(write_report_package(root / f"report-{index}", library, manifest, reference))
+        reports.append(write_report_fixture(root / f"report-{index}", library, manifest, reference))
     return reports[0], reports[1]
 
 

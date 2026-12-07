@@ -473,6 +473,45 @@ class OptimizationWorkflowTests(unittest.TestCase):
         self.assertEqual(final.request_attempts, full.request_attempts)
         self.assertEqual((root / final.delivery_path / "preview.png").read_bytes(), (root / ready.current_candidate.preview_path).read_bytes())
 
+    def test_exhausted_comparison_keeps_choices_available_in_both_entry_points(self) -> None:
+        compare = GateADecision.model_validate(
+            {"action": "compare_plans", "sketch_id": "S1", "comparison_plan": {"sketch_id": "S1", "alternative_index": 0}}
+        )
+        self.enterContext(patch("shader_deep.studio._ROOT", self.root))
+        self.enterContext(tracing_context(enabled=False))
+        for action in ("select_comparison", "archive"):
+            with self.subTest(action=action):
+                start = start_workflow(self.reference, _REQUEST, output_dir=self.root / "workflows", max_model_calls=9)
+                root = Path(start.directory)
+                with (
+                    patch("shader_deep.workflows.generation_comparison._run_session", side_effect=self.compared_render),
+                    patch("shader_deep.workflows.generation_comparison.build_model", return_value=SimpleNamespace(model_name="offline")),
+                ):
+                    waiting = advance_workflow(root, compare)
+                self.assertEqual((waiting.phase, waiting.remaining_model_calls, len(waiting.comparison_candidate_ids)), ("gate_a", 0, 2))
+                snapshot = (root / "workflow.json").read_bytes()
+                command = {"operation": {"action": "advance", "run_id": root.name}}
+                rejected = GateADecision(action="generate_scene", sketch_id="S1", expected_revision=waiting.revision)
+                with patch("shader_deep.workflows.optimization_workflow.entry.run_generation_from_planning") as generate:
+                    with self.assertRaisesRegex(ValueError, "选择已评审整图或归档"):
+                        advance_workflow(root, rejected)
+                    with self.assertRaisesRegex(ValueError, "选择已评审整图或归档"):
+                        studio_graph.invoke({"operation": {**command["operation"], "decision": rejected.model_dump(exclude_unset=True)}})
+                    self.assertEqual((root / "workflow.json").read_bytes(), snapshot)
+                    chosen = waiting.comparison_candidate_ids[1]
+                    decision = {"action": action, "expected_revision": waiting.revision}
+                    if action == "select_comparison":
+                        decision["candidate_id"] = chosen
+                    studio_graph.invoke({"operation": {**command["operation"], "decision": decision}})
+                    generate.assert_not_called()
+                result = read_workflow(root)
+                self.assertEqual(result.request_attempts, waiting.request_attempts)
+                if action == "select_comparison":
+                    self.assertEqual((result.phase, result.current_candidate.id), ("gate_b", chosen))
+                else:
+                    self.assertEqual(result.phase, "blocked")
+                    self.assertEqual(result.comparison_candidate_ids, waiting.comparison_candidate_ids)
+
     def test_interrupted_switch_to_a_new_plan_cannot_deliver_the_previous_candidate(self) -> None:
         ready = self.generate_one()
         root = Path(ready.directory)

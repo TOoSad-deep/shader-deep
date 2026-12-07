@@ -11,11 +11,13 @@ from langchain.messages import HumanMessage
 from langchain_core.callbacks import UsageMetadataCallbackHandler
 
 from shader_deep.agents.generation.middleware import GenerationContextMiddleware, GenerationLoopMiddleware
-from shader_deep.agents.generation.prompts import MEMORY_PROMPT, SYSTEM_PROMPT
+from shader_deep.agents.generation.prompts import COMPOSITION_PROMPT, MEMORY_PROMPT, PLANNING_PROMPT, REPORT_PROMPT, SYSTEM_PROMPT
 from shader_deep.domain.generation import ScenePlanningBinding
 from shader_deep.infrastructure.llm.budget import BudgetChatOpenAI, budget_active
 from shader_deep.infrastructure.llm.client import GLM_FLASH_MODELS, GLM_WORKFLOW_REQUEST_OUTPUT, build_model
 from shader_deep.infrastructure.llm.transport import _retryable
+from shader_deep.infrastructure.storage.generation_planning_inputs import CapturedPlanningInputs
+from shader_deep.infrastructure.storage.scene_inputs import CapturedSceneInputs
 
 if TYPE_CHECKING:
     from langchain_core.language_models import BaseChatModel
@@ -26,6 +28,12 @@ if TYPE_CHECKING:
 
 def _prompt(session: RenderSession) -> str:
     prompt = MEMORY_PROMPT if session.memory is not None else SYSTEM_PROMPT
+    if isinstance(session.inputs, CapturedPlanningInputs):
+        prompt += PLANNING_PROMPT
+    elif isinstance(session.inputs, CapturedSceneInputs):
+        prompt += COMPOSITION_PROMPT
+    elif session.inputs is not None:
+        prompt += REPORT_PROMPT
     if session.options.optimize_parameters:
         prompt = prompt.replace("finish_shader", "optimize_uniforms、finish_shader", 1)
         prompt += (
@@ -40,10 +48,11 @@ def _prompt(session: RenderSession) -> str:
     return prompt
 
 
-def _run_config(session: RenderSession, usage: UsageMetadataCallbackHandler | None = None) -> RunnableConfig:
+def _run_config(session: RenderSession, usage: UsageMetadataCallbackHandler | None = None, *, system_prompt: str | None = None) -> RunnableConfig:
     # 用同一 session_id 关联多次 agent.invoke 的追踪记录与本地制品.
     # recursion_limit 是框架图步数上限, 不等于模型轮数或渲染次数预算.
     binding = session.state["tasks"][session.task_id].generation_binding
+    prompt = _prompt(session) if system_prompt is None else system_prompt
     source = (
         {
             "planning_sha256": binding.content_sha256,
@@ -70,7 +79,7 @@ def _run_config(session: RenderSession, usage: UsageMetadataCallbackHandler | No
             "max_attempts": session.options.max_attempts,
             "max_model_calls": session.options.resolved_max_model_calls,
             "visual_memory": session.options.visual_memory,
-            "generation_prompt_sha256": hashlib.sha256(_prompt(session).encode("utf-8")).hexdigest(),
+            "generation_prompt_sha256": hashlib.sha256(prompt.encode("utf-8")).hexdigest(),
         },
         "recursion_limit": 4 * session.options.resolved_max_model_calls + 10,
         "callbacks": [usage] if usage is not None else [],
@@ -95,12 +104,13 @@ def _generation_model(model: BaseChatModel | None) -> BaseChatModel:
 def _execute(session: RenderSession, *, model: BaseChatModel | None = None) -> None:
     # tools() 将绑定会话的方法包装成模型 Tool; 模型只需提交业务参数.
     tools = session.tools()
+    system_prompt = _prompt(session)
     # 比较流程共用一次构造的客户端配置, 每项仍创建独立 Agent 和消息历史.
     model = _generation_model(model)
     agent = create_deep_agent(
         model=model,
         tools=tools,
-        system_prompt=_prompt(session),
+        system_prompt=system_prompt,
         middleware=[
             # 有限短历史不触发额外摘要请求; 普通模型请求统一受本轮预算控制.
             SummarizationMiddleware(model=model, trigger=None),
@@ -125,7 +135,7 @@ def _execute(session: RenderSession, *, model: BaseChatModel | None = None) -> N
     usage = UsageMetadataCallbackHandler()
     try:
         while not session.is_finished:
-            result = agent.invoke({"messages": messages}, config=_run_config(session, usage))
+            result = agent.invoke({"messages": messages}, config=_run_config(session, usage, system_prompt=system_prompt))
             messages = [
                 *result["messages"],
                 HumanMessage(content="本轮尚未结束. 请渲染或检查候选后选择; 无法继续时调用 stop_generation, 不自动切换方案."),

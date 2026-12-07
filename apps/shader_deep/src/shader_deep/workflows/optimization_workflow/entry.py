@@ -382,9 +382,6 @@ def _gate_a(context: _Context, choice: GateADecision) -> WorkflowState:
     state = context.state
     if choice.action == "archive":
         return _blocked(context, choice.reason or "Archived at Gate A")
-    if state.comparison_only_gate and choice.action != "select_comparison":
-        msg = "剩余预算不足, 请选择已评审整图或归档"
-        raise ValueError(msg)
     if choice.action == "retry_observation":
         if not state.observation_retry_available or state.observation_path is not None or state.round != 0:
             msg = "Only an interrupted initial model connection can retry the observation"
@@ -798,6 +795,12 @@ def _check_pending_stage(state: WorkflowState, action: str) -> None:
         raise ValueError(msg)
 
 
+def _check_gate_a_budget(state: WorkflowState, decision: GateADecision) -> None:
+    if state.phase == "gate_a" and state.comparison_only_gate and decision.action not in {"archive", "select_comparison"}:
+        msg = "剩余预算不足, 请选择已评审整图或归档"
+        raise ValueError(msg)
+
+
 def _gate_context(state: WorkflowState, decision: GateADecision | GateBDecision, model: BaseChatModel | None = None) -> _Context:
     context = _Context(state, model)
     context.reference()
@@ -827,8 +830,10 @@ def advance_workflow(directory: Path, decision: GateADecision | GateBDecision, *
         if state.pending_stage:
             context = _gate_context(state, decision, model)
             return _blocked(context, decision.reason or f"Archived during {state.pending_stage}")
-        if isinstance(decision, GateADecision) and decision.action == "retry_criteria":
-            return _retry_criteria(_Context(state, model), decision)
+        if isinstance(decision, GateADecision):
+            _check_gate_a_budget(state, decision)
+            if decision.action == "retry_criteria":
+                return _retry_criteria(_Context(state, model), decision)
         if (state.phase == "gate_a" and isinstance(decision, GateADecision)) or (state.phase == "gate_b" and isinstance(decision, GateBDecision)):
             context = _gate_context(state, decision, model)
             try:

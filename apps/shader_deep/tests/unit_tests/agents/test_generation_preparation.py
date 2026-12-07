@@ -14,10 +14,10 @@ from PIL import Image
 from shader_deep.agents.generation.context import _build_generation_context
 from shader_deep.agents.generation.options import GenerationOptions
 from shader_deep.infrastructure.storage.artifacts import create_run_directory
-from shader_deep.infrastructure.storage.report_package import ReferenceAsset, ReportManifest, write_report_package
+from shader_deep.infrastructure.storage.report_package import ReferenceAsset, ReportManifest
 from shader_deep.workflows.generation_from_report import _prepare_generation
 from tests.unit_tests.agents.test_context import BASE_CODE, fixture_state, metadata
-from tests.unit_tests.infrastructure.test_report_package import package_libraries
+from tests.unit_tests.fixtures._legacy_report_fixture import package_libraries, write_report_fixture
 
 
 class GenerationPreparationTests(TestCase):
@@ -30,7 +30,7 @@ class GenerationPreparationTests(TestCase):
         Image.new("RGBA", (24, 18), (255, 160, 200, 255)).save(image_path)
         reference = image_path.read_bytes()
         manifest = ReportManifest(reference=ReferenceAsset(sha256=hashlib.sha256(reference).hexdigest()), target_element_id="E1", status="completed")
-        self.report = write_report_package(self.root / "report", package_libraries(), manifest, reference)
+        self.report = write_report_fixture(self.root / "report", package_libraries(), manifest, reference)
         # 将默认输出位置限定到测试目录, 仍由真实目录分配函数生成独立 run-*.
         allocator = patch(
             "shader_deep.workflows.generation_from_report.create_run_directory",

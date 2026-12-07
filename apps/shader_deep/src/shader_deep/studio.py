@@ -18,6 +18,7 @@ from shader_deep.workflows.optimization_workflow.entry import (
     _after_review,
     _blocked,
     _budget_failure,
+    _check_gate_a_budget,
     _check_pending_stage,
     _check_revision,
     _checkpoint,
@@ -267,12 +268,13 @@ def _decide_a(state: _StepState) -> Command[str]:
 
 def _approve_generation(root: Path, decision: GateADecision) -> Command[str]:
     with _lock(root):
-        current = read_workflow(root)
+        current = _budget_gate_from_history(read_workflow(root))
         _check_revision(current, decision.expected_revision)
         if current.phase != "gate_a":
             msg = f"Decision does not belong to workflow phase {current.phase}"
             raise ValueError(msg)
         _check_pending_stage(current, decision.action)
+        _check_gate_a_budget(current, decision)
         context = _gate_context(current, decision)
         active = current.inflight
         if active:

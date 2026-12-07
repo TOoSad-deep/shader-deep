@@ -1,0 +1,23 @@
+[
+  {
+    "id": "F1",
+    "description": "左上亮斑",
+    "mechanism_refs": [
+      {
+        "id": "M1"
+      },
+      {
+        "id": "M2"
+      }
+    ]
+  },
+  {
+    "id": "F2",
+    "description": "右下亮斑",
+    "mechanism_refs": [
+      {
+        "id": "M1"
+      }
+    ]
+  }
+]

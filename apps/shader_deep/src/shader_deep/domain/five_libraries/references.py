@@ -1,4 +1,4 @@
-"""显式文本引用解析与一次重写, 不推断自然语言含义."""
+"""显式文本引用解析, 不推断自然语言含义."""
 
 from __future__ import annotations
 
@@ -54,46 +54,3 @@ def parse_references(text: str, index: Mapping[str, str], *, field: str) -> tupl
         if re.search(rf"(?<![A-Za-z0-9_]){re.escape(ref)}(?![A-Za-z0-9_])", remainder):
             fail(field, text, f"疑似未标记对象引用 {ref!r}; 使用 [[ID]]")
     return refs
-
-
-def resolve_mapping(index: Mapping[str, str], mapping: Mapping[str, str]) -> dict[str, str]:
-    """解析合并链后生成直接映射; 禁止循环及跨类型.
-
-    Args:
-        index: 映射前后对象的类型索引.
-        mapping: 尚未归一化的映射.
-
-    Returns:
-        每个旧 ID 直接指向最终对象的映射.
-
-    Raises:
-        LibraryValidationError: 映射无目标、循环或跨类型.
-    """
-    result: dict[str, str] = {}
-    for source in mapping:
-        target, visited = source, set()
-        while target in mapping and mapping[target] != target:
-            if target in visited:
-                fail("mapping", source, "映射循环")
-            visited.add(target)
-            target = mapping[target]
-        if source not in index or target not in index:
-            fail("mapping", source, "映射源或目标不存在")
-        if index[source] != index[target]:
-            fail("mapping", source, "映射不能改变对象类型")
-        result[source] = target
-    return result
-
-
-def rewrite_text(text: str, mapping: Mapping[str, str]) -> str:
-    """依据原文标记一次重写, 保持非引用文字原样.
-
-    Args:
-        text: 已校验的原始正文.
-        mapping: 已解析的直接映射.
-
-    Returns:
-        仅显式对象引用被更新的正文.
-    """
-    # 依据原始匹配一次替换, 避免 F1 -> F2 后再次命中 F2 -> F3 而发生意外连锁改写.
-    return MARKER.sub(lambda match: f"[[{mapping.get(match.group(1), match.group(1))}]]", text)

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Annotated, Literal
+from typing import Annotated
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
@@ -116,17 +116,3 @@ class ExplorationSubmission(FrozenModel):
     context_notes: tuple[Text, ...] = ()
     open_questions: tuple[Issue, ...] = ()
     gaps: tuple[Issue, ...] = ()
-
-
-class MergeGroup(FrozenModel):
-    """只保留组内既有项的合并建议."""
-
-    kind: Literal["features", "relations", "mechanisms"]
-    ids: Annotated[tuple[Text, ...], Field(min_length=2)]
-    keep: Text
-
-
-class MergeProposal(FrozenModel):
-    """一次整体校验、整体接受的合并建议."""
-
-    groups: tuple[MergeGroup, ...] = ()

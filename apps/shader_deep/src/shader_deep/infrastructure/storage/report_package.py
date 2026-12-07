@@ -1,33 +1,22 @@
-"""五库完整文件包的发布和按草图取材, 不维护第二份可变业务状态."""
+"""历史五库文件包的校验与按草图取材."""
 
 from __future__ import annotations
 
 import hashlib
 import json
 import re
-import shutil
-import tempfile
-from pathlib import Path
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
-from shader_deep.domain.five_libraries import FiveLibraries, Issue, Sketch, object_index, parse_references, validate_libraries
-from shader_deep.infrastructure.storage.report_evidence import (
-    EvidenceAsset,
-    ReportEvidence,
-    evidence_bytes,
-    evidence_path,
-    evidence_view,
-    read_evidence,
-)
+from shader_deep.domain.five_libraries import FiveLibraries, Issue, object_index, parse_references, validate_libraries
+from shader_deep.infrastructure.storage.report_evidence import EvidenceAsset, evidence_view, read_evidence
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 LIBRARIES = ("elements", "features", "relations", "mechanisms", "sketches")
 MARKER = re.compile(r"\[\[([^\[\]\r\n]+)\]\]")
-ENTRY_SKETCHES = 6
-ENTRY_GAPS = 3
-ENTRY_MECHANISMS = 3
-ENTRY_LABEL_LENGTH = 40
 
 
 class ReferenceAsset(BaseModel):
@@ -52,10 +41,6 @@ class ReportManifest(BaseModel):
     gaps: tuple[Issue, ...] = ()
 
 
-def _write_json(path: Path, value: JsonValue) -> None:
-    path.write_text(json.dumps(value, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-
-
 def _check_manifest(libraries: FiveLibraries, manifest: ReportManifest) -> None:
     validate_libraries(libraries, manifest.target_element_id)
     index = object_index(libraries)
@@ -69,104 +54,6 @@ def _check_manifest(libraries: FiveLibraries, manifest: ReportManifest) -> None:
     if manifest.status == "completed" and manifest.gaps:
         msg = "有未完成必要工作的报告不能标记 completed"
         raise ValueError(msg)
-
-
-def _entry_label(value: str) -> str:
-    text = " ".join(value.split())
-    return text if len(text) <= ENTRY_LABEL_LENGTH else text[: ENTRY_LABEL_LENGTH - 1] + "…"
-
-
-def _sketch_entry(sketch: Sketch, mechanisms: dict[str, str]) -> str:
-    # 同一机制可能服务多个目标, 导航按首次出现去重, 不暗示执行顺序或方案排名.
-    selected = list(dict.fromkeys(identity for identities in sketch.default.values() for identity in identities))
-    labels = [f"{identity} {_entry_label(mechanisms[identity])}" for identity in selected[:ENTRY_MECHANISMS]]
-    summary = "; ".join(labels) if labels else "无"
-    if len(selected) > ENTRY_MECHANISMS:
-        summary += f"; 另 {len(selected) - ENTRY_MECHANISMS} 种, 详见 sketches.json"
-    return f"- `{sketch.id}` {_entry_label(sketch.name)}: {len(sketch.default)} 个实现目标; 默认机制: {summary}."
-
-
-def _entry(libraries: FiveLibraries, manifest: ReportManifest) -> str:
-    target = next(item for item in libraries.elements if item.id == manifest.target_element_id)
-    rows = ["# 分析报告", "", f"目标: {target.id} {target.name}; 范围: {target.region}.", f"状态: `{manifest.status}`.", "", "草图目录:", ""]
-    mechanisms = {item.id: item.name for item in libraries.mechanisms}
-    rows.extend(_sketch_entry(item, mechanisms) for item in libraries.sketches[:ENTRY_SKETCHES])
-    if len(libraries.sketches) > ENTRY_SKETCHES:
-        rows.append(f"- 另有 {len(libraries.sketches) - ENTRY_SKETCHES} 套草图, 完整目录见 sketches.json; 顺序沿用来源, 未排名.")
-    if not libraries.sketches:
-        rows.append("- 本轮没有草图产物; 查看公共缺口.")
-    if manifest.gaps:
-        rows.extend(["", f"未完成工作 (共 {len(manifest.gaps)} 项):", "", *(f"- {item.description}" for item in manifest.gaps[:ENTRY_GAPS])])
-        if len(manifest.gaps) > ENTRY_GAPS:
-            rows.append("- 其余缺口及完整未知项见 manifest.json.")
-    rows.extend(
-        [
-            "",
-            "读取: 先查看 [manifest.json](manifest.json), 再选取 [sketches.json](sketches.json) 中的草图.",
-            "`read_sketch(report_dir, sketch_id)` 提供当前草图的默认取材视图; 局部备选按索引显式选择.",
-            "完整定义保存在五个库文件中, 视图不替代完整包. 候选机制尚需编码与渲染验证.",
-            "",
-        ]
-    )
-    return "\n".join(rows)
-
-
-def write_report_package(
-    directory: Path,
-    libraries: FiveLibraries,
-    manifest: ReportManifest,
-    reference: bytes,
-    *,
-    evidence: ReportEvidence | None = None,
-    evidence_assets: dict[str, bytes] | None = None,
-) -> Path:
-    """校验后一次发布完整文件包, 已交付目录不能原地覆盖.
-
-    Args:
-        directory: 新文件包的绝对或相对目录.
-        libraries: 已选定同一版本的完整五库.
-        manifest: 程序计算的本轮公共状态.
-        reference: 启动时固定的 PNG 字节.
-        evidence: 可选版本化证据, 与 manifest 声明保持一致.
-        evidence_assets: 证据声明引用的包内 PNG 字节.
-
-    Returns:
-        已发布文件包的绝对目录.
-
-    Raises:
-        ValueError: 引用、状态或原图哈希不一致.
-        FileExistsError: 文件包已经发布.
-        OSError: 文件写入或发布失败.
-    """
-    _check_manifest(libraries, manifest)
-    if hashlib.sha256(reference).hexdigest() != manifest.reference.sha256:
-        msg = "文件包参考图与公共哈希不一致"
-        raise ValueError(msg)
-    directory = directory.resolve()
-    if directory.exists():
-        msg = f"已发布文件包不能覆盖: {directory}"
-        raise FileExistsError(msg)
-    directory.parent.mkdir(parents=True, exist_ok=True)
-    staging = Path(tempfile.mkdtemp(prefix=".report-staging-", dir=directory.parent))
-    try:
-        _write_evidence(staging, manifest, evidence, evidence_assets or {})
-        _write_contents(staging, libraries, manifest, reference)
-        # 在同级暂存目录按正式读取路径复验全部内容, 成功后才以整目录改名发布.
-        read_report_package(staging)
-        staging.rename(directory)
-    except BaseException:
-        shutil.rmtree(staging, ignore_errors=True)
-        raise
-    return directory
-
-
-def _write_contents(directory: Path, libraries: FiveLibraries, manifest: ReportManifest, reference: bytes) -> None:
-    payload = libraries.model_dump(mode="json", exclude_none=True)
-    for name in LIBRARIES:
-        _write_json(directory / f"{name}.json", payload[name])
-    _write_json(directory / "manifest.json", manifest.model_dump(mode="json", exclude_none=True))
-    (directory / "reference.png").write_bytes(reference)
-    (directory / "README.md").write_text(_entry(libraries, manifest), encoding="utf-8")
 
 
 def read_report_package(directory: Path) -> tuple[ReportManifest, FiveLibraries]:
@@ -276,19 +163,3 @@ def _selected_content(libraries: FiveLibraries, selected: set[str]) -> dict[str,
         for name in LIBRARIES
         if name != "sketches"
     }
-
-
-def _write_evidence(directory: Path, manifest: ReportManifest, evidence: ReportEvidence | None, assets: dict[str, bytes]) -> None:
-    """证据与五库在同一暂存目录校验发布."""
-    if evidence is None:
-        return
-    data = evidence_bytes(evidence)
-    declaration = EvidenceAsset(path="evidence.json", sha256=hashlib.sha256(data).hexdigest())
-    if manifest.evidence != declaration:
-        msg = "manifest 证据声明与实际内容不一致"
-        raise ValueError(msg)
-    (directory / "evidence.json").write_bytes(data)
-    for name, content in assets.items():
-        path = evidence_path(directory, name)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(content)

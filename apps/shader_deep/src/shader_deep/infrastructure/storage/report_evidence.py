@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import hashlib
 import io
-import json
 import math
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Literal
@@ -95,11 +94,6 @@ def evidence_view(evidence: ReportEvidence | None, selected: set[str]) -> JsonVa
     return evidence.model_copy(
         update={"links": links, "records": records, "assets": tuple(asset for asset in evidence.assets if asset.path in paths)}
     ).model_dump(mode="json")
-
-
-def evidence_bytes(evidence: ReportEvidence) -> bytes:
-    """确定性序列化, manifest 和生成摘要使用完全相同字节."""
-    return (json.dumps(evidence.model_dump(mode="json"), ensure_ascii=False, sort_keys=True, indent=2) + "\n").encode()
 
 
 def _check_records(directory: Path, evidence: ReportEvidence, reference_sha256: str) -> None:

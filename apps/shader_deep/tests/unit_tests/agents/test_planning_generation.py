@@ -61,6 +61,19 @@ class PlanningGenerationTests(GenerationFixture):
         self.assertFalse(record["inputs"]["planning"]["complete"])
         self.assertEqual(ThreadBoundRenderer.renders, [(40, 30, 1.5)])
 
+    def test_system_prompt_matches_planning_input_with_or_without_memory(self) -> None:
+        for memory in (False, True):
+            with self.subTest(visual_memory=memory):
+                self.requests.clear()
+                options = replace(self.execution, visual_memory=memory)
+                outcome = run_generation_from_planning(self.report, sketch_id="S1", options=options)
+                self.assertEqual(outcome.stop_reason, "completed")
+                self.assertGreaterEqual(len(self.requests), 2)
+                for request in self.requests:
+                    prompt = self.assert_input_rules(request, "planning_scheme")
+                    self.assertEqual("read_materials" in prompt, memory)
+                self.assertIn("planning_scheme", task_payloads(self.requests[0])[0])
+
     def test_default_conditions_are_inherited_and_explicit_render_changes_are_visible(self) -> None:
         inherited = capture_planning_generation_inputs(self.report, self.root / "default-input", "S1")
         self.assertEqual((inherited.options.width, inherited.options.height, inherited.options.time), (40, 30, 1.5))

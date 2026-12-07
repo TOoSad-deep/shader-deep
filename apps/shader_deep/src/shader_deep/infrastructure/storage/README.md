@@ -8,7 +8,7 @@
 
 | 路径 | 入口与用途 |
 | --- | --- |
-| [report_package.py](report_package.py) | `write_report_package` / `read_report_package` / `read_sketch`: 发布、整包校验和按方案取材 |
+| [report_package.py](report_package.py) | `read_report_package` 与 `read_sketch` 负责历史五库整包校验和按方案取材 |
 | [json_draft.py](json_draft.py) | `JsonDraftStore` 执行单份 JSON 草稿的版本核对、唯一替换及原子写入 |
 | [observation_draft.py](observation_draft.py)、[planning_draft.py](planning_draft.py) | 分别将共用草稿绑定到观察与规划字段及业务诊断 |
 | [observation_package.py](observation_package.py) | `write_observation_package` / `read_observation_package`: 全图 E/F/R 观察包发布与正式回读 |
@@ -16,7 +16,7 @@
 | [planning_package.py](planning_package.py) | `write_planning_package`、`read_planning_package`、`read_planning_sketch` 发布并校验整图 M/S 方案 |
 | [review_package.py](review_package.py) | `capture_review_source` 固定双图与标准, `write_review_package` / `read_review_package` 发布和核验独立评审包 |
 | [generation_planning_inputs.py](generation_planning_inputs.py) | `capture_planning_generation_inputs` 固定正式规划包、显式方案及本轮执行条件 |
-| [analysis_materials.py](analysis_materials.py)、[report_evidence.py](report_evidence.py) | 冻结证据字节转为包内材料, 校验路径、哈希、像素与统计字段 |
+| [report_evidence.py](report_evidence.py) | 校验历史五库证据的路径、哈希、像素与统计字段 |
 | [generation_inputs.py](generation_inputs.py)、[scene_inputs.py](scene_inputs.py) | 捕获单方案或两元素来源, 形成后续请求使用的固定材料 |
 | [generation_comparison.py](generation_comparison.py) | 比较索引及显式人工选择, 不代替子运行的候选选择 |
 | [visual_memory.py](visual_memory.py) | `VisualMemory`: 集中材料索引、稳定 ID、目录分页、校验回读及原像素裁剪 |
@@ -41,7 +41,7 @@
 | 全图观察包字段、主归属校验或树状导航 | `observation_package.py`; 与观察领域合同同步, 不改变旧完整五库读取语义 |
 | 整图规划包、派生候选或方案读取 | `planning_package.py`, 对照 `scene_planning.py` 的覆盖、备选及缺口规则 |
 | 规划源观察身份、原图及能力约束 | `planning_inputs.py`; 生成侧显式选择捕获在 `generation_planning_inputs.py` |
-| 裁剪/统计证据的包内表达 | `analysis_materials.py`、`report_evidence.py`; 测量计算在 [imaging](../../imaging/measurements.py) |
+| 历史包的裁剪或统计证据 | `report_evidence.py`，测量计算在 [imaging](../../imaging/measurements.py) |
 | 固定输入、基线或来源组合 | `generation_inputs.py`、`scene_inputs.py`; 业务准备入口见[生成设计](../../../../docs/generation-architecture.md) |
 | 视觉记忆材料的索引、回读和裁剪 | `visual_memory.py`; 任务输入与候选/错误映射由 [generation/memory.py](../../agents/generation/memory.py) 负责 |
 | 调整哪个版本可以交付 | 转到 `AnalysisSession.finalize`, 不让文件写入决定业务成功 |

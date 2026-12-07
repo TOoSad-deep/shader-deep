@@ -346,6 +346,9 @@
       const title = mode === "plan" ? "用这份观察继续规划" : "用这份方案继续生成";
       return [button(title, "btn xs primary", () => window.SDNEWRUN.open({mode,source:record.id,source_package:pkg.path}))];
     });
+    if (window.SDNEWRUN.canUseLegacyReport(record)) {
+      actions.push(button("用这份历史报告生成", "btn xs primary", () => window.SDNEWRUN.open({mode:"report",source:record.id})));
+    }
     const candidate = chosen?.candidate;
     if (record.status === "blocked" && candidate?.scope === "scene" && !candidate.review_path && chosen.file && reference) {
       const fixed = wf(record,candidate.scene_criteria_path);
@@ -416,7 +419,7 @@
     } catch (error) { live().toast(error.message); }
   }
   function showCandidates(record, items) {
-    $("studio-films").replaceChildren(...items.map(item => {
+    const choices = items.map(item => {
       const choice = button("", "film-btn", () => { previewId = item.id; detailKey = ""; render(); });
       choice.dataset.previewId = item.id;
       choice.setAttribute("aria-pressed", String(chosen?.id === item.id));
@@ -426,7 +429,13 @@
       meta.append(node("b",item.label),node("small",item.candidate?.verdict || (item.selected ? "已选定" : item.id)));
       choice.append(meta);
       return choice;
-    }));
+    });
+    if (record.status === "gate_b" && !record.details.current_candidate && items.length) {
+      const empty = button("本轮暂无候选", "film-btn", () => { previewId = ""; detailKey = ""; render(); });
+      empty.setAttribute("aria-pressed", String(!chosen));
+      choices.unshift(empty);
+    }
+    $("studio-films").replaceChildren(...choices);
     if (chosen?.code) $("studio-films").append(button("GLSL 沙盒", "btn xs secondary", () => openLab(record)));
     $("studio-films").hidden = items.length === 0;
   }
@@ -494,7 +503,7 @@
     $("studio-empty").hidden = Boolean(record);
     $("studio-active").hidden = !record;
     if (record) {
-      const key = JSON.stringify([record.id,record.mode,record.status,record.name,record.prompt,record.details,record.workflow,record.files,record.source,record.source_package,record.packages,tab === "log" && record.log]);
+      const key = JSON.stringify([record.id,record.mode,record.status,record.name,record.prompt,record.details,record.workflow,record.files,record.source,record.source_package,record.packages,window.SDNEWRUN.canUseLegacyReport(record),tab === "log" && record.log]);
       if (key !== detailKey) { renderBody(record); detailKey = key; }
       gate.render(record,record.status === "gate_b" ? chosen?.candidate : null);
       $("studio-passive").hidden = !$("workflow-panel").hidden;

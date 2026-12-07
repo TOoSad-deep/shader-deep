@@ -20,10 +20,10 @@ from pydantic import ValidationError
 from shader_deep.cli.analysis import main as analysis_main
 from shader_deep.cli.generation import parse_args
 from shader_deep.cli.workflow import _arguments as workflow_arguments
-from shader_deep.infrastructure.storage.report_package import ReferenceAsset, ReportManifest, write_report_package
+from shader_deep.infrastructure.storage.report_package import ReferenceAsset, ReportManifest
 from shader_deep.web.jobs import Job, Jobs, Submission, _command
 from shader_deep.workflows.optimization_workflow import WorkflowState
-from tests.unit_tests.infrastructure.test_report_package import package_libraries
+from tests.unit_tests.fixtures._legacy_report_fixture import package_libraries, write_report_fixture
 
 
 def png_bytes() -> bytes:
@@ -158,7 +158,7 @@ class WebJobsTests(TestCase):
         manifest = ReportManifest(
             reference=ReferenceAsset(sha256=hashlib.sha256(png_bytes()).hexdigest()), target_element_id="E1", status="completed"
         )
-        write_report_package(report, package_libraries(), manifest, png_bytes())
+        write_report_fixture(report, package_libraries(), manifest, png_bytes())
         (job.root / "stdout.txt").write_text(json.dumps({"status": "partial", "report_dir": str(report)}))
         return job
 

@@ -4,7 +4,7 @@
   const live = () => window.SDLive;
   const modes = {
     workflow: "完整工作流", analyze: "全图观察", plan: "从观察包规划",
-    planned: "从规划方案生成", generate: "从 PNG 直接生成", review: "独立视觉评审",
+    planned: "从规划方案生成", report: "从历史五库任务生成", generate: "从 PNG 直接生成", review: "独立视觉评审",
     import: "导入 CLI 报告包", glsl: "打开 GLSL 文件",
   };
   const dimensions = [
@@ -33,7 +33,10 @@
   function num(id, title, min, max, step = "1") {
     return field(id, title, '<input type="number" id="' + id + '" min="' + min + '" max="' + max + '" step="' + step + '" placeholder="沿用任务默认">');
   }
-  function selectedPackage() { return selectedPackages[el("nr-source")?.selectedIndex]; }
+  const packageMode = mode => ["plan", "planned", "report"].includes(mode);
+  const sketchMode = mode => mode === "planned" || mode === "report";
+  const canUseLegacyReport = job => job.analysis_protocol === "five_libraries_v1" && Boolean(job.sketches?.length);
+  const selectedPackage = () => selectedPackages[el("nr-source")?.value];
   function error(message) {
     el("nr-error").textContent = message;
     el("nr-error").hidden = !message;
@@ -103,15 +106,15 @@
     selectedPackages = [];
     packageListKey = "";
     const mode = el("nr-mode").value;
-    const packageMode = mode === "plan" || mode === "planned";
     const hasImage = ["workflow", "generate", "analyze", "review"].includes(mode);
-    const hasBudget = ["workflow", "generate", "planned", "plan"].includes(mode);
+    const hasBudget = mode === "workflow" || mode === "generate" || packageMode(mode);
     const template = [
       hasImage ? imageFields("reference", "参考 PNG") : "",
       mode === "review" ? imageFields("rendered", "待评审的渲染 PNG") : "",
-      packageMode ? field("nr-source", "上游已发布报告包", '<select id="nr-source"></select>') : "",
-      mode === "planned" ? field("nr-sketch", "整图方案", '<select id="nr-sketch"></select>') +
+      packageMode(mode) ? field("nr-source", mode === "report" ? "历史五库任务" : "上游已发布报告包", '<select id="nr-source"></select>') : "",
+      sketchMode(mode) ? field("nr-sketch", mode === "report" ? "草图方案" : "整图方案", '<select id="nr-sketch"></select>') +
         field("nr-alt", "局部备选", '<select id="nr-alt"></select><p id="nr-composition" class="tiny"></p>') : "",
+      mode === "report" ? field("nr-background", "背景要求", '<input id="nr-background" maxlength="1000" value="透明" required>') : "",
       mode === "import" ? field("nr-import-dir", "已发布报告目录", '<input id="nr-import-dir" type="file" webkitdirectory multiple><p class="tiny">选择包含 manifest.json 的观察包或规划包。文件保存在本机；整体上限为 24 MB。</p>') : "",
       mode === "glsl" ? field("nr-glsl", "Shader 源文件", '<input id="nr-glsl" type="file" accept=".glsl,.frag,.fs,text/plain">') : "",
       ["import", "glsl", "planned", "review"].includes(mode) ? "" : field("nr-prompt", "本次要求", '<textarea id="nr-prompt" rows="3" maxlength="8000" required placeholder="例如：复刻参考图中玻璃球的轮廓与粉色边缘光。"></textarea>'),
@@ -121,7 +124,7 @@
         (mode === "workflow" ? '<div class="field-grid-2">' + num("nr-rounds", "最多轮数", 1, 5) + num("nr-tokens", "输出 token 总预算", 1, "") + '</div>' : '') +
         (mode !== "workflow" ? '<div class="field-grid-2">' + num("nr-width", "宽度", 1, 2048) + num("nr-height", "高度", 1, 2048) + '</div>' : '') +
         num("nr-time", "渲染时刻（秒）", "", "", "any") +
-        (mode === "generate" || mode === "planned" ? num("nr-attempts", "最多渲染次数", 1, 10) : "") +
+        (mode === "generate" || sketchMode(mode) ? num("nr-attempts", "最多渲染次数", 1, 10) : "") +
         (mode !== "plan" ? '<label><input id="nr-memory" type="checkbox"' + (mode === "workflow" ? " checked" : "") + '> 启用按需视觉记忆</label>' : '') +
         '</div></details>' : "",
     ];
@@ -144,13 +147,20 @@
         dimensions: dimensions.map(([id, check]) => ({id, required_checks: [check]})),
       }, null, 2);
     }
-    if (packageMode) populatePackages(mode, upstream);
+    if (packageMode(mode)) populatePackages(mode, upstream);
+  }
+
+  function packageSources(mode) {
+    if (mode === "report") {
+      // 历史任务已有校验过的草图索引，按任务 ID 绑定旧报告。
+      return live().jobs.filter(canUseLegacyReport).map(job => ({job, pkg:{path:"", sketches:job.sketches}}));
+    }
+    const protocol = mode === "plan" ? "scene_observations_v1" : "scene_planning_v1";
+    return live().jobs.flatMap(job => (job.packages || []).filter(pkg => pkg.protocol === protocol).map(pkg => ({job, pkg})));
   }
 
   function populatePackages(mode, upstream) {
-    const proto = mode === "plan" ? "scene_observations_v1" : "scene_planning_v1";
-    const packages = live().jobs.flatMap(job => (job.packages || [])
-      .filter(pkg => pkg.protocol === proto).map(pkg => ({job, pkg})));
+    const packages = packageSources(mode);
     const key = JSON.stringify(packages.map(({job,pkg}) => [job.id, job.name, pkg.path, pkg.sketches]));
     if (key === packageListKey) return;
     packageListKey = key;
@@ -160,21 +170,24 @@
     selectedPackages = packages;
     const select = el("nr-source");
     select.replaceChildren();
+    if (mode === "report" && packages.length) select.add(option("", "请选择历史五库任务"));
     for (const [i, {job, pkg}] of packages.entries()) {
-      select.add(option(String(i), (job.name || job.id) + " · " + pkg.path));
+      select.add(option(String(i), [job.name || job.id, pkg.path].filter(Boolean).join(" · ")));
       if ((upstream?.source === job.id && (!upstream.source_package || upstream.source_package === pkg.path)) ||
           (previous?.job.id === job.id && previous.pkg.path === pkg.path)) select.value = String(i);
     }
     if (!packages.length) {
       select.add(option("", "暂无可用报告包"));
-      el("nr-hint").textContent = "先运行" + (mode === "plan" ? "全图观察" : "规划") + "，或从本机导入已发布的报告包。";
+      el("nr-hint").textContent = mode === "report" ? "此工作台暂无可用的历史五库任务。独立报告目录可使用命令行 --report。" :
+        "先运行" + (mode === "plan" ? "全图观察" : "规划") + "，或从本机导入已发布的报告包。";
       el("nr-submit").disabled = true;
-      if (mode === "planned") populateSketches();
+      if (sketchMode(mode)) populateSketches();
       return;
     }
     el("nr-submit").disabled = submitting;
-    el("nr-hint").textContent = mode === "planned" ? "生成继承上游包中的参考图、用户要求和渲染条件。" : "";
-    if (mode === "planned") {
+    el("nr-hint").textContent = mode === "report" ? "使用历史报告保存的参考图，选择草图后填写本次生成要求。" :
+      mode === "planned" ? "生成继承上游包中的参考图、用户要求和渲染条件。" : "";
+    if (sketchMode(mode)) {
       select.onchange = () => populateSketches();
       const preserve = previous && selectedPackage()?.job.id === previous.job.id && selectedPackage()?.pkg.path === previous.pkg.path;
       populateSketches(preserve ? previousSketch : "", preserve ? previousAlt : "");
@@ -200,7 +213,7 @@
   function refreshSources() {
     if (!dialog?.open || submitting) return;
     const mode = el("nr-mode").value;
-    if (mode === "plan" || mode === "planned") populatePackages(mode);
+    if (packageMode(mode)) populatePackages(mode);
     else {
       refreshImages("reference");
       refreshImages("rendered");
@@ -247,14 +260,21 @@
       body.prompt = body.review_task?.requirements || body.prompt;
       body.rendered = await imageInput("rendered");
     }
-    if (mode === "planned" || mode === "plan") {
-      const {job, pkg} = selectedPackage();
+    if (packageMode(mode)) {
+      const source = selectedPackage();
+      if (!source) throw new Error("请选择可用的上游报告。");
+      const {job, pkg} = source;
       body.source = job.id;
-      body.source_package = pkg.path;
-      if (mode === "planned") {
-        body.prompt = pkg.prompt || body.prompt;
+      if (pkg.path) body.source_package = pkg.path;
+      if (sketchMode(mode)) {
         body.sketch = el("nr-sketch").value;
+        if (!body.sketch) throw new Error("请选择草图方案。");
         if (el("nr-alt").value !== "") body.alternative = Number(el("nr-alt").value);
+      }
+      if (mode === "planned") body.prompt = pkg.prompt || body.prompt;
+      if (mode === "report") {
+        body.background = el("nr-background").value.trim();
+        if (!body.background) throw new Error("请填写背景要求。");
       }
     }
     for (const [id, key] of [["rounds", "max_rounds"], ["tokens", "max_output_tokens"], ["time", "time"], ["width", "width"], ["height", "height"], ["attempts", "attempts"]]) {
@@ -337,5 +357,5 @@
     el("nr-name").value = title || "";
     if (reviewTask) el("nr-review").value = JSON.stringify(reviewTask, null, 2);
   }
-  window.SDNEWRUN = {init, open, openReview};
+  window.SDNEWRUN = {init, open, openReview, canUseLegacyReport};
 })();

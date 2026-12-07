@@ -8,7 +8,9 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import patch
+from zipfile import ZipFile
 
+from scripts.check_distribution import check_wheel
 from scripts.check_repository import check_imports, check_links, main
 
 
@@ -121,3 +123,11 @@ class RepositoryChecksTests(TestCase):
             self.assertEqual(main(), 1)
             path.write_text("from shader_deep.domain.tasks import TaskRecord\n", encoding="utf-8")
             self.assertEqual(main(), 0)
+
+    def test_wheel_check_rejects_retired_files_before_importing(self) -> None:
+        wheel = self.app / "fixture.whl"
+        with ZipFile(wheel, "w") as archive:
+            archive.writestr("shader_deep/web/assets/app.js", "")
+            archive.writestr("shader_deep/domain/five_libraries/operations.py", "")
+        with self.assertRaisesRegex(ValueError, r"retired files: .*operations\.py, .*app\.js"):
+            check_wheel(wheel)

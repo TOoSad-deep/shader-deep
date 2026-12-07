@@ -17,8 +17,8 @@ from shader_deep.domain.blackboard import add_target, add_task, new_blackboard
 from shader_deep.domain.five_libraries import Alternative, Issue, Mechanism, MechanismRef, Sketch
 from shader_deep.domain.tasks import CandidateRecord, TargetRecord, TaskRecord
 from shader_deep.infrastructure.storage.generation_inputs import capture_generation_inputs
-from shader_deep.infrastructure.storage.report_package import ReferenceAsset, ReportManifest, write_report_package
-from tests.unit_tests.infrastructure.test_report_package import package_libraries
+from shader_deep.infrastructure.storage.report_package import ReferenceAsset, ReportManifest
+from tests.unit_tests.fixtures._legacy_report_fixture import package_libraries, write_report_fixture
 
 
 class GenerationInputsTests(TestCase):
@@ -46,7 +46,7 @@ class GenerationInputsTests(TestCase):
             gaps=(Issue(refs=(), description="一个探索方向未完成"),),
             open_questions=(Issue(refs=("S2",), description="需核对右下亮斑"),),
         )
-        self.report = write_report_package(self.root / "report", self.library, self.manifest, self.reference)
+        self.report = write_report_fixture(self.root / "report", self.library, self.manifest, self.reference)
 
     def test_default_and_alternative_keep_public_references_separate(self) -> None:
         default = capture_generation_inputs(self.report, self.root / "default", "S1")
@@ -81,7 +81,7 @@ class GenerationInputsTests(TestCase):
                 "sketches": (selected, referenced, nested),
             }
         )
-        report = write_report_package(self.root / "nested-report", library, self.manifest, self.reference)
+        report = write_report_fixture(self.root / "nested-report", library, self.manifest, self.reference)
         captured = capture_generation_inputs(report, self.root / "nested-run", "S1", alternative=0)
         scheme = json.loads(captured.scheme_json)
         self.assertEqual(scheme["selected"]["choices"], {"F1": ["M2"]})

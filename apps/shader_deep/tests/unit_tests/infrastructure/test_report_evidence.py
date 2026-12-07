@@ -15,70 +15,54 @@ from unittest import TestCase
 from PIL import Image
 
 from shader_deep.agents.analysis.observations import ReferenceObservations
-from shader_deep.domain.evidence import ImageRegion, MeasurementRequest, MeasurementSpec
+from shader_deep.domain.evidence import ImageRegion, MeasurementRecord, MeasurementRequest, MeasurementSpec
 from shader_deep.domain.five_libraries import ExplorationSubmission
-from shader_deep.domain.five_libraries.validation import exploration_library
 from shader_deep.infrastructure.llm.messages import _message
-from shader_deep.infrastructure.storage.analysis_materials import package_materials
-from shader_deep.infrastructure.storage.report_evidence import EvidenceAsset, ReportEvidence, evidence_bytes
-from shader_deep.infrastructure.storage.report_package import ReferenceAsset, ReportManifest, read_report_package, write_report_package
-from tests.unit_tests.domain.test_five_libraries import report, target
+from shader_deep.infrastructure.storage.report_evidence import ReportEvidence
+from shader_deep.infrastructure.storage.report_package import read_report_package
+from tests.unit_tests.domain.test_five_libraries import report
+from tests.unit_tests.fixtures._legacy_report_fixture import FIVE_LIBRARY_REPORT, write_report_fixture
 
 
 class ReportEvidenceTests(TestCase):
     def setUp(self) -> None:
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        with Image.new("RGBA", (20, 16), (10, 20, 30, 128)) as image:
-            stream = io.BytesIO()
-            image.save(stream, format="PNG")
-        self.reference = stream.getvalue()
-        self.digest = hashlib.sha256(self.reference).hexdigest()
+        self.reference = (FIVE_LIBRARY_REPORT / "reference.png").read_bytes()
+        self.manifest, self.library = read_report_package(FIVE_LIBRARY_REPORT)
+        self.crop = ReportEvidence.model_validate_json((FIVE_LIBRARY_REPORT / "evidence.json").read_bytes())
+        self.assets = {asset.path: (FIVE_LIBRARY_REPORT / asset.path).read_bytes() for asset in self.crop.assets}
         self.url = "data:image/png;base64," + base64.b64encode(self.reference).decode()
         self.worker = ReferenceObservations(self.url, self.root / "observations", "explorer-1", 3)
-        self.target = target()
 
-    def _accept(self, value: ExplorationSubmission) -> None:
-        self.materials = self.worker.snapshot(value)
-
-    def test_presented_bytes_survive_source_change_and_cleanup(self) -> None:
-        value = self._record()
-        if self.record.artifact_path is None:
-            self.fail("缺少裁剪")
-        original = Path(self.record.artifact_path).read_bytes()
-        Path(self.record.artifact_path).write_bytes(b"changed after presentation")
-        self._accept(value)
-        shutil.rmtree(self.worker.measurements.directory)
-        packed, assets = package_materials(self.materials, self.digest)
-        if packed is None:
-            self.fail("缺少证据")
-        self.assertEqual(tuple(assets.values()), (original,))
-        read_report_package(self._write(packed, assets, value, "frozen"))
-
-    def _record(self, kind: Literal["crop", "region_stats", "line_profile"] = "crop") -> ExplorationSubmission:
+    def _record(self, kind: Literal["crop", "region_stats", "line_profile"]) -> MeasurementRecord:
         record, _ = self.worker.measurements.measure(
             MeasurementRequest(question="观察", measurement=MeasurementSpec(kind=kind, region=ImageRegion(left=2, top=3, right=10, bottom=12)))
         )
-        self.record = record
-        self.worker.mark_presented([self.worker.context(_message({}, self.url))])
-        return ExplorationSubmission.model_validate({**report().model_dump(mode="json"), "evidence_links": {"F1": [record.id]}})
+        return record
 
-    def _write(self, evidence: ReportEvidence, assets: dict[str, bytes], value: ExplorationSubmission, name: str) -> Path:
-        declaration = EvidenceAsset(path="evidence.json", sha256=hashlib.sha256(evidence_bytes(evidence)).hexdigest())
-        manifest = ReportManifest(reference=ReferenceAsset(sha256=self.digest), target_element_id="E1", status="completed", evidence=declaration)
-        return write_report_package(
-            self.root / name, exploration_library(value, self.target), manifest, self.reference, evidence=evidence, evidence_assets=assets
-        )
+    def test_presented_bytes_survive_source_change_and_cleanup(self) -> None:
+        record = self._record("crop")
+        if record.artifact_path is None:
+            self.fail("缺少裁剪")
+        path = Path(record.artifact_path)
+        original = path.read_bytes()
+        self.worker.mark_presented([self.worker.context(_message({}, self.url))])
+        path.write_bytes(b"changed after presentation")
+        value = ExplorationSubmission.model_validate({**report().model_dump(mode="json"), "evidence_links": {"F1": [record.id]}})
+        materials = self.worker.snapshot(value)
+        shutil.rmtree(self.worker.measurements.directory)
+        self.assertEqual(base64.b64decode(materials["asset_contents"][str(path)]), original)
+
+    def _read(self, evidence: ReportEvidence, assets: dict[str, bytes], name: str) -> None:
+        report_path = write_report_fixture(self.root / name, self.library, self.manifest, self.reference, evidence=evidence, evidence_assets=assets)
+        read_report_package(report_path)
 
     def test_crop_requires_png_and_exact_reference_region(self) -> None:
-        value = self._record()
-        self._accept(value)
-        packed, _assets = package_materials(self.materials, self.digest)
-        if packed is None:
-            self.fail("缺少证据")
+        packed = self.crop
         missing = packed.model_copy(update={"records": (replace(packed.records[0], artifact_path=None),), "assets": ()})
         with self.assertRaisesRegex(ValueError, "缺少实际图像"):
-            self._write(missing, {}, value, "missing")
-        for name, size in (("wrong-size", (1, 1)), ("wrong-pixels", (8, 9))):
+            self._read(missing, {}, "missing")
+        for name, size in (("wrong-size", (1, 1)), ("wrong-pixels", (16, 14))):
             with Image.new("RGBA", size, "red") as image:
                 stream = io.BytesIO()
                 image.save(stream, format="PNG")
@@ -86,19 +70,16 @@ class ReportEvidenceTests(TestCase):
             asset = packed.assets[0].model_copy(update={"sha256": hashlib.sha256(data).hexdigest()})
             invalid = packed.model_copy(update={"assets": (asset,)})
             with self.subTest(name=name), self.assertRaisesRegex(ValueError, "原图区域"):
-                self._write(invalid, {asset.path: data}, value, name)
+                self._read(invalid, {asset.path: data}, name)
         data = b"not a PNG"
         asset = packed.assets[0].model_copy(update={"sha256": hashlib.sha256(data).hexdigest()})
         with self.assertRaisesRegex(ValueError, "无法解码"):
-            self._write(packed.model_copy(update={"assets": (asset,)}), {asset.path: data}, value, "not-png")
+            self._read(packed.model_copy(update={"assets": (asset,)}), {asset.path: data}, "not-png")
 
     def test_statistics_require_finite_results_and_correct_semantics(self) -> None:
-        value = self._record("region_stats")
-        self._accept(value)
-        packed, assets = package_materials(self.materials, self.digest)
-        if packed is None:
-            self.fail("缺少证据")
-        read_report_package(self._write(packed, assets, value, "valid-stats"))
+        record = self._record("region_stats")
+        packed = self.crop.model_copy(update={"records": (record,), "assets": (), "links": {"F1": (record.id,)}})
+        self._read(packed, {}, "valid-stats")
         for name, changes in (
             ("missing", {"mean_rgb": None}),
             ("nan", {"mean_luma": float("nan")}),
@@ -107,23 +88,16 @@ class ReportEvidenceTests(TestCase):
         ):
             invalid = packed.model_copy(update={"records": (replace(packed.records[0], **changes),)})
             with self.subTest(name=name), self.assertRaises(ValueError):
-                self._write(invalid, {}, value, name)
+                self._read(invalid, {}, name)
 
     def test_measurement_kinds_reject_foreign_fields_and_invalid_profile_digest(self) -> None:
-        value = self._record()
-        crop = self.record
-        self._record("region_stats")
-        stats = replace(self.record, id=crop.id)
-        self._record("line_profile")
-        profile = replace(self.record, id=crop.id)
+        packed = self.crop
+        crop = packed.records[0]
+        stats = replace(self._record("region_stats"), id=crop.id)
+        profile = replace(self._record("line_profile"), id=crop.id)
         digest = profile.profile_digest
         if digest is None:
             self.fail("缺少剖面摘要")
-        self._accept(value)
-        packed, assets = package_materials(self.materials, self.digest)
-        if packed is None:
-            self.fail("缺少证据")
-        crop = packed.records[0]
         for name, record in (
             ("stats-profile", replace(stats, profile=(float("nan"),))),
             ("stats-digest", replace(stats, profile_digest=digest)),
@@ -136,6 +110,6 @@ class ReportEvidenceTests(TestCase):
             is_crop = record.spec.kind == "crop"
             invalid = packed.model_copy(update={"records": (record,), "assets": packed.assets if is_crop else ()})
             with self.subTest(name=name), self.assertRaises(ValueError):
-                self._write(invalid, assets if is_crop else {}, value, name)
+                self._read(invalid, self.assets if is_crop else {}, name)
         valid = packed.model_copy(update={"records": (profile,), "assets": ()})
-        read_report_package(self._write(valid, {}, value, "valid-profile"))
+        self._read(valid, {}, "valid-profile")

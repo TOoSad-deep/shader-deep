@@ -47,6 +47,7 @@ class SceneGenerationTests(GenerationFixture):
         self.assertEqual(ThreadBoundRenderer.renders, [(32, 24, 0.0)])
         self.assertEqual({path: path.read_bytes() for path in before}, before)
         for request in self.requests:
+            self.assert_input_rules(request, "scene_plan", "scene_elements")
             payload = task_payloads(request)[0]
             self.assertEqual(payload["scene_plan"]["layout"], "保持原图布局与遮挡")
             self.assertEqual([item["code"] for item in payload["scene_elements"]], [CIRCLE_CODE, RECTANGLE_CODE])

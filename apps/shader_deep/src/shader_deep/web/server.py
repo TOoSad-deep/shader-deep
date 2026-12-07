@@ -145,11 +145,20 @@ class Handler(BaseHTTPRequestHandler):
         except ValueError as error:
             self._json(404, {"error": str(error)})
 
+    def _page(self, path: str) -> None:
+        if path == "/classic":
+            self.send_response(302)
+            self.send_header("Location", "/")
+            self.send_header("Content-Length", "0")
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            return
+        page = (ASSETS / "studio.html").read_text(encoding="utf-8").replace("__TOKEN__", self.server.token)
+        self._send(200, page.encode(), "text/html; charset=utf-8")
+
     def _get(self, path: str) -> None:
         if path in {"/", "/studio-v2.html", "/classic"}:
-            filename = "index.html" if path == "/classic" else "studio.html"
-            page = (ASSETS / filename).read_text(encoding="utf-8").replace("__TOKEN__", self.server.token)
-            self._send(200, page.encode(), "text/html; charset=utf-8")
+            self._page(path)
             return
         if path.count("/") == 1 and Path(path).suffix in STATIC_TYPES:
             asset = ASSETS / path[1:]

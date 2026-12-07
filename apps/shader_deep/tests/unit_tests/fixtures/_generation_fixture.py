@@ -15,9 +15,9 @@ import httpx2
 from PIL import Image
 
 from shader_deep.agents.generation.options import GenerationOptions
-from shader_deep.infrastructure.storage.report_package import ReferenceAsset, ReportManifest, write_report_package
+from shader_deep.infrastructure.storage.report_package import ReferenceAsset, ReportManifest
 from tests.unit_tests.agents.test_context import BASE_CODE, fixture_state
-from tests.unit_tests.infrastructure.test_report_package import package_libraries
+from tests.unit_tests.fixtures._legacy_report_fixture import package_libraries, write_report_fixture
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -30,7 +30,7 @@ def generation_report(root: Path) -> Path:
         image.save(reference)
     content = reference.read_bytes()
     manifest = ReportManifest(reference=ReferenceAsset(sha256=hashlib.sha256(content).hexdigest()), target_element_id="E1", status="completed")
-    return write_report_package(root / "report", package_libraries(), manifest, content)
+    return write_report_fixture(root / "report", package_libraries(), manifest, content)
 
 
 def task_payloads(request: dict[str, object]) -> list[dict[str, object]]:
@@ -87,6 +87,12 @@ class GenerationFixture(TestCase):
         transport = patch("httpx2.Client.send", autospec=True, side_effect=self.respond)
         transport.start()
         self.addCleanup(transport.stop)
+
+    def assert_input_rules(self, request: dict[str, object], *expected: str) -> str:
+        prompt = "\n".join(str(message["content"]) for message in request["messages"] if message["role"] == "system")
+        keys = ("planning_scheme", "generation_scheme", "scene_plan", "scene_elements")
+        self.assertCountEqual([key for key in keys if key in prompt], expected)
+        return prompt
 
     def call(self, name: str, arguments: dict[str, object]) -> dict[str, object]:
         return {

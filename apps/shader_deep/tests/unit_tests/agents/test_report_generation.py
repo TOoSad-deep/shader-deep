@@ -68,6 +68,7 @@ class ReportGenerationTests(GenerationFixture):
         self.assertEqual(Path(record["inputs"]["baseline"]["code_path"]).read_text(), BASE_CODE)
         self.assertEqual(self.state["candidates"]["B7"].code_path, "baseline.glsl")
         for request in self.requests:
+            self.assert_input_rules(request, "generation_scheme")
             payload = task_payloads(request)[0]
             self.assertEqual(payload["generation_scheme"]["selected"]["choices"], {"F1": ["M2"]})
             self.assertEqual(payload["candidates"][0]["code"], BASE_CODE)

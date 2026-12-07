@@ -1,0 +1,34 @@
+[
+  {
+    "id": "S1",
+    "element_id": "E1",
+    "name": "二维分层",
+    "default": {
+      "F1": [
+        "M1"
+      ]
+    },
+    "composition": "对 [[F1]] 应用一处局部遮罩",
+    "alternatives": [
+      {
+        "choices": {
+          "F1": [
+            "M2"
+          ]
+        },
+        "reason": "保留亮斑形态的不确定性"
+      }
+    ]
+  },
+  {
+    "id": "S2",
+    "element_id": "E1",
+    "name": "另一个观察方案",
+    "default": {
+      "F2": [
+        "M1"
+      ]
+    },
+    "composition": "对 [[F2]] 单独应用"
+  }
+]

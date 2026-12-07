@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import base64
-import hashlib
 import io
 import json
 import shutil
@@ -14,23 +13,19 @@ from unittest import TestCase
 from PIL import Image
 
 from shader_deep.agents.analysis.observations import ReferenceObservations
-from shader_deep.domain.evidence import ImageRegion, MeasurementRequest, MeasurementSpec
-from shader_deep.domain.five_libraries import Element, ExplorationSubmission, Feature, Mechanism, MechanismRef, Sketch, validate_exploration
-from shader_deep.domain.five_libraries.models import MergeGroup, MergeProposal
-from shader_deep.domain.five_libraries.operations import apply_merges, collect_explorations, exploration_mappings
+from shader_deep.domain.evidence import ImageRegion
+from shader_deep.domain.five_libraries import ExplorationSubmission, Feature, Mechanism, MechanismRef, Sketch
 from shader_deep.domain.five_libraries.references import parse_references
-from shader_deep.domain.five_libraries.validation import exploration_library
 from shader_deep.infrastructure.llm.messages import _message
-from shader_deep.infrastructure.storage.analysis_materials import package_materials
 from shader_deep.infrastructure.storage.generation_inputs import _reuse_generation_inputs, capture_generation_inputs
-from shader_deep.infrastructure.storage.report_evidence import EvidenceAsset, evidence_bytes, evidence_path
-from shader_deep.infrastructure.storage.report_package import ReferenceAsset, ReportManifest, read_report_package, read_sketch, write_report_package
+from shader_deep.infrastructure.storage.report_evidence import evidence_path
+from shader_deep.infrastructure.storage.report_package import read_report_package, read_sketch
+from tests.unit_tests.fixtures._legacy_report_fixture import FIVE_LIBRARY_REPORT
 
 
 class ReferenceObservationTests(TestCase):
     def setUp(self) -> None:
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        self.target = Element(id="E1", name="目标", region="中央", feature_ids=())
         self.feature = Feature(id="F1", description="圆形", mechanism_refs=(MechanismRef(id="M1"),))
         self.method = Mechanism(id="M1", name="轮廓", method="基础圆盘平滑遮罩, 可调半径和边缘")
         self.sketch = Sketch(id="S1", element_id="E1", name="圆盘", default={"F1": ("M1",)}, composition="用 [[M1]] 保持 [[F1]]")
@@ -89,70 +84,22 @@ class ReferenceObservationTests(TestCase):
             tool.invoke({"kind": "region_stats", "region": {"left": 0, "top": 0, "right": 1, "bottom": 1}, "question": "颜色"})
 
     def test_evidence_package_moves_and_generation_freezes_all_bytes(self) -> None:
-        evidence = self._evidence()
-        record, _ = evidence.measurements.measure(
-            MeasurementRequest(question="轮廓", measurement=MeasurementSpec(kind="crop", region=ImageRegion(left=2, top=3, right=10, bottom=12)))
-        )
-        evidence.mark_presented([evidence.context(_message({}, self.url))])
-        report = ExplorationSubmission(
-            features=(self.feature,),
-            relations=(),
-            mechanisms=(self.method,),
-            sketches=(self.sketch,),
-            context_notes=("辅助背景",),
-            evidence_links={"F1": (record.id,)},
-        )
-        materials = evidence.snapshot(report)
-        packed, assets = package_materials(materials, hashlib.sha256(self.reference).hexdigest())
-        declaration = EvidenceAsset(path="evidence.json", sha256=hashlib.sha256(evidence_bytes(packed)).hexdigest())
-
-        library = exploration_library(report, self.target)
-        manifest = ReportManifest(
-            reference=ReferenceAsset(sha256=hashlib.sha256(self.reference).hexdigest()),
-            target_element_id="E1",
-            status="completed",
-            evidence=declaration,
-        )
-        package = write_report_package(self.root / "report", library, manifest, self.reference, evidence=packed, evidence_assets=assets)
+        package = shutil.copytree(FIVE_LIBRARY_REPORT, self.root / "report")
         moved = self.root / "moved"
-        shutil.move(package, moved)
-        read_report_package(moved)
-        self.assertEqual(read_sketch(moved, "S1")["evidence"]["links"], {"F1": [record.id]})
+        package.rename(moved)
+        expected = json.loads((moved / "evidence.json").read_bytes())
+        self.assertEqual(read_sketch(moved, "S1")["evidence"]["links"], expected["links"])
         captured = capture_generation_inputs(moved, self.root / "generation", "S1")
         copied = _reuse_generation_inputs(captured, self.root / "generation-2", "S1")
         self.assertEqual(captured.binding.content_sha256, copied.binding.content_sha256)
         self.assertTrue(any(path.endswith("evidence.json") for path in captured.files))
-        asset = next(iter(assets))
-        (moved / asset).write_bytes(b"changed")
+        (moved / expected["assets"][0]["path"]).write_bytes(b"changed")
         with self.assertRaisesRegex(ValueError, "哈希"):
             read_report_package(moved)
         read_report_package(Path(captured.binding.report_path))
         (Path(copied.binding.report_path) / "evidence.json").unlink()
         with self.assertRaises(OSError):
             read_report_package(Path(copied.binding.report_path))
-
-    def test_namespace_allocation_preserves_unregistered_variables_across_sources(self) -> None:
-        first = ExplorationSubmission(
-            features=(self.feature,),
-            relations=(),
-            mechanisms=(self.method.model_copy(update={"method": "参数 M2 控制半径"}),),
-            sketches=(self.sketch,),
-        )
-        second = first.model_copy(update={"mechanisms": (self.method,)})
-        validate_exploration(first, self.target)
-        library, _, _ = collect_explorations(self.target, {"one": first, "two": second})
-        mapping = exploration_mappings(self.target, {"one": first, "two": second})
-        self.assertEqual(mapping["one"]["M1"], "M1")
-        self.assertEqual(mapping["two"]["M1"], "M3")
-        self.assertEqual(library.mechanisms[0].method, "参数 M2 控制半径")
-        self.assertEqual(library.sketches[1].default, {"F2": ("M3",)})
-
-        merged = apply_merges(library, MergeProposal(groups=(MergeGroup(kind="mechanisms", ids=("M1", "M3"), keep="M1"),)), "E1")
-        manifest = ReportManifest(
-            reference=ReferenceAsset(sha256=hashlib.sha256(self.reference).hexdigest()), target_element_id="E1", status="completed"
-        )
-        package = write_report_package(self.root / "variable-report", merged, manifest, self.reference)
-        self.assertEqual(read_report_package(package)[1].mechanisms[0].method, "参数 M2 控制半径")
 
     def test_evidence_paths_reject_escape_and_external_symlink(self) -> None:
         for path in ("/outside/secret.png", "evidence/../secret.png", "other/secret.png", "evidence/secret.txt"):
@@ -165,28 +112,3 @@ class ReferenceObservationTests(TestCase):
         (self.root / "evidence" / "link.png").symlink_to(outside)
         with self.assertRaises(ValueError):
             evidence_path(self.root, "evidence/link.png")
-
-    def test_legacy_evidence_delivery_survives_source_cleanup(self) -> None:
-        evidence = self._evidence()
-        record, _ = evidence.measurements.measure(
-            MeasurementRequest(question="轮廓", measurement=MeasurementSpec(kind="crop", region=ImageRegion(left=2, top=3, right=10, bottom=12)))
-        )
-        evidence.mark_presented([evidence.context(_message({}, self.url))])
-        report = ExplorationSubmission(
-            features=(self.feature,), relations=(), mechanisms=(self.method,), sketches=(self.sketch,), evidence_links={"F1": (record.id,)}
-        )
-        materials = evidence.snapshot(report)
-        shutil.rmtree(evidence.measurements.directory)
-        digest = hashlib.sha256(self.reference).hexdigest()
-        packed, assets = package_materials(materials, digest)
-        manifest = ReportManifest(
-            reference=ReferenceAsset(sha256=digest),
-            target_element_id="E1",
-            status="completed",
-            evidence=EvidenceAsset(path="evidence.json", sha256=hashlib.sha256(evidence_bytes(packed)).hexdigest()),
-        )
-        package = write_report_package(
-            self.root / "legacy", exploration_library(report, self.target), manifest, self.reference, evidence=packed, evidence_assets=assets
-        )
-        self.assertIsNotNone(read_report_package(package)[0].evidence)
-        self.assertEqual(read_sketch(package, "S1")["evidence"]["links"], {"F1": [record.id]})

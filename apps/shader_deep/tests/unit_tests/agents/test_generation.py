@@ -137,6 +137,7 @@ class GenerationTests(GenerationFixture):
         self.response = respond
         outcome = run_generation(self.state, "G1", asset_root=self.root, options=self.options)
         self.assertEqual((outcome.stop_reason, len(self.requests)), ("completed", 2))
+        self.assert_input_rules(self.requests[0])
         snapshot = json.loads((outcome.run_dir / "run.json").read_text())
         self.assertEqual(Path(snapshot["inputs"]["reference"]).read_bytes(), PNG)
         self.assertNotEqual(reference.read_bytes(), PNG)

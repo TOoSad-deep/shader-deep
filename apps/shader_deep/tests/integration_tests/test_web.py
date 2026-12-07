@@ -81,10 +81,20 @@ class WebHTTPTests(TestCase):
         status, page = self.request("GET", "/")
         self.assertEqual(status, 200)
         self.assertIn(self.server.token.encode(), page)
-        for path in ("/app.js", "/style.css", "/api/jobs"):
+        for path in ("/studio-v2.html", "/studio-app.js", "/studio.css", "/studio-gates.js", "/api/jobs"):
             with self.subTest(path=path):
                 self.assertEqual(self.request("GET", path)[0], 200)
         self.assertEqual(self.request("GET", "/.env")[0], 404)
+
+    def test_classic_bookmark_redirects_and_old_assets_are_gone(self) -> None:
+        self.connection.request("GET", "/classic")
+        response = self.connection.getresponse()
+        self.assertEqual(response.status, 302)
+        self.assertEqual(response.getheader("Location"), "/")
+        self.assertEqual(response.read(), b"")
+        for path in ("/index.html", "/app.js", "/style.css"):
+            with self.subTest(path=path):
+                self.assertEqual(self.request("GET", path)[0], 404)
 
     def test_cross_origin_token_and_host_checks_block_submission(self) -> None:
         for headers in ({}, {**self.headers(), "Origin": "https://example.com"}, {**self.headers(), "X-Shader-Token": "wrong"}):
@@ -130,8 +140,8 @@ class WebHTTPTests(TestCase):
         )
 
     def assert_historical_rollback(self, page: Page) -> None:
-        page.get_by_role("button", name="历史候选 earlier", exact=True).click()
-        expect(page.locator("#preview")).to_have_attribute("src", "/files/archived/earlier.png")
+        page.locator('[data-preview-id="earlier"]').click()
+        self.assert_preview_sources(page, "/files/archived/reference.png", "/files/archived/earlier.png")
         expect(page.locator("#gate-summary")).to_contain_text("inconclusive")
         expect(page.locator("#gate-regressions")).to_contain_text("光照")
         expect(page.locator("#gate-diagnosis")).to_be_hidden()
@@ -144,19 +154,30 @@ class WebHTTPTests(TestCase):
             page.locator("#gate-submit").click()
         self.assertEqual(rollback.value.post_data_json, {"action": "rollback", "candidate_id": "best", "expected_revision": 9})
 
+    def assert_preview_sources(self, page: Page, *sources: str) -> None:
+        page.wait_for_function(
+            """expected => {
+                const inspector = document.querySelector(".studio-stage shader-inspector-v2");
+                return !inspector.hasAttribute("aria-busy") && JSON.stringify(inspector.images.map(image => image.src)) === JSON.stringify(expected);
+            }""",
+            arg=list(sources),
+        )
+
     def assert_archived_acceptance(self, page: Page, png: bytes) -> None:
         evidence = page.locator("#gate-evidence")
         expect(evidence).to_contain_text("Δ -10.0")
         expect(evidence).to_contain_text("圆环开口可见 → 开口被填平")
         expect(evidence).to_contain_text("当前帧没有完整动作")
         expect(evidence).not_to_contain_text("只影响亮度")
-        page.locator("#image").set_input_files({"name": "next-job.png", "mimeType": "image/png", "buffer": png})
-        expect(page.locator("#draft-image")).to_have_attribute("src", "data:image/png;base64," + base64.b64encode(png).decode())
-        expect(page.locator("#reference")).to_have_attribute("src", "/files/archived/reference.png")
-        page.locator("#reference").evaluate("(image) => image.decode()")
+        page.locator("#open-new-run").click()
+        page.locator("#nr-file-input").set_input_files({"name": "next-job.png", "mimeType": "image/png", "buffer": png})
+        expect(page.locator("#nr-reference-thumb")).to_be_visible()
+        page.locator("#nr-reference-thumb").evaluate("(image) => image.decode()")
+        self.assert_preview_sources(page, "/files/archived/reference.png", "/files/archived/current.png")
+        page.get_by_role("button", name="取消", exact=True).click()
         with page.expect_response("**/best-review/review.json"):
-            page.get_by_role("button", name="历史最佳", exact=True).click()
-        expect(page.locator("#preview")).to_have_attribute("src", "/files/archived/current.png")
+            page.locator('[data-preview-id="best"]').click()
+        self.assert_preview_sources(page, "/files/archived/reference.png", "/files/archived/current.png")
         expect(page.locator("#gate-summary")).to_contain_text("no_major_issue_observed")
         expect(page.locator("#gate-diagnosis")).to_contain_text("evidence_gap")
         expect(page.get_by_role("link", name="诊断建议")).to_have_attribute("href", "/files/archived/best-card.json")
@@ -167,8 +188,8 @@ class WebHTTPTests(TestCase):
             page.locator("#gate-submit").click()
             expect(page.locator("#gate-error")).to_contain_text("请切回本轮候选")
         self.assertEqual(submissions, [])
-        page.get_by_role("button", name="本轮候选", exact=True).click()
-        page.locator("#preview").evaluate("(image) => image.decode()")
+        page.locator('[data-preview-id="current"]').click()
+        self.assert_preview_sources(page, "/files/archived/reference.png", "/files/archived/current.png")
         page.locator("#gate-action").select_option("accept")
         page.locator("#gate-reason").fill("接受当前差异")
         with page.expect_request("**/api/advance/archived") as accepted:
@@ -248,7 +269,7 @@ class WebHTTPTests(TestCase):
             page.route("**/best-review/review.json", lambda route: route.fulfill(content_type="application/json", body=review))
             page.route("**/earlier-review/review.json", lambda route: route.fulfill(content_type="application/json", body=review))
             page.route("**/api/advance/archived", lambda route: route.fulfill(json={"ok": True}))
-            page.goto(self.server.origin + "/classic")
+            page.goto(self.server.origin)
             self.assert_archived_acceptance(page, png)
             page.locator("#gate-reason").clear()
             page.locator("#gate-action").select_option("reroute")
@@ -269,14 +290,21 @@ class WebHTTPTests(TestCase):
 
     def test_retry_current_frame_and_supply_ids_for_an_older_diagnosis(self) -> None:
         current = {"id": "C1", "preview_path": "candidate.png"}
-        state = {"directory": "/jobs/fixed", "revision": 4, "round": 1, "max_rounds": 1, "current_candidate": current}
+        state = {
+            "directory": "/jobs/fixed",
+            "reference_path": "reference.png",
+            "revision": 4,
+            "round": 1,
+            "max_rounds": 1,
+            "current_candidate": current,
+        }
         job = {
             "id": "fixed",
             "mode": "workflow",
             "status": "gate_b",
             "directory": "/jobs/fixed",
             "details": state,
-            "files": [{"name": name, "url": f"/files/fixed/{name}"} for name in ("candidate.png", "card.json")],
+            "files": [{"name": name, "url": f"/files/fixed/{name}"} for name in ("reference.png", "candidate.png", "card.json")],
             "workflow": {},
             "sketches": [],
         }
@@ -285,9 +313,9 @@ class WebHTTPTests(TestCase):
             page = browser.new_page()
             page.route("**/api/jobs", lambda route: route.fulfill(json=[job]))
             page.route("**/files/fixed/card.json", lambda route: route.fulfill(json=old_card))
-            page.route("**/files/fixed/candidate.png", lambda route: route.fulfill(content_type="image/png", body=png_bytes()))
+            page.route("**/files/fixed/*.png", lambda route: route.fulfill(content_type="image/png", body=png_bytes()))
             page.route("**/api/advance/fixed", lambda route: route.fulfill(json={"ok": True}))
-            page.goto(self.server.origin + "/classic")
+            page.goto(self.server.origin)
             expect(page.locator("#gate-action")).to_have_value("retry_review")
             with page.expect_request("**/api/advance/fixed") as retry:
                 page.locator("#gate-submit").click()
@@ -310,17 +338,17 @@ class WebHTTPTests(TestCase):
     def assert_empty_round_reroute(self, page: Page) -> None:
         empty = page.get_by_role("button", name="本轮暂无候选", exact=True)
         expect(empty).to_have_attribute("aria-pressed", "true")
-        expect(page.locator("#preview")).to_be_hidden()
+        self.assert_preview_sources(page, "/files/fixed/reference.png")
         expect(page.locator("#gate-summary")).to_contain_text("本轮生成未选定候选")
-        page.get_by_role("button", name="历史候选 C1", exact=True).click()
-        expect(page.locator("#preview")).to_be_visible()
+        page.locator('[data-preview-id="C1"]').click()
+        self.assert_preview_sources(page, "/files/fixed/reference.png", "/files/fixed/candidate.png")
         page.locator("#gate-action").select_option("reroute")
         page.locator("#gate-route").select_option("planning_limit")
         page.locator("#gate-reason").fill("更换本轮路线")
         page.locator("#gate-submit").click()
         expect(page.locator("#gate-error")).to_contain_text("请切回本轮候选")
         empty.click()
-        expect(page.locator("#preview")).to_be_hidden()
+        self.assert_preview_sources(page, "/files/fixed/reference.png")
         with page.expect_request("**/api/advance/fixed") as reroute:
             page.locator("#gate-submit").click()
         self.assertEqual(
@@ -349,7 +377,7 @@ class WebHTTPTests(TestCase):
             page = browser.new_page()
             page.route("**/api/jobs", lambda route: route.fulfill(json=[job]))
             page.route("**/api/advance/start", lambda route: route.fulfill(json={"ok": True}))
-            page.goto(self.server.origin + "/classic")
+            page.goto(self.server.origin)
             page.locator("#gate-action").select_option("run_probe")
             page.locator("#gate-sketch").select_option("S1")
             page.locator("#gate-probe").select_option("0")
@@ -394,22 +422,27 @@ class WebHTTPTests(TestCase):
         with sync_playwright() as playwright, playwright.chromium.launch(channel="chromium", headless=True, chromium_sandbox=True) as browser:
             page = browser.new_page()
             page.route("**/api/jobs", lambda route: route.fulfill(json={"id": "queued"}) if route.request.method == "POST" else route.continue_())
-            page.goto(self.server.origin + "/classic")
-            page.locator("#mode").select_option("workflow")
-            page.locator("#image").set_input_files({"name": "reference.png", "mimeType": "image/png", "buffer": png_bytes()})
-            expect(page.locator("#draft-image")).to_be_visible()
-            page.locator("#prompt").fill("画一个球")
-            expect(page.locator("#workflow-rounds")).to_be_hidden()
+            page.goto(self.server.origin)
+            page.locator("#open-new-run").click()
+            page.locator("#nr-mode").select_option("workflow")
+            page.locator("#nr-file-input").set_input_files({"name": "reference.png", "mimeType": "image/png", "buffer": png_bytes()})
+            expect(page.locator("#nr-reference-thumb")).to_be_visible()
+            page.locator("#nr-prompt").fill("画一个球")
+            expect(page.locator("#nr-rounds")).to_be_hidden()
             with page.expect_request(lambda request: request.url.endswith("/api/jobs") and request.method == "POST") as first:
-                page.locator("#submit").click()
+                page.locator("#nr-submit").click()
             self.assertNotIn("max_rounds", first.value.post_data_json)
             self.assertNotIn("max_output_tokens", first.value.post_data_json)
             self.assertNotIn("time", first.value.post_data_json)
-            page.locator("#workflow-options summary").click()
-            for field, value in (("workflow-rounds", "3"), ("workflow-tokens", "1200"), ("workflow-time", "-0.25")):
+            expect(page.locator("#new-run-dialog")).to_be_hidden()
+            page.locator("#open-new-run").click()
+            page.locator("#nr-file-input").set_input_files({"name": "reference.png", "mimeType": "image/png", "buffer": png_bytes()})
+            page.locator("#nr-prompt").fill("画一个球")
+            page.locator("#nr-fields details summary").click()
+            for field, value in (("nr-rounds", "3"), ("nr-tokens", "1200"), ("nr-time", "-0.25")):
                 page.locator(f"#{field}").fill(value)
             with page.expect_request(lambda request: request.url.endswith("/api/jobs") and request.method == "POST") as advanced:
-                page.locator("#submit").click()
+                page.locator("#nr-submit").click()
             payload = advanced.value.post_data_json
             self.assertEqual((payload["max_rounds"], payload["max_output_tokens"], payload["time"]), (3, 1200, -0.25))
 

@@ -1,25 +1,8 @@
-# Shader 生成整体架构与模块设计
+# Shader 生成架构与执行约定
 
-日期: 2026-10-03.
+现行完整工作流先把 E/F/R 观察包交给规划。门禁 A 选定整图方案及评审标准，生成角色经 WebGL2 渲染和回看后提交候选，独立评审将证据交给门禁 B。直接调用 `run_generation_from_planning` 时，由调用方选择已发布的规划方案。
 
-状态: 分阶段实施的设计基线. 本文承接[宏观分析](generation-execution-design.md), 具体规定目录、模块职责、数据交接和四个实施分支. 01 至 04 已落地, 验证及交付状态见各阶段记录; [04 整图组合记录](work-items/generation-04-scene-composition.md#实施记录)是最新进展. 当前代码以[当前架构](architecture.md)为准, 真实模型效果不由离线测试代替.
-
-2026-11-11 增补显式视觉记忆接入, 见下方[按需视觉记忆](#按需视觉记忆); 各项验证与未覆盖范围记在[VISTA 实施记录](work-items/vista-minimal-harness-implementation-20261111.md).
-
-目标是用最小交接层, 把固定五库方案送入现有生成与渲染闭环. 首先完成单方案, 再做方案比较, 最后完成多元素整图组合. 设计与实现保持在 `apps/shader_deep/` 内, 复用现有 DeepAgents、黑板、WebGL2 和文件存储.
-
-## 文档与实施入口
-
-| 能力阶段 | 实施分支 | 方案文档 | 交付能力 |
-| --- | --- | --- | --- |
-| 一 单方案闭环 | `TOoSad-deep/repo/generation-input-binding` | [01 输入绑定与上下文](work-items/generation-01-input-binding.md) | 固定方案可成为完整生成请求, 暂不调用模型 |
-| 一 单方案闭环 | `TOoSad-deep/repo/generation-execution-loop` | [02 生成执行闭环](work-items/generation-02-execution-loop.md) | 报告到 GLSL、预览及可解释结束 |
-| 二 方案比较 | `TOoSad-deep/repo/generation-plan-comparison` | [03 多方案比较](work-items/generation-03-plan-comparison.md) | 相同输入条件下比较独立试验 |
-| 三 整图组合 | `TOoSad-deep/repo/generation-scene-composition` | [04 多元素整图组合](work-items/generation-04-scene-composition.md) | 将选定元素方案合成为整图候选 |
-
-先单独交付当前五库读取修复和设计文档, 再依次从已合并前序工作建立分支. 01、02 是近期实施范围; 03、04 给出可执行的最小方案, 开始前结合前序结果复核. 每个分支可独立审查, 只有 02 完成后才称为单方案闭环完成.
-
-本文维护共同架构和契约, 四份实施方案只维护各自步骤、范围和验证. 宏观分析保留选择理由; 五库字段仍由[五库数据设计](analysis-five-libraries.md)维护, 不在多份文档复制定义.
+[整体工作流](../src/shader_deep/workflows/optimization_workflow/README.md)维护门禁与预算规则。本页维护生成输入、上下文、工具与交付约定。旧报告仍可读取和生成，原来的实施分支与流程图见[历史记录](work-items/generation-01-input-binding.md#旧版流程与分支)。
 
 ## 设计尺度
 
@@ -30,6 +13,8 @@
 新增测试围绕可观察行为: 方案是否正确进入模型、结果是否来自实际渲染、失败是否如实交付. 复用现有夹具和回归测试, 不以覆盖每个函数、内部调用顺序或新增文件数量作为目标.
 
 ## 按需视觉记忆
+
+生成角色根据固定输入选择系统提示。正式规划包使用整图规划规则，旧五库报告和两元素组合使用各自的规则，PNG 直出使用公共规则。视觉记忆只增加本轮可用的回读说明。
 
 从 PNG 直接生成时，会话在首次模型请求前固定原图。后续轮次使用同一份图像，即使用户另存了输入路径也能复查本次生成所依据的版本。普通模式可在本轮 `run.json` 的 `inputs.reference` 找到副本。
 
@@ -62,27 +47,26 @@
 
 ```mermaid
 flowchart TD
-    A[现有分析流程] --> B[五库报告包]
-    B --> C[执行准备 捕获输入并解析显式选择]
-    U[用户执行要求 可选基线 渲染条件] --> C
-    C --> D[固定任务与请求材料]
-    D --> E[生成 Agent]
-    E --> F[受限工具与 RenderSession]
-    F --> G[真实 WebGL2 渲染]
-    G --> H[代码 PNG 或错误记录]
-    H --> I[下一次请求装配]
-    D --> I
+    O[E/F/R 观察包] --> P[M/S 规划包]
+    P --> A[门禁 A 选方案及标准]
+    A --> C[捕获固定输入]
+    P --> U[独立生成 显式选方案]
+    U --> C
+    C --> E[生成 Agent]
+    E --> F[工具与渲染会话]
+    F --> G[WebGL2 产生 PNG 或错误]
+    G --> I[随下一次请求发送参考与反馈]
     I --> E
-    F --> J[选中候选或结束原因]
-    J --> K[代码 预览 来源 自检与未完成项]
-    K -.-> L[后续方案比较与整图组合]
+    F --> J[提交已看过的候选]
+    J --> K[工作流独立评审]
+    K --> B[门禁 B 人工决定]
 ```
 
 调用方先明确草图和可选的一项局部备选, 程序把有效选择固定到新生成任务. 生成 Agent 决定代码实现和方案内参数修正, 程序负责渲染、计数、选择资格和结果保存. 更换草图或备选时创建新任务, 保留旧试验; 当前分析主 Agent 的职责不随这次接线改变.
 
 ## 目录设计
 
-以下是按阶段落地的目录. 现有文件按职责扩展, 不为每个辅助函数拆包. 具体实现及调整理由见各阶段记录.
+以下目录展示报告兼容、生成和渲染模块。现行整图规划包入口为 `workflows/generation_from_planning.py`，由 `infrastructure/storage/generation_planning_inputs.py` 捕获输入。
 
 ```text
 src/shader_deep/

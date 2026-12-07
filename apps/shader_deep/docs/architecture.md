@@ -15,7 +15,7 @@
 | 独立评审、层级模板与标准绑定 | [评审角色](../src/shader_deep/agents/review/README.md)、[工作流](../src/shader_deep/workflows/review/README.md) | 消费固定双图与标准，发布默认 V1 六维报告或显式 V2 逐项报告 |
 | 规划输入、预算、接受与发布 | [规划工作流](../src/shader_deep/workflows/planning/README.md) | 绑定观察版本、要求与实际生成约束 |
 | 新 M/S、有效备选与组合候选 | [规划合同](../src/shader_deep/domain/scene_planning.py)、[规划包](../src/shader_deep/infrastructure/storage/planning_package.py) | 领域派生与文件发布分工，正式包为 scene_planning_v1 |
-| 五库对象、引用和合并保义 | [五库领域](../src/shader_deep/domain/five_libraries/README.md) | 纯业务规则, 不依赖模型框架或 IO |
+| 历史五库对象及引用校验 | [五库领域](../src/shader_deep/domain/five_libraries/README.md) | 服务已有报告的读取和生成 |
 | 模型配置、输出预算、流式与原始参数 | [模型适配](../src/shader_deep/infrastructure/llm/README.md) | 向角色提供客户端与请求/响应适配 |
 | 报告包、证据、生成输入捕获 | [文件存储](../src/shader_deep/infrastructure/storage/README.md) | 发布合法产物并准备消费者的固定材料 |
 | 生成、单方案、两方案比较或整图组合 | [生成架构](generation-architecture.md) | 使用明确选定的输入, 复用生成角色与渲染器 |
