@@ -137,7 +137,7 @@ class GenerationLoopMiddleware(AgentMiddleware[AgentState[object], None, object]
                     "attempts_remaining": session.options.max_attempts - session.attempts,
                     "model_calls_remaining": session.options.resolved_max_model_calls - session.model_calls,
                     "finishable_candidates": sorted(finishable),
-                    **({"candidate_pixel_comparisons": session.pixel_comparisons} if len(session.pixel_comparisons) > 1 else {}),
+                    **({"candidate_pixel_comparisons": session.pixel_comparisons} if session.pixel_comparisons else {}),
                 },
                 ensure_ascii=False,
             )

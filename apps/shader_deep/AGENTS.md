@@ -21,7 +21,7 @@
 | 独立评审、范围模板、标准绑定、视觉结论或报告包 | [评审角色](src/shader_deep/agents/review/README.md)、[评审工作流](src/shader_deep/workflows/review/README.md)、[指标准则](docs/visual-review-rubric.md) |
 | 阶段推进、门禁 A/B、修订、回滚或工作流预算 | [整体优化工作流](src/shader_deep/workflows/optimization_workflow/README.md) |
 | 新 M/S、备选、两类 gaps 或规划包 | [规划合同](src/shader_deep/domain/scene_planning.py)、[规划包](src/shader_deep/infrastructure/storage/planning_package.py)、[业务设计](docs/work-items/five-library-planning-contract-20261111.md) |
-| 五库字段、引用或合并含义 | [五库领域](src/shader_deep/domain/five_libraries/README.md); 详细业务定义查[数据设计](docs/analysis-five-libraries.md) |
+| 历史五库字段或引用校验 | [五库领域](src/shader_deep/domain/five_libraries/README.md)、[数据设计](docs/analysis-five-libraries.md) |
 | 模型配置、输出预算、原始工具参数或网络传输 | [模型适配](src/shader_deep/infrastructure/llm/README.md) |
 | 报告包、证据文件、生成输入捕获或保存格式 | [文件存储](src/shader_deep/infrastructure/storage/README.md) |
 | 评测基准测试集、素材索引、题单与防泄漏加载 | [测试集指南](benchmarks/README.md)、[基准合同](src/shader_deep/domain/benchmark.py)、[加载器](src/shader_deep/infrastructure/storage/benchmark_dataset.py) |

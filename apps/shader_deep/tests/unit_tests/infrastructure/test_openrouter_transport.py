@@ -14,7 +14,7 @@ from langchain.tools import tool
 from langchain_core.messages import HumanMessage, ToolMessage
 from pydantic import ValidationError
 
-from shader_deep.domain.five_libraries import Element, ExplorationSubmission, validate_exploration
+from shader_deep.domain.five_libraries import FiveLibraries, validate_libraries
 from shader_deep.infrastructure.llm.client import build_model
 from shader_deep.infrastructure.llm.openrouter import ReasoningBuffer, StreamTerminal
 from shader_deep.infrastructure.llm.transport import configure_analysis_model
@@ -49,15 +49,14 @@ def _response(request: httpx2.Request, message: dict, *, streaming: bool) -> htt
 
 class OpenRouterTransportTests(TestCase):
     def test_five_library_text_survives_outbound_schema_and_local_validation(self) -> None:
-        target = Element(id="E1", name="霓虹圆角边框", region="图像中央", feature_ids=())
-
         @tool
-        def submit_exploration(report: ExplorationSubmission) -> str:
-            """校验并接收探索报告."""
-            validate_exploration(report, target)
+        def validate_report(report: FiveLibraries) -> str:
+            """校验完整报告的五库结构."""
+            validate_libraries(report, "E1")
             return "accepted"
 
         report = {
+            "elements": [{"id": "E1", "name": "霓虹圆角边框", "region": "图像中央", "feature_ids": ["F1"]}],
             "features": [{"id": "F1", "description": "连续发光轮廓", "mechanism_refs": [{"id": "M1"}]}],
             "relations": [],
             "mechanisms": [{"id": "M1", "name": "距离场遮罩", "method": "计算到圆角矩形边界的距离"}],
@@ -67,23 +66,23 @@ class OpenRouterTransportTests(TestCase):
             "role": "assistant",
             "content": "",
             "tool_calls": [
-                {"id": "call-report", "type": "function", "function": {"name": "submit_exploration", "arguments": json.dumps({"report": report})}}
+                {"id": "call-report", "type": "function", "function": {"name": "validate_report", "arguments": json.dumps({"report": report})}}
             ],
         }
         for streaming in (False, True):
             with self.subTest(streaming=streaming):
-                payload, response = self._schema_request(submit_exploration, message, streaming=streaming)
+                payload, response = self._schema_request(validate_report, message, streaming=streaming)
                 parameters = payload["tools"][0]["function"]["parameters"]
                 self.assertNotIn('"pattern": "\\\\S"', json.dumps(parameters))
                 sketch = parameters["properties"]["report"]["properties"]["sketches"]["items"]["properties"]
                 self.assertEqual(sketch["default"]["additionalProperties"]["items"]["minLength"], 1)
                 self.assertEqual(response.tool_calls[0]["args"], {"report": report})
-                self.assertEqual(submit_exploration.invoke(response.tool_calls[0]["args"]), "accepted")
+                self.assertEqual(validate_report.invoke(response.tool_calls[0]["args"]), "accepted")
         for blank in ("", " ", "\t\n", "\u3000"):
             invalid = deepcopy(report)
             invalid["features"][0]["description"] = blank
             with self.subTest(blank=blank), self.assertRaises(ValidationError):
-                submit_exploration.invoke({"report": invalid})
+                validate_report.invoke({"report": invalid})
 
     def _schema_request(
         self, tool_: object, message: dict, *, streaming: bool = False, base_url: str = "https://openrouter.ai/api/v1", analysis: bool = True

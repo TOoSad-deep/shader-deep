@@ -21,7 +21,7 @@ if TYPE_CHECKING:
 
     from shader_deep.agents.generation.tools.session import RenderSession
     from shader_deep.domain.local_probe import LocalProbeBinding
-    from shader_deep.domain.shader_parameters import ParameterSpec
+    from shader_deep.domain.shader_parameters import ParameterSpec, UniformValue
 
 
 def _bind_code(glsl: str, probe: LocalProbeBinding | None) -> str:
@@ -43,6 +43,8 @@ def render_candidate(session: RenderSession, glsl_code: str, specs: tuple[Parame
     Returns:
         JSON 格式的候选状态、预览路径或错误和剩余预算.
     """
+    if session.scoped_choices and session.successful and not session.is_finished and session.attempts < session.options.max_attempts:
+        return json.dumps({"status": "use_scoped_edit", "message": "已有成功基线, 请用 patch_shader 修改一个 F/R, 或用 optimize_uniforms 定向调参."})
     if specs and not session.options.optimize_parameters:
         return json.dumps({"status": "invalid_parameters", "message": "本轮未启用外置参数"})
     rejection = session.begin_attempt()
@@ -62,14 +64,20 @@ def render_candidate(session: RenderSession, glsl_code: str, specs: tuple[Parame
 def _save_code(session: RenderSession, candidate_id: str, code_path: Path, glsl_code: str) -> None:
     code_path.write_text(glsl_code, encoding="utf-8")
     if session.memory is not None:
-        session.memory.register_code(candidate_id, code_path)
+        session.memory.register_code(candidate_id, code_path, operation="patch_shader" if candidate_id in session.patch_history else "render_shader")
 
 
 def _render_attempt(
-    session: RenderSession, candidate_id: str, glsl_code: str, code_path: Path, preview: Path, specs: tuple[ParameterSpec, ...]
+    session: RenderSession,
+    candidate_id: str,
+    glsl_code: str,
+    code_path: Path,
+    preview: Path,
+    specs: tuple[ParameterSpec, ...],
+    uniforms: dict[str, UniformValue] | None = None,
 ) -> str:
     try:
-        uniforms = resolve_uniforms(specs)
+        uniforms = resolve_uniforms(specs, uniforms)
         if session.options.optimize_parameters:
             bake_uniforms(glsl_code, specs, uniforms)
         params = CandidateParameters(specs=specs, uniforms=uniforms) if specs else None

@@ -102,17 +102,3 @@ class FiveLibraries(FrozenModel):
     relations: tuple[Relation, ...]
     mechanisms: tuple[Mechanism, ...]
     sketches: tuple[Sketch, ...]
-
-
-class ExplorationSubmission(FrozenModel):
-    """探索产物提交容器; 不增加业务库字段."""
-
-    features: tuple[Feature, ...]
-    relations: tuple[Relation, ...]
-    mechanisms: tuple[Mechanism, ...]
-    sketches: tuple[Sketch, ...]
-    # 观察到测量记录的关联属于提交辅助材料, 不把证据内容嵌进五库业务对象.
-    evidence_links: dict[Text, tuple[Text, ...]] = Field(default_factory=dict)
-    context_notes: tuple[Text, ...] = ()
-    open_questions: tuple[Issue, ...] = ()
-    gaps: tuple[Issue, ...] = ()

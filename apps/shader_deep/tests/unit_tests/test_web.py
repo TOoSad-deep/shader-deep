@@ -18,18 +18,37 @@ from PIL import Image
 from pydantic import ValidationError
 
 from shader_deep.cli.analysis import main as analysis_main
-from shader_deep.cli.generation import parse_args
+from shader_deep.cli.generation import _run as run_generation_command, parse_args
 from shader_deep.cli.workflow import _arguments as workflow_arguments
 from shader_deep.infrastructure.storage.report_package import ReferenceAsset, ReportManifest
 from shader_deep.web.jobs import Job, Jobs, Submission, _command
+from shader_deep.web.server import Handler
 from shader_deep.workflows.optimization_workflow import WorkflowState
-from tests.unit_tests.fixtures._legacy_report_fixture import package_libraries, write_report_fixture
+from tests.unit_tests.fixtures._legacy_report_fixture import FIVE_LIBRARY_REPORT, package_libraries, write_report_fixture
 
 
 def png_bytes() -> bytes:
     with io.BytesIO() as stream:
         Image.new("RGB", (8, 8), "purple").save(stream, format="PNG")
         return stream.getvalue()
+
+
+class RedirectTests(TestCase):
+    def test_classic_disconnect_closes_connection_without_sending_a_404(self) -> None:
+        for disconnect in (BrokenPipeError, ConnectionResetError):
+            handler = Handler.__new__(Handler)
+            handler.path = "/classic"
+            handler.close_connection = False
+            with (
+                self.subTest(disconnect=disconnect),
+                patch.object(handler, "_allowed", return_value=True),
+                patch.object(handler, "send_response") as response,
+                patch.object(handler, "send_header"),
+                patch.object(handler, "end_headers", side_effect=disconnect),
+            ):
+                handler.do_GET()
+                response.assert_called_once_with(302)
+                self.assertTrue(handler.close_connection)
 
 
 class WebJobsTests(TestCase):
@@ -204,6 +223,26 @@ class WebJobsTests(TestCase):
         self.assertEqual((options.width, options.height), (768, 384))
         self.assertNotIn(str(self.root / "reference.png"), command)
 
+    def test_report_uses_reference_dimensions_for_each_omitted_axis(self) -> None:
+        for overrides, expected in (({}, (32, 24)), ({"width": 512}, (512, 24)), ({"height": 120}, (32, 120))):
+            request = Submission.model_validate({"mode": "report", "prompt": "复现", "sketch": "S1", **overrides})
+            command = _command(request, self.root, FIVE_LIBRARY_REPORT)
+            with (
+                self.subTest(overrides=overrides),
+                patch("sys.argv", command[3:]),
+                patch("shader_deep.workflows.generation_from_report._run_session") as run,
+            ):
+                run_generation_command(parse_args())
+                options = run.call_args.args[3]
+                self.assertEqual((options.width, options.height), expected)
+
+    def test_png_generation_keeps_its_default_dimensions(self) -> None:
+        command = _command(Submission(mode="generate", prompt="生成"), self.root, None)
+        with patch("sys.argv", command[3:]), patch("shader_deep.cli.generation.run_shader") as run:
+            run_generation_command(parse_args())
+        options = run.call_args.kwargs["options"]
+        self.assertEqual((options.width, options.height), (512, 512))
+
     def test_dash_prefixed_prompt_survives_each_cli_parser(self) -> None:
         prompt = "--help"
         for mode in ("generate", "workflow", "analyze"):
@@ -220,19 +259,34 @@ class WebJobsTests(TestCase):
                     self.assertEqual(run.call_args.args[:2], (self.root / "reference.png", prompt))
 
     def test_workflow_advanced_options_are_validated_and_passed_to_the_cli(self) -> None:
-        values = {"mode": "workflow", "prompt": "--help", "max_rounds": 2, "max_output_tokens": 1400, "time": -0.25}
+        values = {
+            "mode": "workflow",
+            "prompt": "--help",
+            "max_rounds": 2,
+            "max_scene_attempts": 128,
+            "max_model_calls": 200,
+            "max_output_tokens": 1400,
+        }
         for time_value in (-0.25, -1e-05):
             request = Submission.model_validate({**values, "time": time_value})
             command = _command(request, self.root, None)
             with self.subTest(time=time_value), patch("sys.argv", command[3:]):
                 options = workflow_arguments()
                 self.assertEqual((options.max_rounds, options.max_output_tokens, options.time), (2, 1400, time_value))
+                self.assertEqual((options.max_scene_attempts, options.max_model_calls), (128, 200))
                 self.assertEqual(options.request, request.prompt)
-        for field, invalid in (("max_rounds", 6), ("max_output_tokens", 0), ("time", float("inf")), ("time", "4")):
+        for field, invalid in (
+            ("max_rounds", 6),
+            ("max_scene_attempts", 0),
+            ("max_model_calls", -1),
+            ("max_output_tokens", 0),
+            ("time", float("inf")),
+            ("time", "4"),
+        ):
             with self.subTest(field=field, invalid=invalid), self.assertRaises(ValidationError):
                 Submission.model_validate({**values, field: invalid})
         default = _command(Submission(mode="workflow", prompt="生成"), self.root, None)
-        for flag in ("--max-rounds", "--max-output-tokens", "--time"):
+        for flag in ("--max-rounds", "--max-scene-attempts", "--max-model-calls", "--max-output-tokens", "--time"):
             self.assertNotIn(flag, default)
 
     def test_blocked_draft_can_retry_only_with_current_revision_and_invalid_output_trace(self) -> None:

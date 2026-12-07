@@ -21,6 +21,7 @@ from shader_deep.workflows.optimization_workflow.candidates import (
 )
 from shader_deep.workflows.optimization_workflow.history import archive_generation
 from shader_deep.workflows.optimization_workflow.probes import _snippets
+from shader_deep.workflows.optimization_workflow.stages import generation_call_limit
 from shader_deep.workflows.optimization_workflow.storage import _relative
 from shader_deep.workflows.review.options import DEFAULT_REVIEW_CALLS
 
@@ -76,7 +77,7 @@ def _compare(
     probes: tuple[LocalProbeBinding, ...],
 ) -> WorkflowState:
     context.check_round()
-    attempts = probes[0].max_attempts if probes else 4
+    attempts = probes[0].max_attempts if probes else context.state.max_scene_attempts
     time = probes[0].time if probes else context.state.time
     generation_limit = attempts + 4
     per_plan = generation_limit + DEFAULT_REVIEW_CALLS
@@ -85,12 +86,12 @@ def _compare(
 
     def run(calls: int) -> PlanningGenerationComparison:
         per_side = calls // 2
-        # 总额度较小时沿用原有三分之一分配, 超出生成上限的额度留给逐批评审.
-        review_calls = max(1, per_side // 3, per_side - generation_limit)
+        generation_calls = generation_call_limit(attempts, per_side)
+        review_calls = per_side - generation_calls
         return run_planning_generation_comparison(
             context.asset(context.state.planning_path),
             plans,
-            options=context.generation_options(calls=per_side - review_calls, attempts=attempts, time=time),
+            options=context.generation_options(calls=generation_calls, attempts=attempts, time=time),
             criteria=probes[0].criteria if probes else criteria,
             local_probes=probes,
             review_options=context.review_options(calls=review_calls),

@@ -40,11 +40,9 @@
 - 模型记录安全 model_name 及请求配置的 reasoning_effort; 未指定 effort 时为 null. rule_sha256 标识主文件, resource_sha256 标识各资源, skill_bundle_sha256 标识整组资源; 旧 examples_sha256 仅存在于历史运行.
 - resource_read_results 只记录受控资源路径及工具返回状态, 不存文件正文. 资源预置、工具成功返回和模型理解是不同事实; 该指标不证明阅读完整或语义遵循.
 
-旧 [observations.py](observations.py) 的证据工具仍供旧证据合同验证使用, 不挂载到新观察角色.
-
 ## 验证
 
-[原生图行为](../../../../tests/unit_tests/agents/test_native_analysis.py)覆盖实际图像、修正、权限、资源回读、批次冲突、预算、终态早于摘要及异步执行. [旧证据验证](../../../../tests/unit_tests/agents/test_reference_observations.py)继续保护已保存完整包的证据取材, 不恢复已删除的多角色执行.
+[原生图行为](../../../../tests/unit_tests/agents/test_native_analysis.py)覆盖实际图像、修正、权限、资源回读、批次冲突、预算、终态早于摘要及异步执行. [历史证据读取](../../../../tests/unit_tests/infrastructure/test_report_evidence.py)覆盖已保存五库包的裁剪和数值证据.
 
 
 ## 草稿后端

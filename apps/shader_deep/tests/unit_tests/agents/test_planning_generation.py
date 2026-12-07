@@ -17,6 +17,7 @@ from shader_deep.agents.generation.tools.session import RenderSession
 from shader_deep.api import run_generation_from_planning
 from shader_deep.cli.generation import main
 from shader_deep.domain.generation import ScenePlanningBinding
+from shader_deep.domain.visual_review import PixelRegion
 from shader_deep.infrastructure.storage.generation_planning_inputs import capture_planning_generation_inputs
 from shader_deep.workflows.generation_from_planning import _prepare_planning_generation
 from tests.unit_tests.agents.test_generation import ThreadBoundRenderer
@@ -128,3 +129,29 @@ class PlanningGenerationTests(GenerationFixture):
         self.assertEqual(metadata["planning_sha256"], binding.content_sha256)
         self.assertEqual(metadata["observation_sha256"], binding.observation_sha256)
         self.assertEqual((metadata["sketch_id"], metadata["alternative_index"]), ("S1", 0))
+
+    def test_scoped_edit_keeps_baseline_and_requires_one_observed_target(self) -> None:
+        options = replace(self.execution, scoped_refinements=True, max_model_calls=8)
+        prepared = _prepare_planning_generation(self.report, "S1", alternative_index=0, options=options)
+        source = "void mainImage(out vec4 c, in vec2 p) { c = vec4(0.25); }"
+        region = PixelRegion(left=0, top=0, right=4, bottom=4)
+        with RenderSession(prepared.state, "G1", options, self.root, run_dir=prepared.run_dir, inputs=prepared.inputs) as session:
+            first = json.loads(session.render_shader(source))["candidate_id"]
+            edit = (region, "vec4(0.25)", "vec4(0.5)", "微调交叠亮度")
+            self.assertEqual(json.loads(session.patch_shader(first, "R9", *edit))["status"], "invalid_patch")
+            session.presented.add(first)
+            self.assertEqual(json.loads(session.finish_shader(first, "交叠区偏暗", remaining_targets=["R9"]))["status"], "continue_refining")
+            self.assertEqual(json.loads(session.render_shader(source.replace("0.25", "0.5")))["status"], "use_scoped_edit")
+            self.assertEqual(json.loads(session.patch_shader(first, "R404", *edit))["status"], "invalid_patch")
+            self.assertEqual(json.loads(session.patch_shader(first, "R9", region, source, edit[2], edit[3]))["status"], "invalid_patch")
+            self.assertEqual(session.attempts, 1)
+            patched = json.loads(session.patch_shader(first, "R9", *edit))
+            self.assertEqual(patched["local_edit"]["mechanisms"], ["M1", "M2"])
+            self.assertEqual((prepared.run_dir / "candidate-002.glsl").read_text(), source.replace(edit[1], edit[2]))
+            self.assertEqual((prepared.run_dir / "candidate-001.glsl").read_text(), source)
+            self.assertEqual(json.loads(session.finish_shader(first, "额度耗尽后保留旧版", remaining_targets=["R9"]))["status"], "completed")
+            ledger = json.loads((prepared.run_dir / "run.json").read_bytes())
+            self.assertEqual(ledger["selected_candidate_id"], first)
+            self.assertEqual(ledger["patch_history"][patched["candidate_id"]]["baseline_id"], first)
+            self.assertEqual(ledger["selection_check"]["remaining_targets"], ["R9"])
+            self.assertIn("生成自检仍待改善: R9", ledger["blackboard"]["results"][prepared.run_dir.name + "-selection"]["limitations"])

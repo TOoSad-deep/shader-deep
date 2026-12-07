@@ -124,10 +124,13 @@ class RepositoryChecksTests(TestCase):
             path.write_text("from shader_deep.domain.tasks import TaskRecord\n", encoding="utf-8")
             self.assertEqual(main(), 0)
 
-    def test_wheel_check_rejects_retired_files_before_importing(self) -> None:
+    def test_wheel_check_rejects_files_absent_from_source_before_importing(self) -> None:
+        self.source_file("web/assets/studio.html", "")
         wheel = self.app / "fixture.whl"
         with ZipFile(wheel, "w") as archive:
-            archive.writestr("shader_deep/web/assets/app.js", "")
-            archive.writestr("shader_deep/domain/five_libraries/operations.py", "")
-        with self.assertRaisesRegex(ValueError, r"retired files: .*operations\.py, .*app\.js"):
-            check_wheel(wheel)
+            archive.writestr("shader_deep/web/assets/", "")
+            archive.writestr("shader_deep/web/assets/studio.html", "")
+            archive.writestr("shader_deep/web/assets/obsolete.js", "")
+            archive.writestr("shader_deep_app-0.1.0.dist-info/RECORD", "")
+        with self.assertRaisesRegex(ValueError, r"files absent from source: shader_deep/web/assets/obsolete\.js$"):
+            check_wheel(wheel, source_root=self.source.parent)

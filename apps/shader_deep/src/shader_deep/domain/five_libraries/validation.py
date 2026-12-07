@@ -4,11 +4,12 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from shader_deep.domain.five_libraries.models import Element, ExplorationSubmission, FiveLibraries, FrozenModel, Selections, Sketch
 from shader_deep.domain.five_libraries.references import fail, parse_references
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
+
+    from shader_deep.domain.five_libraries.models import FiveLibraries, FrozenModel, Selections, Sketch
 
 KINDS = ("elements", "features", "relations", "mechanisms", "sketches")
 TEXT_FIELDS = {"name", "region", "description", "method", "conditions", "composition", "reason", "role"}
@@ -115,7 +116,7 @@ def validate_libraries(library: FiveLibraries, target_element_id: str) -> None:
     """校验完整快照的身份、候选关联、草图选择和正文.
 
     Args:
-        library: 待发布五库.
+        library: 历史报告包中的五库快照.
         target_element_id: 本轮固定目标.
 
     Raises:
@@ -134,77 +135,3 @@ def validate_libraries(library: FiveLibraries, target_element_id: str) -> None:
             _model_texts(item, index, f"{kind}.{item.id}")
     for sketch in library.sketches:
         _sketch(sketch, library, target_element_id)
-
-
-def exploration_library(submission: ExplorationSubmission, target: Element) -> FiveLibraries:
-    """将来源观察绑定到目标, 不采用主 agent 的特征草稿."""
-    element = target.model_copy(update={"feature_ids": tuple(feature.id for feature in submission.features)})
-    return FiveLibraries(
-        elements=(element,),
-        features=submission.features,
-        relations=submission.relations,
-        mechanisms=submission.mechanisms,
-        sketches=submission.sketches,
-    )
-
-
-def validate_exploration(submission: ExplorationSubmission, target: Element) -> None:
-    """校验单来源产物及问题引用, 不规定草图数量.
-
-    Args:
-        submission: 当前 worker 的完整提交.
-        target: 固定元素与范围.
-
-    Raises:
-        LibraryValidationError: 来源内引用非法或必要缺口未记录.
-    """
-    validate_exploration_draft(submission, target)
-    _missing_candidates(submission)
-    _missing_sketch_targets(submission)
-
-
-def validate_exploration_draft(submission: ExplorationSubmission, target: Element) -> None:
-    """校验已登记草稿引用, 将候选与覆盖完整性留到最终提交.
-
-    Args:
-        submission: 已接收的阶段产物, 不允许悬空引用.
-        target: 固定目标元素.
-
-    Raises:
-        LibraryValidationError: 字段、引用或草图选择不合法.
-    """
-    library = exploration_library(submission, target)
-    validate_libraries(library, target.id)
-    index = object_index(library)
-    for note in submission.context_notes:
-        parse_references(note, index, field="context_notes")
-    for identity in submission.evidence_links:
-        _ref(identity, {"features", "relations"}, index, "evidence_links")
-    for issue in (*submission.open_questions, *submission.gaps):
-        _unique(issue.refs, "issues.refs")
-        for ref in issue.refs:
-            _ref(ref, set(KINDS), index, "issues.refs")
-        _model_texts(issue, index, "issues")
-
-
-def _missing_candidates(submission: ExplorationSubmission) -> None:
-    if not submission.features and not submission.gaps:
-        fail("features", submission.features, "无观察特征必须保留缺口")
-    for item in (*submission.features, *submission.relations):
-        covered = any(not issue.refs or item.id in issue.refs for issue in submission.gaps)
-        if not item.mechanism_refs and not covered:
-            fail(f"{item.id}.mechanism_refs", (), "候选机制为空必须记录对应缺口")
-
-
-def _missing_sketch_targets(submission: ExplorationSubmission) -> None:
-    # 草图只承担自身来源观察的覆盖责任, 不把兄弟报告的新观察强加给原方案.
-    observed = {item.id for item in (*submission.features, *submission.relations)}
-    for sketch in submission.sketches:
-        missing = observed - sketch.default.keys()
-        unrecorded = {
-            identity
-            for identity in missing
-            if not any(not issue.refs or identity in issue.refs or sketch.id in issue.refs for issue in submission.gaps)
-        }
-        if unrecorded:
-            fail(f"sketches.{sketch.id}.default", sorted(unrecorded), "草图未覆盖本来源观察目标; 必须记录对应 gaps")

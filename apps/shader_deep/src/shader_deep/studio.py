@@ -11,6 +11,7 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command
 from pydantic import Field, JsonValue
 
+from shader_deep.agents.generation.options import WORKFLOW_SCENE_ATTEMPTS
 from shader_deep.domain.visual_review import ReviewModel, Text
 from shader_deep.workflows.optimization_workflow import GateADecision, GateBDecision, advance_workflow, read_workflow
 from shader_deep.workflows.optimization_workflow.candidates import _review
@@ -46,6 +47,7 @@ class _Start(ReviewModel):
     action: Literal["start"]
     reference_png: Text
     request: Text
+    max_scene_attempts: Annotated[int, Field(strict=True, ge=1)] = WORKFLOW_SCENE_ATTEMPTS
     max_model_calls: Annotated[int, Field(strict=True, ge=1)] = 100
 
 
@@ -147,7 +149,13 @@ def _start(state: _StudioInput) -> Command[str]:
     if reference.suffix.lower() != ".png" or not reference.is_file():
         msg = "请先把静态 PNG 放到 runs/studio/inputs, 再填写它的文件名。"
         raise ValueError(msg)
-    run = _initialize_workflow(reference, operation.request, output_dir=_ROOT / "workflows", max_model_calls=operation.max_model_calls)
+    run = _initialize_workflow(
+        reference,
+        operation.request,
+        output_dir=_ROOT / "workflows",
+        max_model_calls=operation.max_model_calls,
+        max_scene_attempts=operation.max_scene_attempts,
+    )
     with _lock(Path(run.directory)):
         run = _save(run.model_copy(update={"pending_stage": "observe_reference"}))
     return _continue(run, "observe_reference")

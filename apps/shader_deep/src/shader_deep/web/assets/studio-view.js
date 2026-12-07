@@ -12,6 +12,8 @@
   let drawerSize = "normal", explicitStage = false, layoutOverride = false;
   let chosen = null, reference = null, sidebarKey = "", detailKey = "", stopping = false;
   let dialogReader;
+  let lastGraph, graphKey, requestedGraphNode;
+  let generationBrowsing;
   const live = () => window.SDLive;
   const job = () => live().jobs.find(item => item.id === live().selectedId);
   const $ = id => root.querySelector("#" + id);
@@ -235,13 +237,17 @@
     $("studio-runs").replaceChildren(...(rows.length ? rows : [node("p",jobs.length ? "没有匹配的运行" : "暂无运行","tiny")]));
   }
 
+  function showStage(id, graphNode = null) {
+    stageId = id; requestedGraphNode = graphNode; explicitStage = true; tab = "stage"; detailKey = "";
+    if (drawerSize === "collapsed") sizeDrawer("normal");
+    render();
+    drawer.scrollTop = 0;
+  }
   function renderStages(rows) {
     const pipeline = $("studio-stages");
     pipeline.replaceChildren(...rows.map(row => {
       const state = row.failure ? "受阻" : row.active ? "当前" : row.done ? "已记录" : "暂无产物";
-      const item = button("", "step-node " + (row.failure ? "error" : row.active ? "wait" : row.done ? "done" : ""), () => {
-        stageId = row.id; explicitStage = true; tab = "stage"; detailKey = ""; render();
-      });
+      const item = button("", "step-node " + (row.failure ? "error" : row.active ? "wait" : row.done ? "done" : ""), () => showStage(row.id));
       item.append(node("span",undefined,"s-dot"),document.createTextNode(row.name + (row.failure ? " · 受阻" : "")));
       item.title = row.name + " · " + state;
       item.setAttribute("aria-label",item.title);
@@ -267,6 +273,50 @@
     if (!response.ok) throw new Error("读取制品失败");
     if (Number(response.headers.get("content-length")) > 2 * 1024 * 1024) throw new Error("此制品较大，请下载查看");
     return response.json();
+  }
+
+  function reportForGraph(record, stage) {
+    if (record.mode === "workflow") {
+      if (stage !== "observe" && stage !== "plan") return null;
+      const path = stage === "plan" ? record.details.planning_path : record.details.observation_path;
+      const file = path && wf(record,path + "/manifest.json");
+      return file && {path:file.name.slice(0,-"/manifest.json".length), planning:stage === "plan"};
+    }
+    if (!["analyze","plan","import"].includes(stage)) return null;
+    const pkg = record.packages?.find(p => ["scene_observations_v1","scene_planning_v1"].includes(p.protocol));
+    return pkg && {path:pkg.path, planning:pkg.protocol === "scene_planning_v1"};
+  }
+
+  function stageGraph(record, stage) {
+    const pkg = reportForGraph(record,stage);
+    if (!pkg) return null;
+    const byPath = new Map(record.files.map(file => [file.name,file]));
+    const files = {};
+    for (const name of ["elements","features","relations"]) {
+      files[name] = byPath.get(pkg.path + (pkg.planning ? "/observation/" : "/") + name + ".json");
+    }
+    if (pkg.planning) {
+      for (const name of ["sketches","mechanisms"]) files[name] = byPath.get(pkg.path + "/" + name + ".json");
+    }
+    const plan = stage === "observe" && reportForGraph(record,"plan");
+    const binding = plan && byPath.get(plan.path.replace(/\/report$/, "/inputs/binding.json"));
+    const key = JSON.stringify([record.id,pkg.path,files,binding?.url]);
+    if (key !== graphKey) {
+      const graph = document.createElement("sd-stage-graph");
+      graph.files = files;
+      graph.readJSON = boundedJSON;
+      graph.selected = requestedGraphNode;
+      requestedGraphNode = null;
+      if (binding) {
+        boundedJSON(binding).then(value => {
+          if (value.source_observation_dir !== record.directory + "/" + pkg.path) return;
+          graph.goToPlan = id => showStage("plan",id);
+          if (graph.isConnected && graph.buttons?.has(graph.selected)) graph.select(graph.selected);
+        }).catch(() => {}); // 旧包未保存来源时仍可独立阅读两张图。
+      }
+      graphKey = key; lastGraph = graph;
+    }
+    return lastGraph;
   }
 
   function structuredPanel(files) {
@@ -366,7 +416,7 @@
     }
     return actions;
   }
-  function renderDrawer(record, stages) {
+  function renderDrawer(record, stages, items) {
     drawerTabs();
     drawer.replaceChildren();
     if (tab === "stage") {
@@ -378,7 +428,11 @@
         drawer.append(node("p", selected.failure.reason));
         if (selected.failure.file) drawer.append(button("查看失败记录", "btn xs secondary", () => viewFile(selected.failure.file)));
       }
-      const structured = structuredPanel(selected.outputs);
+      if (selected.id === "generate" && record.mode === "workflow") {
+        const history = generationHistory(record,items);
+        if (history) drawer.append(history);
+      }
+      const structured = stageGraph(record,selected.id) || structuredPanel(selected.outputs);
       if (structured) drawer.append(structured);
       drawer.append(io);
     } else if (tab === "files") {
@@ -396,6 +450,41 @@
       if (trace) drawer.append(fileRow(trace));
       drawer.append(node("pre",record.log || "尚无运行日志","live-code"));
     }
+  }
+
+  function compareAttempt(ref, frame, label, region) {
+    dialogReader?.abort();
+    $("studio-file-title").textContent = "生成历史 · "+label;
+    $("studio-file-download").replaceChildren(download(frame));
+    const reader = node("shader-inspector-v2");
+    $("studio-file-content").replaceChildren(reader);
+    if (!dialog.open) dialog.showModal();
+    reader.load([{src:ref.url,label:"本次固定参考图"},{src:frame.url,label}],frame.url,
+      region?[{kind:"本次目标",label,rect:region}]:[]);
+  }
+  function generationHistory(record,items) {
+    const episodes = matching(record,"generation").filter(f=>/\/run-[^/]+\/run\.json$/.test(f.name) && !/\/reviews?\//.test(f.name));
+    if (!episodes.length) return null;
+    const published = items.map(({candidate:c,file})=>({...c,previewUrl:file?.url,
+      ledger:wf(record,c.run_path+"/run.json")?.url,reviewFile:c.review_path && wf(record,c.review_path+"/review.json")}));
+    generationBrowsing ||= {frames:new Map()};
+    const browsing = generationBrowsing;
+    const candidate = chosen?.candidate || record.details.current_candidate;
+    const preferred = browsing.run || (candidate && wf(record,candidate.run_path+"/run.json")?.url);
+    function preview(frame) {
+      if (browsing !== generationBrowsing) return;
+      browsing.frame = frame;
+      const previous = chosen;
+      renderPreview(record,items);
+      if (record.status === "blocked" && previous !== chosen) {
+        $("studio-handoffs").replaceChildren(...handoffs(record));
+        showStateNote(record);
+      }
+      gate.render(record,record.status === "gate_b" ? chosen?.candidate : null);
+    }
+    return window.SDGenerationHistory({episodes,initial:episodes.find(f=>f.url===preferred)||episodes[0],
+      files:record.files,published,browsing,preferredId:candidate?.native_id || candidate?.id,
+      preview,read:boundedJSON,viewFile,compare:compareAttempt,node,button});
   }
 
   async function openLab(record) {
@@ -419,10 +508,16 @@
     } catch (error) { live().toast(error.message); }
   }
   function showCandidates(record, items) {
+    const notice = node("strong",undefined,"tiny"); notice.id = "studio-history-notice";
+    const lab = button("GLSL 沙盒", "btn xs secondary", () => openLab(record)); lab.id = "studio-film-lab";
     const choices = items.map(item => {
-      const choice = button("", "film-btn", () => { previewId = item.id; detailKey = ""; render(); });
+      const choice = button("", "film-btn", () => {
+        previewId = item.id;
+        const frame = drawer.querySelector(`.gen-frame[data-candidate-id="${CSS.escape(item.id)}"]`);
+        if (frame) { frame.click(); return; }
+        generationBrowsing = null; detailKey = ""; render();
+      });
       choice.dataset.previewId = item.id;
-      choice.setAttribute("aria-pressed", String(chosen?.id === item.id));
       choice.title = item.id;
       if (item.file) { const img = node("img"); img.alt = ""; img.src = item.file.url; img.loading = "lazy"; choice.append(img); }
       const meta = node("span",undefined,"film-meta");
@@ -431,13 +526,38 @@
       return choice;
     });
     if (record.status === "gate_b" && !record.details.current_candidate && items.length) {
-      const empty = button("本轮暂无候选", "film-btn", () => { previewId = ""; detailKey = ""; render(); });
-      empty.setAttribute("aria-pressed", String(!chosen));
+      const empty = button("本轮暂无候选", "film-btn", () => {
+        previewId = ""; generationBrowsing = null; detailKey = ""; render();
+      });
+      empty.dataset.previewId = "";
       choices.unshift(empty);
     }
-    $("studio-films").replaceChildren(...choices);
-    if (chosen?.code) $("studio-films").append(button("GLSL 沙盒", "btn xs secondary", () => openLab(record)));
-    $("studio-films").hidden = items.length === 0;
+    $("studio-films").replaceChildren(notice,...choices,lab);
+  }
+
+  function renderPreview(record, items) {
+    const state = record.details, frame = generationBrowsing?.frame;
+    const official = frame && items.find(item=>item.id === frame.candidateId && item.file && item.file.url === frame.file?.url);
+    chosen = frame ? official : items.find(item=>item.id === previewId) ||
+      (record.mode === "workflow" ? items.find(item=>item.id === state.current_candidate?.id) : items.find(item=>item.selected) || items.at(-1));
+    const previewReference = frame && !official ? frame.reference : reference;
+    const file = frame?.file || chosen?.file;
+    const urls = [previewReference && {src:previewReference.url,label:frame && !official?"本次固定参考图":"参考图"},
+      file && {src:file.url,label:frame?.label || chosen.label}].filter(Boolean);
+    const overlays = frame && !official ? [] : [
+      ...(record.workflow?.criteria?.samples || []).map(x=>({kind:"成对采样",label:x.label,rect:x.reference_region,other:x.rendered_region})),
+      ...(chosen?.candidate?.optimization_regions || []).map(rect=>({kind:"优化区域",rect})),
+    ];
+    if (frame?.region && file) overlays.push({kind:"本次目标",label:frame.label,rect:frame.region});
+    const canProbe = (!frame || official) && record.status === "gate_a" && Boolean(record.workflow?.sketches?.some(s=>s.risk_probes?.length));
+    inspector.load(urls,[record.id,...urls.map(x=>x.src),frame?.id || ""].join(","),overlays,canProbe);
+    const strip = $("studio-films"), notice = $("studio-history-notice");
+    const selectedId = chosen?.id ?? (frame ? null : "");
+    for (const btn of strip.querySelectorAll(".film-btn")) btn.setAttribute("aria-pressed",String(btn.dataset.previewId === selectedId));
+    notice.hidden = !frame || Boolean(chosen);
+    if (!notice.hidden) notice.textContent = "历史预览 · "+frame.label+(frame.message?" · "+frame.message:"");
+    $("studio-film-lab").hidden = !chosen?.code;
+    strip.hidden = !items.length && !frame;
   }
 
   function showStateNote(record) {
@@ -458,12 +578,14 @@
     const state = record.details;
     if (record.id !== lastRun) {
       lastRun = record.id; configureLayout(); stageId = ""; explicitStage = false; previewId = ""; tab = "stage";
+      generationBrowsing = null;
       if (dialog.open) dialog.close();
     }
     const current = state.current_candidate?.id || "";
-    if (current !== lastCandidate) { lastCandidate = current; previewId = ""; }
-    const items = previews(record);
-    chosen = items.find(x=>x.id === previewId) || (record.mode === "workflow" ? items.find(x=>x.id === current) : items.find(x=>x.selected) || items.at(-1)) || null;
+    if (current !== lastCandidate) {
+      lastCandidate = current; previewId = "";
+      if (!generationBrowsing?.run) generationBrowsing = null;
+    }
     reference = wf(record,state.reference_path) || record.files.find(f=>f.name === "reference.png") || record.files.find(f=>f.name.endsWith("/reference.png"));
     syncFailure(record);
     const stages = stageRows(record);
@@ -479,17 +601,13 @@
     $("studio-stop").hidden = record.status !== "running";
     $("studio-stop").disabled = stopping;
     renderStages(stages);
-    const urls = [reference && {src:reference.url,label:"参考图"}, chosen?.file && {src:chosen.file.url,label:chosen.label}].filter(Boolean);
-    const canProbe = record.status === "gate_a" && Boolean(record.workflow?.sketches?.some(s => s.risk_probes?.length));
-    const overlays = [
-      ...(record.workflow?.criteria?.samples || []).map(x=>({kind:"成对采样",label:x.label,rect:x.reference_region,other:x.rendered_region})),
-      ...(chosen?.candidate?.optimization_regions || []).map(rect=>({kind:"优化区域",rect})),
-    ];
-    inspector.load(urls,[record.id,...urls.map(x=>x.src)].join(","),overlays,canProbe);
+    if (stageId !== "generate" || tab !== "stage") generationBrowsing = null;
+    const items = previews(record);
     showCandidates(record,items);
-    renderDrawer(record,stages);
-    showStateNote(record);
+    renderPreview(record,items);
     $("studio-handoffs").replaceChildren(...handoffs(record));
+    showStateNote(record);
+    renderDrawer(record,stages,items);
     const delivery = matching(record,state.delivery_path).map(fileRow);
     if (state.delivery_path && delivery.length) {
       delivery.unshift(node("p", "复现验收帧请使用 shader.glsl 和 uniforms.json，并沿用该候选的画布尺寸与时间。烘焙版可单文件运行，浮点舍入可能略有差异。", "tiny"));
@@ -509,7 +627,7 @@
       $("studio-passive").hidden = !$("workflow-panel").hidden;
     } else {
       if (dialog.open) dialog.close();
-      lastRun = detailKey = ""; reference = chosen = null; setPanel("list",false);
+      lastRun = detailKey = ""; reference = chosen = generationBrowsing = null; setPanel("list",false);
     }
     window.SDBENCH?.mountQueue?.(root.querySelector("[data-bench-queue]"));
   }
@@ -520,7 +638,7 @@
       throw new Error("任务已推进，请重新打开当前候选并核对修改。");
     }
     if (!["numeric_tuning","code_structure"].includes(route)) throw new Error("此改派路线不支持从沙盒回填");
-    live().select(jobId); live().navigate("studio"); previewId = candidateId; detailKey = ""; render();
+    live().select(jobId); live().navigate("studio"); generationBrowsing = null; previewId = candidateId; detailKey = ""; render();
     const action = $("gate-action"), routeSelect = $("gate-route");
     if (![...action.options].some(opt=>opt.value === "reroute")) throw new Error("当前门禁无法改派");
     const option = [...routeSelect.options].find(opt=>opt.value === route);
@@ -662,7 +780,7 @@
     gate = window.SDGates.mount($("studio-gate-host"),{
       getJob:job, getViewedId:() => chosen?.candidate?.id || "",
       isBusy:() => live().jobs.some(busy),
-      isShowing:(name,file) => Boolean(file && inspector.images[name === "reference" ? 0 : 1]?.src === file.url),
+      isShowing:(name,file) => Boolean(file && !inspector.hasAttribute("aria-busy") && inspector.images[name === "reference" ? 0 : 1]?.src === file.url),
       post:(path,body)=>live().post(path,body), refresh:()=>live().refresh(),
     });
     render();

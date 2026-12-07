@@ -110,7 +110,8 @@ class GenerationFixture(TestCase):
     def render_then_finish(self, request: dict[str, object]) -> dict[str, object]:
         rendered = [result for result in tool_results(request) if result["status"] == "rendered"]
         if rendered:
-            return self.call("finish_shader", {"candidate_id": rendered[-1]["candidate_id"], "assessment": "已查看预览, 仍待用户验收"})
+            choice = {"candidate_id": rendered[-1]["candidate_id"], "assessment": "已查看预览, 仍待用户验收", "remaining_targets": []}
+            return self.call("finish_shader", choice)
         return self.call("render_shader", {"glsl_code": BASE_CODE})
 
     def repair_then_finish(self, request: dict[str, object]) -> dict[str, object]:

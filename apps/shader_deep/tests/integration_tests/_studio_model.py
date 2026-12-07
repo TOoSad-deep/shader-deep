@@ -10,6 +10,7 @@ from shader_deep.cli import generation, planning, review, workflow
 from shader_deep.infrastructure.storage.planning_package import read_planning_package
 from shader_deep.web.canvas_worker import execute
 from tests.integration_tests.test_optimization_workflow import WorkflowRoundTripTests
+from tests.unit_tests.fixtures._generation_fixture import tool_results
 from tests.unit_tests.fixtures._planning_fixture import planning_report
 from tests.unit_tests.workflows.test_upstream_review_criteria import scene_task
 
@@ -23,6 +24,30 @@ def _tunable_shader(fixture: WorkflowRoundTripTests, request: dict) -> dict:
     return fixture.call("render_shader", {"glsl_code": code, "parameter_specs": specs})
 
 
+def _patch_trial(fixture: WorkflowRoundTripTests, request: dict) -> dict:
+    results = tool_results(request)
+    ok = [r for r in results if r["status"] == "rendered"]
+    if not results:
+        return fixture.call("render_shader", {"glsl_code": "void mainImage(out vec4 c,in vec2 p){ c=missing; }"})
+    if ok and json.loads(request["messages"][-1]["content"])["attempts_remaining"] > 0:
+        return fixture.call(
+            "patch_shader",
+            {
+                "baseline_id": ok[0]["candidate_id"],
+                "target_ref": "F8",
+                "region": {"left": 0, "top": 0, "right": 4, "bottom": 4},
+                "old_text": "vec4(0.25)",
+                "new_text": f"vec4({0.25 + len(ok) / 100:.2f})",
+                "expected_change": "局部色场更亮",
+            },
+        )
+    if len(ok) > 1:
+        return fixture.call(
+            "finish_shader", {"candidate_id": ok[0]["candidate_id"], "assessment": "用完试改额度后保留第一张成功图", "remaining_targets": ["F8"]}
+        )
+    return fixture.render_then_finish(request)
+
+
 def _select_plan(planned: dict) -> None:
     if sys.argv[1] == "--probe-plan":
         sys.argv.pop(1)
@@ -30,6 +55,8 @@ def _select_plan(planned: dict) -> None:
             {"target_ids": ["F8"], "reason": "先核对后圆色场", "context_mode": "isolated_solid"},
             {"target_ids": ["F15"], "reason": "再核对前圆填充", "context_mode": "isolated_solid"},
         ]
+    elif sys.argv[1] == "--patch-history":
+        sys.argv.pop(1)
     elif sys.argv[1] == "--single-plan":
         sys.argv.pop(1)
         planned["sketches"][0]["alternatives"] = []
@@ -41,6 +68,7 @@ def run() -> int:
     try:
         plan = read_planning_package(planning_report(fixture.root / "inputs"))
         planned = plan.report.model_dump(mode="json")
+        patch_history = sys.argv[1] == "--patch-history"
         _select_plan(planned)
         drafts = fixture._drafts(planned)
         module = sys.argv.pop(1)
@@ -78,7 +106,7 @@ def run() -> int:
                 return fixture.call("DiagnosisSubmission", {"items": items})
             if canvas:
                 return _tunable_shader(fixture, request)
-            return fixture.render_then_finish(request)
+            return _patch_trial(fixture, request) if patch_history else fixture.render_then_finish(request)
 
         fixture.response = reply
         if canvas:

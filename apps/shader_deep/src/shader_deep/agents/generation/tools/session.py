@@ -20,6 +20,7 @@ from shader_deep.agents.generation.contracts import GenerationOutcome
 from shader_deep.agents.generation.memory import GenerationMemory, ReadMaterialRequest, WorkflowRecall
 from shader_deep.agents.generation.tools.finish import select_candidate, stop_generation
 from shader_deep.agents.generation.tools.optimize import optimize_candidate
+from shader_deep.agents.generation.tools.patch import patch_candidate
 from shader_deep.agents.generation.tools.render import render_candidate
 from shader_deep.domain.shader_parameters import ParameterSpec  # noqa: TC001  # 工具参数在运行时生成 schema.
 from shader_deep.domain.visual_review import PixelRegion  # noqa: TC001  # 工具参数在运行时生成 schema.
@@ -88,6 +89,8 @@ class RenderSession:
         self.presented: set[str] = set()
         self.successful: set[str] = set()
         self.pixel_comparisons: dict[str, dict[str, object]] = {}
+        self.patch_history: dict[str, dict[str, object]] = {}
+        self.selection_check: dict[str, object] | None = None
         self._worker: ThreadPoolExecutor | None = None
         self.renderer: WebGL2Renderer | None = None
         self.memory: GenerationMemory | None = None
@@ -113,7 +116,7 @@ class RenderSession:
             self.memory = GenerationMemory(self.state, self.task_id, self.run_dir, self.asset_root, self.inputs)
         if self.inputs is None and self.memory is not None and not self.options.optimize_parameters:
             self.reference_copy = self.run_dir / self.memory.store.get(self.memory.reference).path
-        elif self.inputs is None or self.options.optimize_parameters:
+        elif self.inputs is None or self.options.optimize_parameters or self.scoped_choices:
             self._pin_reference()
         # Playwright 同步对象需要在所属线程使用和关闭.
         # max_workers=1 同时保证多次工具调用串行, 不并发修改本会话的尝试计数.
@@ -126,7 +129,7 @@ class RenderSession:
             content = self.memory.read_default(self.memory.reference).data
         else:
             content = (self.asset_root / target.reference_path).read_bytes()
-        if self.options.optimize_parameters:
+        if self.options.optimize_parameters or self.scoped_choices:
             self.reference_png = content
         if isinstance(self.inputs, CapturedPlanningInputs):
             self.reference_anchors = self.inputs.reference_anchors
@@ -166,6 +169,8 @@ class RenderSession:
                 "asset_root": str(self.asset_root),
                 "phase": "generation",
                 "candidate_pixel_comparisons": self.pixel_comparisons,
+                "patch_history": self.patch_history,
+                "selection_check": self.selection_check,
                 **self._input_details(),
                 "render": {"width": self.options.width, "height": self.options.height, "time": self.options.time},
                 "max_attempts": self.options.max_attempts,
@@ -193,6 +198,8 @@ class RenderSession:
         # self 已绑定当前会话, 不会成为模型需要填写的参数.
         # 未启用 parse_docstring, Args 说明保留在整体描述中, 不拆成逐字段 description.
         tools = [tool("render_shader")(self.render_shader), tool("finish_shader")(self.finish_shader), tool("stop_generation")(self.stop_generation)]
+        if self.scoped_choices:
+            tools.append(tool("patch_shader")(self.patch_shader))
         if self.options.optimize_parameters:
             tools.append(tool("optimize_uniforms")(self.optimize_uniforms))
         if self.memory is not None:
@@ -272,6 +279,32 @@ class RenderSession:
         """返回本轮固定的局部试验条件."""
         return self.inputs.local_probe if isinstance(self.inputs, CapturedPlanningInputs) else None
 
+    @cached_property
+    def scoped_choices(self) -> dict[str, list[str]]:
+        """读取本轮固定整图方案的有效 F/R 到 M 映射, 其他入口沿用原合同."""
+        if self.options.scoped_refinements and isinstance(self.inputs, CapturedPlanningInputs) and self.local_probe is None:
+            return json.loads(self.inputs.scheme_json)["selected"]["choices"]
+        return {}
+
+    def patch_shader(self, baseline_id: str, target_ref: str, region: PixelRegion, old_text: str, new_text: str, expected_change: str) -> str:
+        """从已看过的本会话基线替换一处短 GLSL 片段, 按原画布和参数渲染.
+
+        Args:
+            baseline_id: 已渲染并看过整图的基线, 可以退回较早版本.
+            target_ref: 生效方案 choices 中本次要改善的一项 F 或 R.
+            region: 此目标在参考 PNG 中的像素框, 原点在左上.
+            old_text: 基线中唯一的原片段, 最多 8 行、1200 字符.
+            new_text: 替换该片段的新代码, 同样最多 8 行、1200 字符.
+            expected_change: 本次改动预期在哪个方向改善画面.
+
+        Returns:
+            候选、局部对照记录或可纠正的调用错误.
+        """
+        if self._worker is None:
+            msg = "Render session is not open"
+            raise RuntimeError(msg)
+        return self._worker.submit(patch_candidate, self, baseline_id, target_ref, region, old_text, new_text, expected_change).result()
+
     def render_shader(self, glsl_code: str, *, parameter_specs: list[ParameterSpec] | None = None) -> str:
         """编译并渲染完整 mainImage 代码, 下一轮将提供真实预览或编译错误.
 
@@ -324,12 +357,13 @@ class RenderSession:
             max_evaluations=max_evaluations,
         ).result()
 
-    def finish_shader(self, candidate_id: str, assessment: str) -> str:
+    def finish_shader(self, candidate_id: str, assessment: str, *, remaining_targets: list[str] | None = None) -> str:
         """选择本轮已渲染且已经收到预览的候选, 说明与参考的差异后结束.
 
         Args:
             candidate_id: render_shader 返回并已在后续模型调用中展示预览的候选 ID.
             assessment: 对照参考图的自检结论和仍然存在的差异, 不表示用户已验收.
+            remaining_targets: 整图小步迭代时列出仍可改善的 F/R; 核对后没有则传空列表.
 
         Returns:
             选择成功的确认或不可选择的具体原因.
@@ -338,7 +372,7 @@ class RenderSession:
             msg = "Render session is not open"
             raise RuntimeError(msg)
         # 选择也进入同一队列, 与渲染的状态更新保持串行.
-        return self._worker.submit(select_candidate, self, candidate_id, assessment).result()
+        return self._worker.submit(select_candidate, self, candidate_id, assessment, remaining_targets).result()
 
     def stop_generation(
         self, reason: str, next_action: Literal["provide_input", "try_another_scheme"], candidate_ids: list[str] | None = None

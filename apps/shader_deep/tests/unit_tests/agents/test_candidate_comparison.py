@@ -9,7 +9,8 @@ from unittest.mock import patch
 
 from PIL import Image
 
-from shader_deep.imaging.generation_comparison import compare_frames, comparison_frame
+from shader_deep.domain.visual_review import PixelRegion
+from shader_deep.imaging.generation_comparison import compare_frames, comparison_frame, region_errors
 from shader_deep.workflows.generation import run_generation
 from tests.unit_tests.agents.test_context import BASE_CODE
 from tests.unit_tests.fixtures._generation_fixture import GenerationFixture, tool_results
@@ -60,3 +61,16 @@ class CandidateComparisonTests(GenerationFixture):
         self.assertEqual(compare_frames(ref, cand), {"sample_size": [1, 1], "white_rgb_mae": 0.0, "alpha_mae": 255.0})
         with Image.new("RGB", (3, 3)) as other:
             self.assertEqual(compare_frames(ref, comparison_frame(_png(other))), {})
+
+    def test_full_resolution_patch_reports_target_and_unedited_area_separately(self) -> None:
+        with Image.new("RGBA", (2, 1), "white") as image:
+            reference = _png(image)
+            image.putpixel((0, 0), (0, 0, 0, 255))
+            image.putpixel((1, 0), (0, 0, 0, 0))
+            candidate = _png(image)
+        target = PixelRegion(left=0, top=0, right=1, bottom=1)
+        self.assertEqual(
+            region_errors(reference, candidate, target), {"inside": {"rgb_mae": 255, "alpha_mae": 0}, "outside": {"rgb_mae": 0, "alpha_mae": 255}}
+        )
+        whole = target.model_copy(update={"right": 2})
+        self.assertEqual(region_errors(reference, candidate, whole), {"inside": {"rgb_mae": 127.5, "alpha_mae": 127.5}})

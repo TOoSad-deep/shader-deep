@@ -6,6 +6,7 @@ from typing import Annotated, Literal, Self
 
 from pydantic import Field, JsonValue, model_validator
 
+from shader_deep.agents.generation.options import WORKFLOW_SCENE_ATTEMPTS
 from shader_deep.domain.local_probe import LocalProbeBinding  # noqa: TC001  # 持久状态需校验局部试验绑定.
 from shader_deep.domain.scene_planning import ObservationRevisionRequest, RiskProbe  # noqa: TC001  # 持久争议和人工试验.
 from shader_deep.domain.visual_review import Digest, EvidenceGapKind, FiniteTime, PixelRegion, ReviewModel, ReviewRequest, ReviewVerdict, Text
@@ -232,6 +233,7 @@ class WorkflowState(ReviewModel):
     observation_retry_available: bool = False
     round: _Index = 0
     max_rounds: Annotated[int, Field(strict=True, ge=1, le=5)] = 4
+    max_scene_attempts: Annotated[int, Field(strict=True, ge=1)] = WORKFLOW_SCENE_ATTEMPTS
     max_model_calls: Annotated[int, Field(strict=True, ge=1)] = 100
     remaining_model_calls: _Index
     max_output_tokens: Annotated[int, Field(strict=True, gt=0)] = DEFAULT_OUTPUT_BUDGET

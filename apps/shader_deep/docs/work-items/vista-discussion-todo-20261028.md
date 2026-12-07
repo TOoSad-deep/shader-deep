@@ -149,7 +149,7 @@
 - [VISTA 官方说明](https://github.com/joshhhhhan/VISTA/blob/main/README.md).
 - [VISTA 工具定义](https://github.com/joshhhhhan/VISTA/blob/main/src/vista/core/tools.py): `history`、`inspect`、`read_pixels` 等.
 - [当前应用架构](../architecture.md).
-- [分析观察与呈现登记](../../src/shader_deep/agents/analysis/observations.py).
+- 历史分析观察与呈现登记原位于 `agents/analysis/observations.py`，现行[历史报告证据读取](../../src/shader_deep/infrastructure/storage/report_evidence.py)负责校验已保存证据。
 - [原生分析输入装配](../../src/shader_deep/agents/analysis/native.py).
 - [现有图像测量](../../src/shader_deep/imaging/measurements.py).
 - [生成上下文选材](../../src/shader_deep/agents/generation/context.py).

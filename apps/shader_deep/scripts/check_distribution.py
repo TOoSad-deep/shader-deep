@@ -13,13 +13,7 @@ import zipfile
 from pathlib import Path
 
 FRAMEWORKS = ("deepagents", "langchain", "langgraph", "openai", "anthropic")
-RETIRED_FILES = {
-    "shader_deep/domain/five_libraries/operations.py",
-    "shader_deep/infrastructure/storage/analysis_materials.py",
-    "shader_deep/web/assets/app.js",
-    "shader_deep/web/assets/index.html",
-    "shader_deep/web/assets/style.css",
-}
+SOURCE_ROOT = Path(__file__).resolve().parents[1] / "src"
 IMPORT_CHECK = """
 import sys, importlib, pkgutil
 from pathlib import Path
@@ -105,19 +99,26 @@ def _check_console_scripts(archive: zipfile.ZipFile) -> None:
             raise ValueError(msg)
 
 
-def check_wheel(wheel: Path) -> None:
+def _check_source_files(entries: set[str], source_root: Path) -> None:
+    packaged = {name for name in entries if name.startswith("shader_deep/") and not name.endswith("/")}
+    sources = {path.relative_to(source_root).as_posix() for path in (source_root / "shader_deep").rglob("*") if path.is_file()}
+    if extra := packaged - sources:
+        msg = f"Wheel contains files absent from source: {', '.join(sorted(extra))}"
+        raise ValueError(msg)
+
+
+def check_wheel(wheel: Path, *, source_root: Path = SOURCE_ROOT) -> None:
     """验证本地构建包的资源、导入隔离与当前 CLI.
 
     Args:
         wheel: 本仓库构建的受信 wheel; 导入检查会执行其中的 Python 代码.
+        source_root: 构建该 wheel 的源码根目录.
     """
     with tempfile.TemporaryDirectory(prefix="shader-installed-") as directory:
         root = Path(directory)
         with zipfile.ZipFile(wheel) as archive:
             entries = set(archive.namelist())
-            if retired := RETIRED_FILES & entries:
-                msg = f"Wheel contains retired files: {', '.join(sorted(retired))}"
-                raise ValueError(msg)
+            _check_source_files(entries, source_root)
             required = {
                 "shader_deep/resources/analysis.yaml",
                 "shader_deep/resources/planning.yaml",

@@ -7,6 +7,7 @@ from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from shader_deep.agents.generation.options import WORKFLOW_SCENE_ATTEMPTS
 from shader_deep.domain.generation_comparison import GenerationPlan
 from shader_deep.domain.scene_planning import ObservationRevisionRequest, effective_planning_sketch
 from shader_deep.domain.shader_parameters import bake_uniforms
@@ -53,6 +54,7 @@ from shader_deep.workflows.optimization_workflow.stages import (
     _resume_criteria,
     _StageError,
     _upstream,
+    generation_call_limit,
 )
 from shader_deep.workflows.optimization_workflow.storage import (
     EXHAUSTED_AT_GATE,
@@ -75,8 +77,6 @@ if TYPE_CHECKING:
     from shader_deep.domain.visual_review import BoundReviewCriteria, ReviewRequest
     from shader_deep.workflows.diagnosis import RevisionProposal, RevisionRoute
     from shader_deep.workflows.optimization_workflow.contracts import WorkflowCandidate
-
-_GENERATION_CALLS = 10
 
 
 def _blocked(context: _Context, reason: str) -> WorkflowState:
@@ -112,6 +112,7 @@ def start_workflow(
     *,
     output_dir: Path | None = None,
     max_rounds: int = 4,
+    max_scene_attempts: int = WORKFLOW_SCENE_ATTEMPTS,
     max_model_calls: int = 100,
     max_output_tokens: int = DEFAULT_OUTPUT_BUDGET,
     max_total_tokens: int | None = None,
@@ -127,6 +128,7 @@ def start_workflow(
         request: 用户对整图的要求.
         output_dir: 独立流程运行目录的父路径.
         max_rounds: 人工进入生成或修订的大轮次上限.
+        max_scene_attempts: 每轮整图生成的渲染尝试上限, 双方案各自计数.
         max_model_calls: 本次工作流逻辑模型调用总上限.
         max_output_tokens: 全链路可分配给实际模型请求的输出 token 总量.
         max_total_tokens: 可选的输入与输出总量上限, 需提供部署的上下文硬上界.
@@ -143,6 +145,7 @@ def start_workflow(
         request,
         output_dir=output_dir,
         max_rounds=max_rounds,
+        max_scene_attempts=max_scene_attempts,
         max_model_calls=max_model_calls,
         max_output_tokens=max_output_tokens,
         max_total_tokens=max_total_tokens,
@@ -164,6 +167,7 @@ def _initialize_workflow(
     *,
     output_dir: Path | None,
     max_rounds: int = 4,
+    max_scene_attempts: int = WORKFLOW_SCENE_ATTEMPTS,
     max_model_calls: int = 100,
     max_output_tokens: int = DEFAULT_OUTPUT_BUDGET,
     max_total_tokens: int | None = None,
@@ -188,6 +192,7 @@ def _initialize_workflow(
         time=time,
         visual_memory=visual_memory,
         max_rounds=max_rounds,
+        max_scene_attempts=max_scene_attempts,
         max_model_calls=max_model_calls,
         remaining_model_calls=max_model_calls,
         max_output_tokens=max_output_tokens,
@@ -231,12 +236,12 @@ def _generate_candidate(
         msg = "Workflow generation requires a frozen Gate A selection"
         raise ValueError(msg)
     probe = _start_generation(context, probe)
-    attempts = probe.max_attempts if probe is not None else 4
+    attempts = probe.max_attempts if probe is not None else state.max_scene_attempts
     if time is None:
         time = probe.time if probe is not None else previous.time if previous is not None else state.time
     outcome = context.invoke(
         "generation",
-        min(_GENERATION_CALLS, attempts + 4),
+        attempts + 4 if probe is not None else generation_call_limit(attempts, state.remaining_model_calls),
         lambda calls: run_generation_from_planning(
             context.asset(state.planning_path),
             sketch_id=sketch,

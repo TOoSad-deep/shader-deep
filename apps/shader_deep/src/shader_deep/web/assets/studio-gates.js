@@ -1,6 +1,6 @@
 "use strict";
 
-// 经典界面和 Studio V2 共用同一门禁表单、证据读取和提交合同。
+// Studio 门禁表单、证据读取和提交合同。
 (() => {
   function workflowFile(job, path) {
     if (!path) return null;
@@ -41,6 +41,7 @@
     if (!host.firstElementChild) host.append(document.createElement("summary"), document.createElement("div"));
     host.firstElementChild.textContent = summary.join(" · ");
     const lines = [];
+    if (state.max_scene_attempts != null) lines.push(`每轮整图最多渲染 ${format(state.max_scene_attempts)} 次`);
     if (state.reported_output_tokens != null) lines.push(`回执确认输出 ${format(state.reported_output_tokens)} token`);
     if (state.request_attempts != null) lines.push(`传输尝试 ${format(state.request_attempts)} 次（含重试）`);
     if (state.unconfirmed_requests > 0) {
@@ -386,7 +387,7 @@
       const reason = /^ValueError: (?:Analysis|Review) response reached output limit; no tools executed$/.test(state.reason)
         ? "评审模型的单次回复达到输出上限，本条回复没有执行工具。" : state.reason;
       $("gate-summary").textContent = [
-        viewed ? `正在查看${candidateLabel(state,viewed)} · ${viewed.id}` : "",
+        viewed ? `审批对象 · ${candidateLabel(state,viewed)} · ${viewed.id}` : "",
         history ? "要修订这个候选，请先回滚到此版本。" : reason, viewed?.verdict,
         viewed && (viewed.verdict && viewed.review_path ? `轻微问题 ${viewed.minor_issue_count ?? 0} 项` : "尚无正式评审，问题数量未知"),
         viewed?.major_issues?.length ? `重大问题 ${viewed.major_issues.length} 项` : "",

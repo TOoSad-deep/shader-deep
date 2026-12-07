@@ -16,6 +16,7 @@ from shader_deep.domain.generation import ScenePlanningBinding
 from shader_deep.infrastructure.llm.budget import BudgetChatOpenAI, budget_active
 from shader_deep.infrastructure.llm.client import GLM_FLASH_MODELS, GLM_WORKFLOW_REQUEST_OUTPUT, build_model
 from shader_deep.infrastructure.llm.transport import _retryable
+from shader_deep.infrastructure.storage.generation_inputs import CapturedGenerationInputs
 from shader_deep.infrastructure.storage.generation_planning_inputs import CapturedPlanningInputs
 from shader_deep.infrastructure.storage.scene_inputs import CapturedSceneInputs
 
@@ -28,12 +29,25 @@ if TYPE_CHECKING:
 
 def _prompt(session: RenderSession) -> str:
     prompt = MEMORY_PROMPT if session.memory is not None else SYSTEM_PROMPT
-    if isinstance(session.inputs, CapturedPlanningInputs):
+    inputs = session.inputs
+    if isinstance(inputs, CapturedPlanningInputs):
         prompt += PLANNING_PROMPT
-    elif isinstance(session.inputs, CapturedSceneInputs):
+    elif isinstance(inputs, CapturedSceneInputs):
         prompt += COMPOSITION_PROMPT
-    elif session.inputs is not None:
+    elif isinstance(inputs, CapturedGenerationInputs):
         prompt += REPORT_PROMPT
+    elif inputs is not None:
+        msg = f"不支持的生成输入类型: {type(inputs).__name__}"
+        raise TypeError(msg)
+    if session.scoped_choices:
+        prompt = prompt.replace("只使用 render_shader", "只使用 patch_shader、render_shader", 1)
+        prompt += (
+            "\n先用 render_shader 建立可运行基线。PNG 原点左上, gl_FragCoord 原点左下, 统一坐标后核对高光、阴影和渐变方向。"
+            "看过基线后, 每次用 patch_shader 从已看过的阶段最佳版本修改一个 F/R 的一处短片段, 给出目标框及预期变化。"
+            "先修影响多个现象的共同原因。每次回看目标、框外保护项和整图; 局部或其他重要特征退步时可以退回原基线。"
+            "送评时列出 remaining_targets, 在 assessment 中说明选择依据、取舍和剩余差异。"
+            "有可修差异且能再渲染和回看时继续试改; 额度不足时从已实际看过的版本中择优。"
+        )
     if session.options.optimize_parameters:
         prompt = prompt.replace("finish_shader", "optimize_uniforms、finish_shader", 1)
         prompt += (
@@ -42,8 +56,10 @@ def _prompt(session: RenderSession) -> str:
             "structure_bottleneck 表示应检查结构。baseline_satisfied 表示起点已满足数值目标, 保留原候选供视觉判断。"
             "胜出候选须再次收到真实预览才可选择。"
         )
+        if session.scoped_choices:
+            prompt += "\n首版参数的 target_ref 绑定到生效 choices 的 F/R; 用 optimize_uniforms 时显式选同一目标的参数名和目标区域。"
     if session.vista is not None:
-        prompt = prompt.replace("只使用 render_shader", "只使用 list_records、read_record、render_shader", 1)
+        prompt = prompt.replace("只使用 ", "只使用 list_records、read_record、", 1)
         prompt += "\n需要比较旧方案、查看历史调参或回滚来源时, 可按记录名回读本工作流归档的图像和 GLSL。"
     return prompt
 

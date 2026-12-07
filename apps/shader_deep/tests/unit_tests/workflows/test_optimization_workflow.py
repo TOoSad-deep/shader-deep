@@ -169,13 +169,14 @@ class OptimizationWorkflowTests(unittest.TestCase):
         self.enterContext(tracing_context(enabled=False))
         graph = studio_graph.copy(update={"checkpointer": InMemorySaver()})
         config = {"configurable": {"thread_id": "studio-main"}}
-        request = {"operation": {"action": "start", "reference_png": "reference.png", "request": _REQUEST}}
+        request = {"operation": {"action": "start", "reference_png": "reference.png", "request": _REQUEST, "max_scene_attempts": 37}}
         steps = list(graph.stream(request, config, stream_mode="updates"))
         self.assertEqual(
             [next(iter(step)) for step in steps], ["prepare_reference", "observe_reference", "plan_scene", "draft_review_criteria", "gate_a"]
         )
         run = studio / "workflows" / steps[-1]["gate_a"]["run_id"]
         waiting = read_workflow(run)
+        self.assertEqual(waiting.max_scene_attempts, 37)
         self.assertEqual((waiting.phase, waiting.remaining_model_calls), ("gate_a", 97))
         decision = {"action": "generate_scene", "sketch_id": "S1", "expected_revision": waiting.revision}
         operation = {"operation": {"action": "advance", "run_id": run.name, "decision": decision}}
@@ -299,6 +300,22 @@ class OptimizationWorkflowTests(unittest.TestCase):
         self.assertEqual(ready, read_workflow(root))
         return ready
 
+    def test_resumed_scene_uses_stored_limit_and_keeps_review_calls_available(self) -> None:
+        for limit, global_calls, expected in ((None, 100, (64, 68)), (128, 20, (128, 12))):
+            with self.subTest(limit=limit):
+                limits = {"max_scene_attempts": limit} if limit is not None else {}
+                start = start_workflow(self.reference, _REQUEST, output_dir=self.root / "runs", max_model_calls=global_calls, **limits)
+                root = Path(start.directory)
+                if limit is None:
+                    # 旧流程文件只保存全局额度, 新生成轮次读取该版本的默认尝试数.
+                    snapshot = start.model_dump(mode="json", exclude={"max_scene_attempts"})
+                    write_snapshot(root / "workflow.json", snapshot)
+                with patch("shader_deep.workflows.optimization_workflow.entry.run_generation_from_planning", side_effect=self.generate) as generate:
+                    ready = advance_workflow(root, GateADecision(action="generate_scene", sketch_id="S1"))
+                options = generate.call_args.kwargs["options"]
+                self.assertEqual((options.max_attempts, options.max_model_calls), expected)
+                self.assertIsNotNone(ready.current_candidate.review_path)
+
     def test_gate_a_rejects_either_out_of_bounds_sample_before_freezing_and_generation(self) -> None:
         ready = start_workflow(self.reference, _REQUEST, output_dir=self.root / "runs")
         root = Path(ready.directory)
@@ -355,7 +372,7 @@ class OptimizationWorkflowTests(unittest.TestCase):
         )
 
     def test_gate_can_choose_an_independently_reviewed_comparison_branch_without_regenerating(self) -> None:
-        start = start_workflow(self.reference, _REQUEST, output_dir=self.root / "runs")
+        start = start_workflow(self.reference, _REQUEST, output_dir=self.root / "runs", max_scene_attempts=19)
         root = Path(start.directory)
         choice = GateADecision.model_validate(
             {"action": "compare_plans", "sketch_id": "S1", "comparison_plan": {"sketch_id": "S1", "alternative_index": 0}}
@@ -363,9 +380,10 @@ class OptimizationWorkflowTests(unittest.TestCase):
         model = FakeListChatModel(responses=["共用的离线生成模型"])
 
         def compare(
-            state: object, task: str, root: Path, options: object, *, run_dir: Path, inputs: CapturedPlanningInputs, model: BaseChatModel
+            state: object, task: str, root: Path, options: GenerationOptions, *, run_dir: Path, inputs: CapturedPlanningInputs, model: BaseChatModel
         ) -> GenerationOutcome:
             del inputs
+            self.assertEqual((options.max_attempts, options.max_model_calls), (19, 23))
             self.assertEqual(model.invoke("对照生成请求").content, "共用的离线生成模型")
             return self.compared_render(state, task, root, options, run_dir=run_dir)
 

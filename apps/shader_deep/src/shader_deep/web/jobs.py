@@ -60,8 +60,8 @@ class Submission(BaseModel):
     client_request_id: str = Field(default="", max_length=128)
     name: str = Field(default="", max_length=160)
     visual_memory: bool | None = None
-    width: int = Field(default=512, ge=1, le=2048)
-    height: int = Field(default=512, ge=1, le=2048)
+    width: int | None = Field(default=None, ge=1, le=2048)
+    height: int | None = Field(default=None, ge=1, le=2048)
     attempts: int = Field(default=3, ge=1, le=10)
     perspectives: int = Field(default=3, ge=2, le=3)
     source: str = ""
@@ -69,6 +69,8 @@ class Submission(BaseModel):
     alternative: int | None = Field(default=None, ge=0)
     background: str = Field(default="透明", min_length=1, max_length=1000)
     max_rounds: int | None = Field(default=None, ge=1, le=5)
+    max_scene_attempts: int | None = Field(default=None, gt=0)
+    max_model_calls: int | None = Field(default=None, gt=0)
     max_output_tokens: int | None = Field(default=None, gt=0)
     time: FiniteFloat | None = None
 
@@ -424,12 +426,23 @@ def _report_details(report: Path | None) -> dict[str, JsonValue]:
 
 def _workflow_command(request: Submission, root: Path) -> list[str]:
     command = [sys.executable, "-u", "-m", "shader_deep.cli.workflow", "start", "--output-dir", str(root / "output")]
-    for flag, value in (("--max-rounds", request.max_rounds), ("--max-output-tokens", request.max_output_tokens), ("--time", request.time)):
+    for flag, value in (
+        ("--max-rounds", request.max_rounds),
+        ("--max-scene-attempts", request.max_scene_attempts),
+        ("--max-model-calls", request.max_model_calls),
+        ("--max-output-tokens", request.max_output_tokens),
+        ("--time", request.time),
+    ):
         if value is not None:
             command.append(f"{flag}={value}")
     if request.visual_memory is False:
         command.append("--no-visual-memory")
     return [*command, "--", str(root / "reference.png"), request.prompt]
+
+
+def _render_overrides(request: Submission) -> list[str]:
+    overrides = (("--width", request.width), ("--height", request.height), ("--time", request.time))
+    return [f"{flag}={value}" for flag, value in overrides if value is not None]
 
 
 def _planning_command(request: Submission, root: Path, report: Path | None) -> list[str]:
@@ -438,11 +451,7 @@ def _planning_command(request: Submission, root: Path, report: Path | None) -> l
     if report is None:
         msg = "需要先选择上游报告"
         raise ValueError(msg)
-    flags = [
-        f"--{key}={getattr(request, key)}"
-        for key in ("width", "height", "time")
-        if key in request.model_fields_set and getattr(request, key) is not None
-    ]
+    flags = _render_overrides(request)
     if request.mode == "plan":
         return [*common, "shader_deep.cli.planning", *output, *flags, "--", str(report), request.prompt]
     args = [
@@ -491,11 +500,9 @@ def _command(request: Submission, root: Path, report: Path | None) -> list[str]:
         if request.alternative is not None:
             command.extend(["--alternative", str(request.alternative)])
     if request.mode != "analyze":
-        command.extend(["--width", str(request.width), "--height", str(request.height), "--max-attempts", str(request.attempts)])
-    if request.time is not None and request.mode != "analyze":
-        command.append(f"--time={request.time}")
-    if request.visual_memory and request.mode != "analyze":
-        command.append("--visual-memory")
+        command.extend([*_render_overrides(request), "--max-attempts", str(request.attempts)])
+        if request.visual_memory:
+            command.append("--visual-memory")
     return [*command, "--", *positionals]
 
 

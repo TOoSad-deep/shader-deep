@@ -232,7 +232,9 @@ class GenerationMemory:
             kind: MaterialKind = "image" if path.suffix == ".png" else "json" if path.suffix == ".json" else "text"
             self._input(path, kind, f"报告资料 {path.name}", origin=origin)
 
-    def register_code(self, candidate_id: str, path: Path, *, operation: Literal["render_shader", "optimize_uniforms"] = "render_shader") -> str:
+    def register_code(
+        self, candidate_id: str, path: Path, *, operation: Literal["render_shader", "optimize_uniforms", "patch_shader"] = "render_shader"
+    ) -> str:
         """源码写入成功后登记, 渲染失败也保留引用."""
         source = MaterialSource(type="output", task_id=self.task_id, operation=operation, candidate_id=candidate_id)
         record = self.store.register(path, kind="code", label=f"候选 {candidate_id} 的代码", source=source)

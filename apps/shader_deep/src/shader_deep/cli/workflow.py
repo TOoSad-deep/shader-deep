@@ -25,6 +25,7 @@ def _arguments() -> argparse.Namespace:
     start.add_argument("request")
     start.add_argument("--output-dir", type=Path)
     start.add_argument("--max-rounds", type=int, default=4)
+    start.add_argument("--max-scene-attempts", type=int, help="每轮整图生成最多渲染多少次, 双方案各自计数")
     start.add_argument("--time", type=float, default=0.0, help="初始渲染时刻, 单位为秒")
     start.add_argument("--max-model-calls", type=int)
     start.add_argument("--max-output-tokens", type=int, help="所有模型请求共用的输出 token 总预算")
@@ -79,7 +80,7 @@ def main() -> int:
         if args.command == "start":
             limits = {
                 key: value
-                for key in ("max_model_calls", "max_output_tokens", "max_total_tokens", "model_context_tokens")
+                for key in ("max_scene_attempts", "max_model_calls", "max_output_tokens", "max_total_tokens", "model_context_tokens")
                 if (value := getattr(args, key)) is not None
             }
             result = start_workflow(

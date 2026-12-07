@@ -3,7 +3,6 @@
 from shader_deep.domain.five_libraries.models import (
     Alternative,
     Element,
-    ExplorationSubmission,
     Feature,
     FiveLibraries,
     Issue,
@@ -14,12 +13,11 @@ from shader_deep.domain.five_libraries.models import (
     Sketch,
 )
 from shader_deep.domain.five_libraries.references import LibraryValidationError, parse_references
-from shader_deep.domain.five_libraries.validation import object_index, validate_exploration, validate_libraries
+from shader_deep.domain.five_libraries.validation import object_index, validate_libraries
 
 __all__ = [
     "Alternative",
     "Element",
-    "ExplorationSubmission",
     "Feature",
     "FiveLibraries",
     "Issue",
@@ -31,6 +29,5 @@ __all__ = [
     "Sketch",
     "object_index",
     "parse_references",
-    "validate_exploration",
     "validate_libraries",
 ]

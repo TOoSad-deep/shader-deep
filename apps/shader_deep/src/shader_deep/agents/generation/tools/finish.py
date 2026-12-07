@@ -14,13 +14,14 @@ if TYPE_CHECKING:
     from shader_deep.agents.generation.tools.session import RenderSession
 
 
-def select_candidate(session: RenderSession, candidate_id: str, assessment: str) -> str:
+def select_candidate(session: RenderSession, candidate_id: str, assessment: str, remaining_targets: list[str] | None = None) -> str:
     """在会话的渲染线程中选择已展示的成功候选.
 
     Args:
         session: 持有候选和预览展示记录的当前会话.
         candidate_id: 本轮待选择的候选标识.
         assessment: 模型对照参考图的自检结论.
+        remaining_targets: 仍可局部改善的已有观察目标.
 
     Returns:
         JSON 格式的选择结果或不可选择的原因.
@@ -37,25 +38,38 @@ def select_candidate(session: RenderSession, candidate_id: str, assessment: str)
     if not assessment.strip():
         # 要求模型留下非空自检结论; 当前不对文字结论做真实性或相似度自动判定.
         return json.dumps({"status": "invalid_selection", "message": "请说明与参考图的差异"})
+    attempts_left = session.options.max_attempts - session.attempts
+    calls_left = session.options.resolved_max_model_calls - session.model_calls
+    if session.scoped_choices:
+        if remaining_targets is None or not set(remaining_targets) <= session.scoped_choices.keys():
+            return json.dumps({"status": "invalid_selection", "message": "请列出仍可改善的 F/R 到 remaining_targets, 没有则传 []"})
+        if remaining_targets and attempts_left > 0 and calls_left >= 2:  # noqa: PLR2004  # 至少需一轮试改和一轮回看并选择.
+            return json.dumps(
+                {"status": "continue_refining", "targets": remaining_targets, "message": "仍有试改和回看额度, 先从最佳基线改一项再比较"}
+            )
     if session.memory is not None:
         session.memory.verified_code(candidate_id)
     candidate = session.state["candidates"][candidate_id]
     if candidate.render_record_path is not None and candidate.preview_path is not None:
         session.baked_code_path = save_baked_candidate(Path(candidate.render_record_path), Path(candidate.code_path), Path(candidate.preview_path))
+    limitations = session.inherited_limitations
+    if remaining_targets:
+        limitations = (*limitations, "生成自检仍待改善: " + ", ".join(remaining_targets))
     # 选择只改变运行状态, 不改任务原始 baseline_id; 后续任务需显式绑定新基线.
     session.state = add_result(
         session.state,
         ResultRecord(
             id=f"{session.run_dir.name}-selection",
             task_id=session.task_id,
-            status="partial" if session.inherited_limitations else "completed",
+            status="partial" if limitations else "completed",
             summary=assessment,
             candidate_ids=(candidate_id,),
-            limitations=session.inherited_limitations,
+            limitations=limitations,
             recommendation="本轮生成自检完成, 待用户验收",
         ),
     )
     session.selected = candidate
+    session.selection_check = {"remaining_targets": remaining_targets, "attempts_remaining": attempts_left, "model_calls_remaining": calls_left}
     session.stop_reason = "completed"
     session.save()
     return json.dumps({"status": "completed", "candidate_id": candidate_id})

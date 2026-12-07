@@ -19,6 +19,7 @@ from langsmith import Client
 from PIL import Image
 
 from shader_deep import cli
+from shader_deep.agents.generation.agent import _prompt
 from shader_deep.agents.generation.options import GenerationOptions
 from shader_deep.domain.blackboard import add_candidate, add_task
 from shader_deep.domain.tasks import CandidateRecord, TaskRecord
@@ -63,6 +64,10 @@ class GenerationTests(GenerationFixture):
         renderer = patch("shader_deep.agents.generation.tools.render.WebGL2Renderer", ThreadBoundRenderer)
         renderer.start()
         self.addCleanup(renderer.stop)
+
+    def test_unknown_generation_input_is_rejected(self) -> None:
+        with self.assertRaisesRegex(TypeError, "不支持的生成输入类型: object"):
+            _prompt(Mock(memory=None, inputs=object()))
 
     def test_traces_include_model_context_tools_and_artifact_metadata(self) -> None:
         client = Mock(spec=Client)

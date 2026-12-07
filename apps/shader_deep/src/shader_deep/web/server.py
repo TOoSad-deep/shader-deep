@@ -120,9 +120,13 @@ class Handler(BaseHTTPRequestHandler):
             "default-src 'self'; script-src 'self'; style-src 'self'; style-src-attr 'unsafe-inline'; "
             "img-src 'self' blob: data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'",
         )
+        self._write_response_body(body)
+
+    def _write_response_body(self, body: bytes) -> None:
         try:
             self.end_headers()
-            self.wfile.write(body)
+            if body:
+                self.wfile.write(body)
         except (BrokenPipeError, ConnectionResetError):
             # 页面刷新或关闭会取消进行中的轮询, 此时没有连接可接收另一份错误响应.
             self.close_connection = True
@@ -151,7 +155,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Location", "/")
             self.send_header("Content-Length", "0")
             self.send_header("Cache-Control", "no-store")
-            self.end_headers()
+            self._write_response_body(b"")
             return
         page = (ASSETS / "studio.html").read_text(encoding="utf-8").replace("__TOKEN__", self.server.token)
         self._send(200, page.encode(), "text/html; charset=utf-8")

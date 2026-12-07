@@ -14,10 +14,10 @@ from unittest import TestCase
 from unittest.mock import patch
 
 from PIL import Image
-from playwright.sync_api import expect, sync_playwright
+from playwright.sync_api import Locator, Route, expect, sync_playwright
 
 from shader_deep.rendering import WebGL2Renderer
-from shader_deep.web.jobs import _launch
+from shader_deep.web.jobs import ArchivedProcess, _launch
 from shader_deep.web.server import LocalServer
 from tests.integration_tests._benchmark_fixture import benchmark_fixture
 from tests.unit_tests.fixtures._planning_fixture import planning_report
@@ -74,12 +74,15 @@ class LiveStudioTests(TestCase):
         self.assertEqual(sent.value.status, 202, sent.value.text())
         return sent.value.request.post_data_json
 
-    def branch_workflow(self, variant: str) -> str:
+    def branch_workflow(self, variant: str, *, scene_attempts: int | None = None) -> str:
         def launch(root: Path, args: list[str]) -> subprocess.Popen[bytes]:
             return _launch(root, [sys.executable, "-u", "-m", "tests.integration_tests._studio_model", variant, *args[3:]])
 
         self.enterContext(patch("shader_deep.web.jobs._launch", side_effect=launch))
         self.open_workflow("从网页核验候选交付")
+        if scene_attempts is not None:
+            self.page.locator("#nr-fields details summary").click()
+            self.page.get_by_label("每轮整图最多渲染次数").fill(str(scene_attempts))
         identity = self.submit_drawer()
         expect(self.page.locator("#gate-sketch")).to_be_visible(timeout=WAIT_FOR_CLI)
         return identity
@@ -162,6 +165,97 @@ class LiveStudioTests(TestCase):
         for action in ("run_probe", "compare_plans"):
             expect(self.page.locator(f'#gate-action option[value="{action}"]')).to_be_disabled()
         expect(self.page.locator('#gate-action option[value="generate_scene"]')).to_be_enabled()
+
+    def assert_stable_history_switch(self, panel: Locator, inspector: Locator, reviewed_error: str) -> None:
+        stage_height = inspector.evaluate("el => el.getBoundingClientRect().height")
+        pending: list[Route] = []
+
+        def hold_preview(route: Route) -> None:
+            if route.request.resource_type == "fetch":
+                pending.append(route)
+            else:
+                route.continue_()
+
+        self.page.route("**/candidate-012.png", hold_preview)
+        try:
+            with self.page.expect_request(lambda req: req.resource_type == "fetch" and req.url.endswith("/candidate-012.png")):
+                panel.locator(".gen-frame").last.click()
+            expect(panel.locator(".gen-frame-detail strong")).to_contain_text("012 · 内部试稿")
+            expect(inspector.locator("figure").nth(1)).to_be_visible()
+            expect(inspector.locator('[data-cap="1"]')).to_contain_text("002 · 已独立评审")
+            expect(inspector.locator("[data-pixel-metrics]")).to_have_text(reviewed_error)
+            self.assertEqual(inspector.evaluate("el => el.getBoundingClientRect().height"), stage_height)
+        finally:
+            for route in pending:
+                route.continue_()
+            self.page.unroute("**/candidate-012.png", hold_preview)
+
+    def test_internal_frames_show_failed_render_patch_and_independent_review_selection(self) -> None:
+        identity = self.branch_workflow("--patch-history", scene_attempts=12)
+        self.page.locator("#gate-sketch").select_option("S1")
+        self.submit_decision("generate_scene", identity)
+        expect(self.page.locator('#gate-action option[value="accept"]')).to_be_attached(timeout=WAIT_FOR_CLI)
+        self.page.get_by_role("button", name="生成 · 已记录").click()
+        panel = self.page.locator(".gen-history")
+        expect(panel.locator(".gen-frame")).to_have_count(12)
+        expect(panel.locator(".gen-frame img")).to_have_count(11)
+        expect(panel.locator(".gen-budget")).to_contain_text("渲染尝试 12 / 12")
+        expect(panel.locator(".gen-frame-detail strong")).to_contain_text("002 · 已独立评审")
+        inspector = self.page.locator(".studio-stage shader-inspector-v2")
+        metrics = inspector.locator("[data-pixel-metrics]")
+        expect(metrics).to_contain_text("RGB MAE")
+        reviewed_error = metrics.inner_text()
+        self.assert_stable_history_switch(panel, inspector, reviewed_error)
+        expect(inspector.locator('[data-cap="1"]')).to_contain_text("012 · 内部试稿")
+        expect(metrics).to_contain_text("RGB MAE")
+        self.assertNotEqual(metrics.inner_text(), reviewed_error)
+        self.assertEqual(inspector.evaluate("el => el.images[1].src"), panel.locator(".gen-frame img").last.get_attribute("src"))
+        expect(panel.locator(".gen-frame-detail strong")).to_contain_text("012 · 内部试稿")
+        expect(panel.locator(".gen-frame-detail")).to_contain_text("基线 002 → F8 · M2")
+        expect(panel.get_by_label("查看生成依据的观察目标")).to_have_value("F8")
+        panel.get_by_role("button", name="与参考图对照").click()
+        expect(self.page.get_by_role("dialog").locator("[data-pixel-metrics]")).to_contain_text("RGB MAE")
+        self.page.get_by_role("button", name="关闭", exact=True).click()
+        panel.locator(".gen-frame").first.click()
+        expect(self.page.locator("#studio-films")).to_contain_text("无渲染图")
+        expect(inspector.locator("figure").nth(1)).to_be_hidden()
+        expect(metrics).to_be_hidden()
+        self.page.locator("#gate-submit").click()
+        expect(self.page.locator("#gate-error")).to_contain_text("请切回本轮候选")
+        self.page.locator("#studio-films .film-btn").first.click()
+        expect(panel.locator('.gen-frame[aria-pressed="true"]')).to_contain_text("002")
+        expect(inspector.locator('[data-cap="1"]')).to_contain_text("002 · 已独立评审")
+        expect(metrics).to_have_text(reviewed_error)
+        self.assertTrue(self.server.jobs.items[identity].details()["current_candidate"]["native_id"].endswith("c002"))
+
+    def test_stage_graph_opens_from_collapsed_drawer_and_follows_observation_into_plan(self) -> None:
+        self.open_workflow("检查两圆交叠关系")
+        identity = self.submit_drawer()
+        expect(self.page.locator("#gate-sketch")).to_be_visible(timeout=WAIT_FOR_CLI)
+        drawer = self.page.locator("#studio-drawer")
+        self.page.get_by_role("button", name="抽屉 · 标准").click()
+        self.page.get_by_role("button", name="抽屉 · 展开").click()
+        expect(drawer).to_be_hidden()
+        self.page.get_by_role("button", name="观察 · 已记录").click()
+        graph = drawer.locator("sd-stage-graph")
+        expect(graph.get_by_role("heading", name="阶段全图")).to_be_visible()
+        graph.locator('[data-id="R9"]').click()
+        graph.get_by_role("button", name="在规划全图中查看 R9").click()
+        expect(graph.locator('[data-id="R9"]')).to_have_attribute("aria-pressed", "true")
+        expect(graph.locator(".sg-node.linked")).to_have_attribute("data-id", "M3")
+        graph.locator('[data-id="M3"]').click()
+        graph.get_by_text("查看报告原文 · M3").click()
+        expect(graph.locator("pre")).to_contain_text("多点求值底层颜色")
+        self.assertEqual(self.server.jobs.items[identity].status(), "gate_a")
+
+    def test_workflow_drawer_defaults_blank_requirements_and_preserves_custom_text(self) -> None:
+        with patch("shader_deep.web.jobs._launch", return_value=ArchivedProcess(0)):
+            for prompt, expected in (("", "按参考图复刻整张图"), ("  \n ", "按参考图复刻整张图"), ("优先还原高光", "优先还原高光")):
+                with self.subTest(prompt=prompt):
+                    self.open_workflow(prompt)
+                    job = self.server.jobs.items[self.submit_drawer()]
+                    self.assertEqual(job.request.prompt, expected)
+                    self.assertEqual((job.root / "reference.png").read_bytes(), png_bytes())
 
     def test_upload_retry_then_approve_and_download(self) -> None:
         self.open_workflow("验证上传的紫色参考图")

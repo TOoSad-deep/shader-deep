@@ -9,6 +9,8 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from pathlib import Path
 
+WORKFLOW_SCENE_ATTEMPTS = 64
+
 
 @dataclass(frozen=True, kw_only=True)
 class GenerationOptions:
@@ -24,6 +26,7 @@ class GenerationOptions:
         max_model_calls: 独立模型轮次上限, 未指定时按是否启用记忆解析.
         optimize_parameters: 启用参数化候选和受限数值优化工具.
         vista_root: 调用方绑定的本工作流 VISTA 图库, 供生成按记录名回看历史结果.
+        scoped_refinements: 工作流整图有成功基线后, 仅允许定向源码补丁或参数优化.
     """
 
     width: int = 512
@@ -35,6 +38,7 @@ class GenerationOptions:
     max_model_calls: int | None = None
     optimize_parameters: bool = False
     vista_root: Path | None = None
+    scoped_refinements: bool = False
 
     @property
     def resolved_max_model_calls(self) -> int:
@@ -55,7 +59,7 @@ class GenerationOptions:
         if isinstance(self.time, bool) or not isinstance(self.time, (int, float)) or not math.isfinite(self.time):
             msg = "time must be a finite number of seconds"
             raise ValueError(msg)
-        for name in ("visual_memory", "optimize_parameters"):
+        for name in ("visual_memory", "optimize_parameters", "scoped_refinements"):
             if not isinstance(getattr(self, name), bool):
                 msg = f"{name} must be a boolean"
                 raise TypeError(msg)

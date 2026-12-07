@@ -31,6 +31,7 @@ from shader_deep.workflows.planning.entry import run_planning
 from shader_deep.workflows.planning.options import PlanningOptions
 from shader_deep.workflows.planning.review_criteria import InvalidCriteriaOutputError, draft_scene_review_criteria
 from shader_deep.workflows.review import ReviewOptions, freeze_workflow_review
+from shader_deep.workflows.review.options import DEFAULT_REVIEW_CALLS
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -46,6 +47,20 @@ if TYPE_CHECKING:
 
 _T = TypeVar("_T")
 _PLANNING_CALLS = 20
+
+
+def generation_call_limit(attempts: int, available: int) -> int:
+    """按渲染上限分配生成调用, 余额足够时为独立评审留出调用.
+
+    Args:
+        attempts: 本条路线允许的渲染尝试数.
+        available: 工作流当前可分给这条路线的调用总数.
+
+    Returns:
+        生成可用的模型调用上限, 含回看与选稿.
+    """
+    review = min(DEFAULT_REVIEW_CALLS, max(1, available // 3))
+    return min(attempts + 4, max(2, available - review), available)
 
 
 class _BudgetExhaustedError(RuntimeError):
@@ -105,6 +120,7 @@ class _Context:
             output_dir=self.directory / "generation",
             visual_memory=state.visual_memory,
             optimize_parameters=True,
+            scoped_refinements=True,
             vista_root=self.directory / "vista" if state.vista_reference_record is not None else None,
         )
 

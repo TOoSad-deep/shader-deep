@@ -119,10 +119,10 @@ class ShaderInspectorV2 extends HTMLElement {
 
   _clamp(n) { return Math.min(1, Math.max(0, n)); }
 
-  async _image(source) {
+  async _image(source, signal) {
     const url = new URL(source.src, location.href);
     if (url.origin !== location.origin) throw new Error("只能核对本地工作台中的图像");
-    const response = await fetch(url, {mode:"same-origin", redirect:"error"});
+    const response = await fetch(url, {mode:"same-origin", redirect:"error", signal});
     if (!response.ok) throw new Error("图像读取失败");
     const bytes = await response.arrayBuffer(), header = new DataView(bytes);
     if (header.byteLength < 33 || header.getUint32(0) !== 0x89504e47 || header.getUint32(4) !== 0x0d0a1a0a) throw new Error("需要 PNG 图像");
@@ -170,9 +170,11 @@ class ShaderInspectorV2 extends HTMLElement {
   }
 
   async _measure(images) {
-    const native = await Promise.all(images.map(im => this._nativePixels(im)));
+    const native = await Promise.all(images.map(im => im.nativePixels === undefined ? this._nativePixels(im) : im.nativePixels));
     const exact = native.every(Boolean);
     for (const [n, im] of images.entries()) {
+      im.nativePixels = native[n];
+      delete im.bytes;
       im.pixels = exact ? native[n] : im.ctx.getImageData(0, 0, im.w, im.h).data;
     }
     const [left,right] = images.map(im => im.pixels);
@@ -186,62 +188,77 @@ class ShaderInspectorV2 extends HTMLElement {
     return `${label} · 本帧 RGB MAE ${(rgb/(3*count)).toFixed(2)}/255 · 平均 |Δα| ${(alpha/count).toFixed(2)}/255`;
   }
 
+  _showFrame(images, paired, message) {
+    this.images = images;
+    this.paired = paired;
+    this.mode = paired ? this.preferredMode : 0;
+    this.diffCache = this.region = this.drag = null;
+    const metrics = this.querySelector("[data-pixel-metrics]");
+    metrics.textContent = message;
+    metrics.hidden = !message;
+    this.paint();
+  }
+
   async load(sources, key, overlays = [], canApplyProbe = false) {
-    this.overlays = overlays || [];
-    this.canApplyProbe = Boolean(canApplyProbe);
-    const oc = this.querySelector("[data-overlay-count]");
-    if (oc) oc.textContent = this.overlays.length ? `标注 ${this.overlays.length} 处` : "";
-    if (this._key === key) {
-      this.paint();
+    overlays ||= [];
+    if (this._request?.key === key) {
+      Object.assign(this._request, {overlays, canApplyProbe});
+      if (!this.hasAttribute("aria-busy")) {
+        this.overlays = overlays;
+        this.canApplyProbe = canApplyProbe;
+        this.paint();
+      }
       return;
     }
-    const prevRunTag = this._runTag;
-    const nextRunTag = String(key).split(",")[0];
-    this._runTag = nextRunTag;
-    const prevW = this.images[0]?.w;
-    const prevH = this.images[0]?.h;
-    this._key = key;
-    const metrics = this.querySelector("[data-pixel-metrics]");
-    metrics.textContent = "";
-    metrics.hidden = true;
-    this.querySelector(".pixel-read").textContent = "将指针悬停在图像上读取像素";
-    this.images = [];
-    this.paired = false;
-    this.diffCache = null;
-    this.region = null;
-    if (prevRunTag !== nextRunTag) {
+    this._request?.controller.abort();
+    const request = this._request = {key, overlays, canApplyProbe, controller:new AbortController()};
+    const run = String(key).split(",")[0];
+    if (run !== this._runTag) {
+      this._runTag = run;
       this.selecting = false;
       this.zoom = 1; this.cx = 0.5; this.cy = 0.5;
+      this.overlays = [];
+      this._showFrame([], false, "");
     }
-    this.paint();
+    this.setAttribute("aria-busy", "true");
+    this.canApplyProbe = false;
+    this.drag = null;
+    const readout = this.querySelector(".pixel-read");
+    readout.textContent = "正在加载预览…";
 
+    // 同一运行保留已显示的整帧，待新图、读数和比对模式就绪后一起切换。
     try {
-      const loaded = await Promise.all(sources.map(source => this._image(source)));
-      if (this._key !== key) return;
-      if (prevW !== loaded[0]?.w || prevH !== loaded[0]?.h) {
-        this.zoom = 1; this.cx = 0.5; this.cy = 0.5;
-      }
-      this.images = loaded;
-      this.mode = 0;
-      this.paint();
-      if (loaded.length === 2) {
-        const [a,b] = loaded;
-        let message;
+      const loaded = await Promise.all(sources.map(source => {
+        const visible = this.images.find(im => im.src === source.src);
+        return visible ? {...visible, ...source} : this._image(source, request.controller.signal);
+      }));
+      if (this._request !== request) return;
+      const [a,b] = loaded;
+      let paired = false, message = "";
+      if (a && b) {
         if (a.animated || b.animated) message = "含多帧 PNG，仅展示首帧。逐帧误差需要对齐时间点。";
         else if (a.w !== b.w || a.h !== b.h) message = "两图尺寸不同，仅并排显示各自的原图。";
         else {
           message = await this._measure(loaded);
-          if (this._key !== key) return;
-          this.paired = true;
-          this.mode = this.preferredMode;
+          if (this._request !== request) return;
+          paired = true;
         }
-        metrics.textContent = message;
-        metrics.hidden = false;
       }
-      for (const im of loaded) delete im.bytes;
-      this.paint();
+      if (a?.w !== this.images[0]?.w || a?.h !== this.images[0]?.h) {
+        this.zoom = 1; this.cx = 0.5; this.cy = 0.5;
+      }
+      this.overlays = request.overlays;
+      this.canApplyProbe = request.canApplyProbe;
+      readout.textContent = "将指针悬停在图像上读取像素";
+      this._showFrame(loaded, paired, message);
     } catch (error) {
-      if (this._key === key) this.querySelector(".pixel-read").textContent = "图像读取或比较失败 · " + error.message;
+      if (this._request !== request) return;
+      this.overlays = [];
+      this._showFrame([], false, "");
+      readout.textContent = "图像读取或比较失败 · " + error.message;
+      this._request = null;
+    } finally {
+      if (!this._request || this._request === request) this.removeAttribute("aria-busy");
     }
   }
 
@@ -281,7 +298,7 @@ class ShaderInspectorV2 extends HTMLElement {
       try { await navigator.clipboard.writeText(txt); window.SDLive.toast("已复制区域 JSON：" + txt); }
       catch { window.SDLive.toast(txt); }
     }
-    if ("applyProbe" in d && this.region) {
+    if ("applyProbe" in d && this.region && this.canApplyProbe) {
       this.dispatchEvent(new CustomEvent("region-select", { bubbles: true, detail: { rect: this.region.rect } }));
     }
   }
@@ -313,6 +330,7 @@ class ShaderInspectorV2 extends HTMLElement {
   }
 
   _down(e) {
+    if (this.hasAttribute("aria-busy")) return;
     const p = this._pos(e);
     if (!p || e.button !== 0) return;
     this.drag = { id: e.pointerId, p, x: e.clientX, y: e.clientY, cx: this.cx, cy: this.cy };
@@ -320,6 +338,7 @@ class ShaderInspectorV2 extends HTMLElement {
   }
 
   _move(e) {
+    if (this.hasAttribute("aria-busy")) return;
     let p = this._pos(e);
     if (!p) return;
     const d = this.drag;
@@ -391,6 +410,7 @@ class ShaderInspectorV2 extends HTMLElement {
 
   paint() {
     if (!this._built) return;
+    this.querySelector("[data-overlay-count]").textContent = this.overlays.length ? `标注 ${this.overlays.length} 处` : "";
     const n = this.images.length;
     const combined = this.mode !== 0 && n === 2;
     const shown = combined ? 1 : Math.max(1, n);

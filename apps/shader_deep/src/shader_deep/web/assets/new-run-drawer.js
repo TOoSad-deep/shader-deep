@@ -2,6 +2,7 @@
 (() => {
   "use strict";
   const live = () => window.SDLive;
+  const defaultWorkflowPrompt = "按参考图复刻整张图";
   const modes = {
     workflow: "完整工作流", analyze: "全图观察", plan: "从观察包规划",
     planned: "从规划方案生成", report: "从历史五库任务生成", generate: "从 PNG 直接生成", review: "独立视觉评审",
@@ -30,8 +31,15 @@
   function field(id, label, control) {
     return '<div class="field"><label for="' + id + '">' + label + '</label>' + control + '</div>';
   }
-  function num(id, title, min, max, step = "1") {
-    return field(id, title, '<input type="number" id="' + id + '" min="' + min + '" max="' + max + '" step="' + step + '" placeholder="沿用任务默认">');
+  function promptField(mode) {
+    if (["import", "glsl", "planned", "review"].includes(mode)) return "";
+    const workflow = mode === "workflow";
+    const hint = workflow ? "留空即" + defaultWorkflowPrompt + "。例如：优先还原边缘高光。" : "例如：复刻参考图中玻璃球的轮廓与粉色边缘光。";
+    return field("nr-prompt", workflow ? "补充要求（可选）" : "本次要求",
+      '<textarea id="nr-prompt" rows="3" maxlength="8000"' + (workflow ? "" : " required") + ' placeholder="' + hint + '"></textarea>');
+  }
+  function num(id, title, min, max, step = "1", hint = "沿用任务默认") {
+    return field(id, title, '<input type="number" id="' + id + '" min="' + min + '" max="' + max + '" step="' + step + '" placeholder="' + hint + '">');
   }
   const packageMode = mode => ["plan", "planned", "report"].includes(mode);
   const sketchMode = mode => mode === "planned" || mode === "report";
@@ -108,6 +116,7 @@
     const mode = el("nr-mode").value;
     const hasImage = ["workflow", "generate", "analyze", "review"].includes(mode);
     const hasBudget = mode === "workflow" || mode === "generate" || packageMode(mode);
+    const sizeHint = mode === "report" ? "沿用报告原图" : "沿用任务默认";
     const template = [
       hasImage ? imageFields("reference", "参考 PNG") : "",
       mode === "review" ? imageFields("rendered", "待评审的渲染 PNG") : "",
@@ -117,12 +126,15 @@
       mode === "report" ? field("nr-background", "背景要求", '<input id="nr-background" maxlength="1000" value="透明" required>') : "",
       mode === "import" ? field("nr-import-dir", "已发布报告目录", '<input id="nr-import-dir" type="file" webkitdirectory multiple><p class="tiny">选择包含 manifest.json 的观察包或规划包。文件保存在本机；整体上限为 24 MB。</p>') : "",
       mode === "glsl" ? field("nr-glsl", "Shader 源文件", '<input id="nr-glsl" type="file" accept=".glsl,.frag,.fs,text/plain">') : "",
-      ["import", "glsl", "planned", "review"].includes(mode) ? "" : field("nr-prompt", "本次要求", '<textarea id="nr-prompt" rows="3" maxlength="8000" required placeholder="例如：复刻参考图中玻璃球的轮廓与粉色边缘光。"></textarea>'),
+      promptField(mode),
       mode === "review" ? field("nr-review", "评审任务 JSON", '<textarea id="nr-review" rows="14" spellcheck="false" required></textarea><p class="tiny">可编辑范围、目标、六维检查项和局部像素区域。两张图片按这份标准独立评审。</p>') : "",
       mode === "glsl" ? "" : field("nr-name", "运行名称（可选）", '<input id="nr-name" maxlength="160">'),
       hasBudget ? '<details class="accordion"><summary>渲染条件与预算</summary><div class="accordion-body">' +
-        (mode === "workflow" ? '<div class="field-grid-2">' + num("nr-rounds", "最多轮数", 1, 5) + num("nr-tokens", "输出 token 总预算", 1, "") + '</div>' : '') +
-        (mode !== "workflow" ? '<div class="field-grid-2">' + num("nr-width", "宽度", 1, 2048) + num("nr-height", "高度", 1, 2048) + '</div>' : '') +
+        (mode === "workflow" ? '<div class="field-grid-2">' +
+          num("nr-scene-attempts", "每轮整图最多渲染次数", 1, "", "1", "默认 64") +
+          num("nr-model-calls", "工作流模型调用总额度", 1, "", "1", "默认 100") +
+          num("nr-rounds", "最多工作流轮数", 1, 5) + num("nr-tokens", "输出 token 总预算", 1, "") + '</div>' : '') +
+        (mode !== "workflow" ? '<div class="field-grid-2">' + num("nr-width", "宽度", 1, 2048, "1", sizeHint) + num("nr-height", "高度", 1, 2048, "1", sizeHint) + '</div>' : '') +
         num("nr-time", "渲染时刻（秒）", "", "", "any") +
         (mode === "generate" || sketchMode(mode) ? num("nr-attempts", "最多渲染次数", 1, 10) : "") +
         (mode !== "plan" ? '<label><input id="nr-memory" type="checkbox"' + (mode === "workflow" ? " checked" : "") + '> 启用按需视觉记忆</label>' : '') +
@@ -251,8 +263,10 @@
   }
 
   async function payload(mode) {
-    const body = {mode, name: el("nr-name")?.value.trim() || "", prompt: el("nr-prompt")?.value.trim() || modes[mode]};
-    if (el("nr-prompt") && !el("nr-prompt").value.trim()) throw new Error("请填写本次运行要求。");
+    const input = el("nr-prompt");
+    const prompt = input?.value.trim();
+    if (input?.required && !prompt) throw new Error("请填写本次运行要求。");
+    const body = {mode, name: el("nr-name")?.value.trim() || "", prompt: prompt || (mode === "workflow" ? defaultWorkflowPrompt : modes[mode])};
     if (el("nr-reference-source")) body.image = await imageInput("reference");
     if (mode === "review") {
       try { body.review_task = JSON.parse(el("nr-review").value); }
@@ -277,7 +291,7 @@
         if (!body.background) throw new Error("请填写背景要求。");
       }
     }
-    for (const [id, key] of [["rounds", "max_rounds"], ["tokens", "max_output_tokens"], ["time", "time"], ["width", "width"], ["height", "height"], ["attempts", "attempts"]]) {
+    for (const [id, key] of [["scene-attempts", "max_scene_attempts"], ["model-calls", "max_model_calls"], ["rounds", "max_rounds"], ["tokens", "max_output_tokens"], ["time", "time"], ["width", "width"], ["height", "height"], ["attempts", "attempts"]]) {
       const input = el("nr-" + id);
       if (input && input.value !== "") body[key] = input.valueAsNumber;
     }
@@ -309,9 +323,18 @@
       catch { live().toast("任务已提交，正在等待运行列表刷新。"); }
     } catch (err) {
       error(err.message || String(err));
+      if (packageMode(mode)) {
+        try { await live().refresh(); }
+        catch { /* 保留提交错误与表单，后台轮询会重试任务目录。 */ }
+      }
     } finally {
       submitting = false;
-      el("nr-submit").disabled = false;
+      if (dialog.open) {
+        refreshSources();
+        const currentMode = el("nr-mode").value;
+        el("nr-submit").disabled = packageMode(currentMode) &&
+          (!selectedPackage() || (sketchMode(currentMode) && !el("nr-sketch").value));
+      }
     }
   }
 

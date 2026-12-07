@@ -2,10 +2,8 @@
 
 from __future__ import annotations
 
-import base64
 import hashlib
 import io
-import shutil
 import tempfile
 from dataclasses import replace
 from pathlib import Path
@@ -14,13 +12,10 @@ from unittest import TestCase
 
 from PIL import Image
 
-from shader_deep.agents.analysis.observations import ReferenceObservations
 from shader_deep.domain.evidence import ImageRegion, MeasurementRecord, MeasurementRequest, MeasurementSpec
-from shader_deep.domain.five_libraries import ExplorationSubmission
-from shader_deep.infrastructure.llm.messages import _message
+from shader_deep.imaging.measurements import ReferenceMeasurements
 from shader_deep.infrastructure.storage.report_evidence import ReportEvidence
 from shader_deep.infrastructure.storage.report_package import read_report_package
-from tests.unit_tests.domain.test_five_libraries import report
 from tests.unit_tests.fixtures._legacy_report_fixture import FIVE_LIBRARY_REPORT, write_report_fixture
 
 
@@ -31,27 +26,13 @@ class ReportEvidenceTests(TestCase):
         self.manifest, self.library = read_report_package(FIVE_LIBRARY_REPORT)
         self.crop = ReportEvidence.model_validate_json((FIVE_LIBRARY_REPORT / "evidence.json").read_bytes())
         self.assets = {asset.path: (FIVE_LIBRARY_REPORT / asset.path).read_bytes() for asset in self.crop.assets}
-        self.url = "data:image/png;base64," + base64.b64encode(self.reference).decode()
-        self.worker = ReferenceObservations(self.url, self.root / "observations", "explorer-1", 3)
+        self.measurements = ReferenceMeasurements(self.reference, self.root / "observations", "legacy-fixture", "T1", 3)
 
     def _record(self, kind: Literal["crop", "region_stats", "line_profile"]) -> MeasurementRecord:
-        record, _ = self.worker.measurements.measure(
+        record, _ = self.measurements.measure(
             MeasurementRequest(question="观察", measurement=MeasurementSpec(kind=kind, region=ImageRegion(left=2, top=3, right=10, bottom=12)))
         )
         return record
-
-    def test_presented_bytes_survive_source_change_and_cleanup(self) -> None:
-        record = self._record("crop")
-        if record.artifact_path is None:
-            self.fail("缺少裁剪")
-        path = Path(record.artifact_path)
-        original = path.read_bytes()
-        self.worker.mark_presented([self.worker.context(_message({}, self.url))])
-        path.write_bytes(b"changed after presentation")
-        value = ExplorationSubmission.model_validate({**report().model_dump(mode="json"), "evidence_links": {"F1": [record.id]}})
-        materials = self.worker.snapshot(value)
-        shutil.rmtree(self.worker.measurements.directory)
-        self.assertEqual(base64.b64decode(materials["asset_contents"][str(path)]), original)
 
     def _read(self, evidence: ReportEvidence, assets: dict[str, bytes], name: str) -> None:
         report_path = write_report_fixture(self.root / name, self.library, self.manifest, self.reference, evidence=evidence, evidence_assets=assets)
