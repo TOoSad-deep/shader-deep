@@ -22,7 +22,7 @@ from typing import Literal
 from urllib.parse import quote
 
 from PIL import Image
-from pydantic import BaseModel, ConfigDict, Field, FiniteFloat, JsonValue, TypeAdapter, model_validator
+from pydantic import BaseModel, ConfigDict, Field, FiniteFloat, JsonValue, TypeAdapter, ValidationError, model_validator
 
 from shader_deep.domain.visual_review import ReviewRequest
 from shader_deep.infrastructure.storage.observation_package import read_observation_package
@@ -32,7 +32,7 @@ from shader_deep.infrastructure.storage.snapshots import write_snapshot
 from shader_deep.web.job_packages import OBSERVATION, PLANNING, PROMPT_LIMIT, import_package, package_summary, read_package_upload
 from shader_deep.workflows.optimization_workflow import GateADecision, GateBDecision, WorkflowState
 from shader_deep.workflows.optimization_workflow.stages import _criteria_retry_available
-from shader_deep.workflows.optimization_workflow.storage import _budget_gate_from_history
+from shader_deep.workflows.optimization_workflow.storage import WORKFLOW_FILE, _budget_gate_from_history
 
 MAX_IMAGE_BYTES = 12 * 1024 * 1024
 MAX_DIMENSION = 4096
@@ -135,12 +135,40 @@ def _workflow_artifact(directory: Path, relative: str, asset: str | None) -> Jso
     return None
 
 
-def _bound_workflow(directory: Path, raw: dict[str, JsonValue]) -> WorkflowState | None:
+def _candidate_files(value: JsonValue) -> dict[str, JsonValue]:
+    """从不完整的旧候选中取回可展示的制品索引."""
+    if not isinstance(value, dict):
+        return {}
+    keys = ("id", "preview_path", "code_path", "render_record_path", "scope")
+    return {key: text for key in keys if isinstance(text := value.get(key), str)}
+
+
+def _archive_details(raw: dict[str, JsonValue], error: ValidationError) -> dict[str, JsonValue]:
+    # 嵌套条目缺少必填字段也会使整组材料无法用于结构化展示.
+    invalid = {issue["loc"][0] for issue in error.errors(include_input=False) if issue["loc"]}
+    details = {key: value for key, value in raw.items() if key not in invalid}
+    for key in ("current_candidate", "best_candidate"):
+        if key in invalid and (candidate := _candidate_files(raw.get(key))):
+            details[key] = candidate
+    candidates = raw.get("candidates")
+    if "candidates" in invalid and isinstance(candidates, list):
+        details["candidates"] = [entry for item in candidates if (entry := _candidate_files(item))]
+    return details
+
+
+def _read_workflow_view(directory: Path, *, for_display: bool = False) -> tuple[dict[str, JsonValue], WorkflowState | None]:
+    """只在网页展示时清理旧快照的无效字段; 决策核对原始版本."""
+    raw = _object(directory / WORKFLOW_FILE)
     try:
         state = WorkflowState.model_validate(raw)
-    except ValueError:
-        return None
-    return state if Path(state.directory) == directory else None
+    except ValidationError as error:
+        return (_archive_details(raw, error) if for_display else raw), None
+    if Path(state.directory) != directory:
+        return raw, None
+    visible = _budget_gate_from_history(state)
+    if visible.phase != state.phase:
+        raw["phase"] = visible.phase
+    return raw, visible
 
 
 def _can_retry_criteria(state: WorkflowState | None) -> bool:
@@ -239,24 +267,20 @@ class Job:
 
     def details(self) -> dict[str, JsonValue]:
         """读取既有运行快照, 不把候选存在当作已选中."""
-        return self._read_details(self._details_path())
+        details, _ = self._read_details(self._details_path())
+        return details
 
-    def _read_details(self, path: Path | None) -> dict[str, JsonValue]:
-        raw = _object(path) if path is not None else {}
-        if (
-            self.request.mode == "workflow"
-            and path
-            and raw.get("phase") == "blocked"
-            and (raw.get("current_candidate") or raw.get("comparison_candidate_ids"))
-            and (state := _bound_workflow(path.parent, raw)) is not None
-        ):
-            raw["phase"] = _budget_gate_from_history(state).phase
-        return raw
+    def _read_details(self, path: Path | None, *, for_display: bool = False) -> tuple[dict[str, JsonValue], WorkflowState | None]:
+        if path is None:
+            return {}, None
+        if self.request.mode == "workflow":
+            return _read_workflow_view(path.parent, for_display=for_display)
+        return _object(path), None
 
     def _details_path(self) -> Path | None:
         if self.request.mode == "workflow":
             directory = self.workflow_directory()
-            return directory / "workflow.json" if directory is not None else None
+            return directory / WORKFLOW_FILE if directory is not None else None
         return next((self.root / "output").glob("run-*/run.json"), None)
 
     def workflow_directory(self) -> Path | None:
@@ -264,10 +288,11 @@ class Job:
         matches = tuple((self.root / "output").glob("run-*/workflow.json"))
         return matches[0].parent if len(matches) == 1 and matches[0].resolve().is_relative_to(self.root) else None
 
-    def _workflow_details(self, directory: Path, state: dict[str, JsonValue], code: int | None) -> dict[str, JsonValue]:
+    def _workflow_details(
+        self, directory: Path, state: dict[str, JsonValue], workflow: WorkflowState | None, code: int | None
+    ) -> dict[str, JsonValue]:
         details: dict[str, JsonValue] = {}
         if code is not None:
-            workflow = _bound_workflow(directory, state) if state.get("phase") in ("gate_a", "gate_b", "blocked") else None
             details["criteria_retry_available"] = _can_retry_criteria(workflow)
             if state.get("phase") in ("gate_a", "gate_b"):
                 # null 表示快照无法校验, 工作台仍可读取已有材料.
@@ -362,8 +387,8 @@ class Job:
             for path in sorted(self.root.rglob("*"))
             if path.is_file() and path.suffix in SUFFIXES and path.resolve().is_relative_to(self.root)
         ]
-        details = self._read_details(path)
-        workflow = self._workflow_details(directory, details, code) if directory is not None else {}
+        details, state = self._read_details(path, for_display=True)
+        workflow = self._workflow_details(directory, details, state, code) if directory is not None else {}
         return {
             "id": self.identity,
             "mode": self.request.mode,
@@ -695,7 +720,7 @@ class Jobs:
             if len(decision) > 256 * 1024:
                 msg = "门禁决策超出大小限制"
                 raise ValueError(msg)
-            state = job.details()
+            state, workflow = _read_workflow_view(directory)
             schema = GateBDecision if phase == "gate_b" else GateADecision
             selected = schema.model_validate_json(decision)
             if selected.expected_revision != state.get("revision"):
@@ -704,7 +729,7 @@ class Jobs:
             if phase == "blocked" and (selected.action != "retry_criteria" or selected.reason is not None):
                 msg = "受阻任务仅支持原样重试可恢复的标准草拟"
                 raise ValueError(msg)
-            if selected.action == "retry_criteria" and not _can_retry_criteria(_bound_workflow(directory, state)):
+            if selected.action == "retry_criteria" and not _can_retry_criteria(workflow):
                 msg = "当前任务无法重试标准草拟, 请检查运行状态与剩余额度"
                 raise ValueError(msg)
             if selected.action == "retry_criteria" and bool(state.get("criteria_path")) != (selected.reason is not None):

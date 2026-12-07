@@ -157,6 +157,18 @@ class WebJobsTests(TestCase):
         self.assertEqual(latest["log"], "gate b: candidate")
         self.assertIn("candidate.png", json.dumps(latest["files"]))
 
+    def test_invalid_stored_revision_cannot_match_an_omitted_decision_revision(self) -> None:
+        job = self.job("workflow")
+        directory = job.root / "output" / "run-workflow"
+        directory.mkdir(parents=True)
+        (directory / "workflow.json").write_text('{"phase":"gate_b","revision":-1}')
+        (job.root / "stderr.log").touch()
+        with patch("shader_deep.web.jobs._launch") as launch:
+            with self.assertRaisesRegex(ValueError, "已变化"):
+                self.jobs.advance(job.identity, b'{"action":"archive"}')
+            launch.assert_not_called()
+        self.assertEqual(list(job.root.glob("decision-*.json")), [])
+
     def test_active_workflow_polls_read_new_artifacts_even_before_next_checkpoint(self) -> None:
         job = self.job("workflow", code=None)
         self.assertEqual(job.snapshot()["status"], "running")

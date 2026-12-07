@@ -147,6 +147,21 @@ class StudioFailureEvidenceTests(TestCase):
         expect(self.page.locator("#gate-submit")).to_be_visible()
         expect(self.page.locator("#gate-submit")).to_be_disabled()
 
+    def test_damaged_collections_still_open_original_archive(self) -> None:
+        path = self.waiting / "workflow.json"
+        state = json.loads(path.read_bytes())
+        errors = []
+        self.page.on("pageerror", lambda error: errors.append(str(error)))
+        for key, value in (("candidates", {}), ("queued_probes", [{}])):
+            with self.subTest(field=key):
+                path.write_text(json.dumps({**state, key: value}))
+                self.page.goto(self.origin + "/?run=web-dispute")
+                expect(self.page.locator("#gate-submit")).to_be_disabled()
+                self.page.get_by_text("全部制品", exact=True).click()
+                self.page.get_by_role("button", name="JSON output/run-history/workflow.json").click()
+                expect(self.page.locator("#studio-file-content")).to_contain_text(f'"{key}": {json.dumps(value)}')
+                self.assertEqual(errors, [])
+
     def test_terminal_stage_requires_matching_trace(self) -> None:
         self.page.goto(self.origin + "/?run=web-output")
         failed = self.page.locator('#studio-stages [aria-current="step"]')
