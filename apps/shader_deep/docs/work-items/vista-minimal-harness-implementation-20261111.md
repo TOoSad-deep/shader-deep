@@ -246,19 +246,21 @@ make integration_test
 - 实际裁剪直接使用已安装 Pillow, 未抽取分析测量 helper. 显式绑定的历史业务结果另存固定输入 JSON 并保留结果 ID 到材料 ID 的映射, 不因精简丢失观察、假设和来源版本.
 - 独立复核发现并修复: 裁剪索引发布失败留下占位文件导致无法重试; Pillow 超大图像头异常未转为逐项错误; 显式历史结果被清空; 记忆初始化异常未进入工作流错误保存范围. 相应回归测试已补齐.
 
+以下 `runs/` 路径均相对于 `apps/shader_deep/`，指向原运行机保存的验证记录。
+
 | 检查 | 当前证据 |
 | --- | --- |
-| 改动前全包单元测试 | 280 项通过, [基线日志](../../runs/vista-validation-20261111/baseline-unit.log) |
-| 最终 `make check` | 375 项单元测试通过, repository_check 0 findings, Ruff/格式/ty 均通过, [完整日志](../../runs/vista-validation-20261111/check.log). 数量包含工作区并发规划任务, 不把新增总数全部归于 VISTA |
+| 改动前全包单元测试 | 280 项通过, 基线日志 `runs/vista-validation-20261111/baseline-unit.log` |
+| 最终 `make check` | 375 项单元测试通过, repository_check 0 findings, Ruff/格式/ty 均通过, 完整日志 `runs/vista-validation-20261111/check.log`. 数量包含工作区并发规划任务, 不把新增总数全部归于 VISTA |
 | 本任务专项行为 | 存储 15 项、请求历史序列化 8 项、生成记忆端到端 8 项、初始化失败 1 项均通过; 配置/CLI/报告兼容测试另外覆盖公开入口 |
-| `make integration_test` | 浏览器就绪检查通过, 全套 22 项通过, [日志](../../runs/vista-validation-20261111/integration.log) |
-| 最后修复后专项 WebGL | 新增视觉记忆用例 1 项复跑通过, [日志](../../runs/vista-validation-20261111/memory-integration.log) |
+| `make integration_test` | 浏览器就绪检查通过, 全套 22 项通过, 日志 `runs/vista-validation-20261111/integration.log` |
+| 最后修复后专项 WebGL | 新增视觉记忆用例 1 项复跑通过, 日志 `runs/vista-validation-20261111/memory-integration.log` |
 
-受限环境最初出现 Chromium `kill EPERM/SIGABRT`, [原日志](../../runs/vista-validation-20261111/browser-restricted.log)保留; 经授权提升执行权限后浏览器就绪, 未关闭 Chromium 沙箱. 期间一次全套运行读到并发编辑中的测试文件而中断, [日志](../../runs/vista-validation-20261111/integration-interrupted.log)保留; 待编辑完成后重新运行通过.
+受限环境最初出现 Chromium `kill EPERM/SIGABRT`, 原日志 `runs/vista-validation-20261111/browser-restricted.log`保留; 经授权提升执行权限后浏览器就绪, 未关闭 Chromium 沙箱. 期间一次全套运行读到并发编辑中的测试文件而中断, 日志 `runs/vista-validation-20261111/integration-interrupted.log`保留; 待编辑完成后重新运行通过.
 
 ### 有界真实模型对照
 
-使用自制 128 x 128 青色圆/深灰背景输入, 沿用用户配置模型, 两种模式均限定 2 次渲染、6 轮模型调用、4096 输出 token、90 秒请求超时及客户端重试 0. 仅覆盖本次小样例, 完整结果与制品路径见 [summary.json](../../runs/vista-smoke-20261111-bpuq3psd/summary.json).
+使用自制 128 x 128 青色圆/深灰背景输入, 沿用用户配置模型, 两种模式均限定 2 次渲染、6 轮模型调用、4096 输出 token、90 秒请求超时及客户端重试 0. 仅覆盖本次小样例, 完整结果与制品路径见 `runs/vista-smoke-20261111-bpuq3psd/summary.json`.
 
 | 模式 | 结果 | 实际渲染/模型轮次 | 服务返回 token 合计 | 用时 | 记忆工具 |
 | --- | --- | --- | --- | --- | --- |
@@ -273,6 +275,6 @@ make integration_test
 
 ### 真实服务的受控图像回读探针
 
-使用实际 `GenerationMemory` 裁剪参考图的 `(32, 32, 64, 64)` 区域, 经请求历史投影将材料 `m0002` 展开到 `controlled-read-1` 的工具响应. 实际外发 HTTP 统计确认: 单次请求包含 1 个 tool-role 图像块, 解码尺寸为 64 x 64, PNG SHA256 与已登记裁剪文件完全相同. 证据见 [protocol-evidence.json](../../runs/vista-smoke-20261111-bpuq3psd/probe/protocol-evidence.json).
+使用实际 `GenerationMemory` 裁剪参考图的 `(32, 32, 64, 64)` 区域, 经请求历史投影将材料 `m0002` 展开到 `controlled-read-1` 的工具响应. 实际外发 HTTP 统计确认: 单次请求包含 1 个 tool-role 图像块, 解码尺寸为 64 x 64, PNG SHA256 与已登记裁剪文件完全相同. 证据见 `runs/vista-smoke-20261111-bpuq3psd/probe/protocol-evidence.json`.
 
 既有配置的真实服务接受该请求并返回图像描述, 未产生新工具调用; 本次用时 3.740 秒, 输入 871、输出 329 token, 合计 1,200. 这是显式安排的单次协议验证, 不计入 A/B 成本, 不用于宣称模型自主回看或视觉质量提升. 本次只证明该配置下工具响应图像可真实发送并被服务接受, 不泛化到其他模型服务.
