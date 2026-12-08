@@ -1,5 +1,6 @@
 # 整体优化工作流
 
+已接受并发布的整图可通过[继续探索](EXPLORATION.md)显式发起独立运行，并保存与原版的画法关系。
 
 `start_workflow` 固定参考 PNG、整图要求和预算，调用观察、规划与只看参考图的标准整理，停在门禁 A。调用方通过 `read_workflow` 读取 `workflow.json`，再用 `advance_workflow` 提交对应门禁的动作。UI 可传 `expected_revision`，防止过期操作覆盖其他决策。已完成或受阻运行可继续读取。
 

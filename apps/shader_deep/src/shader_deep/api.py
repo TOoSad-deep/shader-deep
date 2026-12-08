@@ -2,6 +2,7 @@
 
 from shader_deep.agents.generation.contracts import GenerationOutcome
 from shader_deep.agents.generation.options import GenerationOptions
+from shader_deep.domain.exploration import ExplorationBudget, ExplorationClassification, ExplorationPlan, ExplorationRequest, ExplorationStatus
 from shader_deep.domain.generation_comparison import GenerationComparison, GenerationPlan, PlanningGenerationComparison
 from shader_deep.domain.local_probe import LocalProbeBinding, VerifiedSnippet
 from shader_deep.domain.review_actions import ReviewActionSummary
@@ -32,8 +33,11 @@ from shader_deep.workflows.optimization_workflow import (
     WorkflowState,
     advance_workflow,
     cancel_autonomy,
+    classify_exploration,
+    read_exploration,
     read_workflow,
     run_autonomy,
+    start_exploration,
     start_workflow,
 )
 from shader_deep.workflows.options import AnalysisOptions
@@ -47,6 +51,11 @@ __all__ = [
     "AnalysisOutcome",
     "BoundReviewCriteria",
     "DimensionCriteria",
+    "ExplorationBudget",
+    "ExplorationClassification",
+    "ExplorationPlan",
+    "ExplorationRequest",
+    "ExplorationStatus",
     "GateADecision",
     "GateBDecision",
     "GenerationComparison",
@@ -72,9 +81,11 @@ __all__ = [
     "WorkflowState",
     "advance_workflow",
     "cancel_autonomy",
+    "classify_exploration",
     "freeze_workflow_review",
     "generate_shader",
     "generate_task",
+    "read_exploration",
     "read_generation_comparison",
     "read_observation_package",
     "read_planning_package",
@@ -98,5 +109,6 @@ __all__ = [
     "run_shader",
     "run_workflow_review",
     "select_generation_comparison",
+    "start_exploration",
     "start_workflow",
 ]

@@ -19,10 +19,17 @@ from shader_deep.workflows.optimization_workflow.entry import (
     submit_workflow_decision,
     workflow_actions,
 )
+from shader_deep.workflows.optimization_workflow.exploration import (
+    EXPLORATION_CLASSIFICATION_FILE,
+    classify_exploration,
+    read_exploration,
+    start_exploration,
+)
 from shader_deep.workflows.optimization_workflow.stages import _criteria_retry_available as criteria_retry_available
 from shader_deep.workflows.optimization_workflow.storage import WORKFLOW_FILE, read_workflow, read_workflow_view, workflow_artifact
 
 __all__ = [
+    "EXPLORATION_CLASSIFICATION_FILE",
     "WORKFLOW_FILE",
     "GateADecision",
     "GateBDecision",
@@ -33,14 +40,17 @@ __all__ = [
     "advance_workflow_stage",
     "autonomy_can_continue",
     "cancel_autonomy",
+    "classify_exploration",
     "criteria_retry_available",
     "decode_gate_decision",
     "parse_workflow_decision",
     "prepare_workflow",
     "project_workflow_acceptance",
+    "read_exploration",
     "read_workflow",
     "read_workflow_view",
     "run_autonomy",
+    "start_exploration",
     "start_workflow",
     "submit_workflow_decision",
     "workflow_actions",
