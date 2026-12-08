@@ -2,7 +2,22 @@
 
 本应用提供观察、规划、生成和独立视觉评审入口。观察 Agent 交付整图 E/F/R，规划 Agent 基于固定观察组织 M/S，调用方选择 S 后进入生成与渲染。评审 Agent 按固定任务标准比较指定参考与渲染 PNG，发布可回读报告。旧完整五库报告沿用既有生成入口。本页保存跨模块关系和阅读导航，模块实现细节放在源码旁的 README。
 
-运行方式见[应用 README](../README.md), 改动流程与检查见[开发指南](development.md), 取舍见 [ADR 0001](decisions/0001-agent-oriented-layout.md).
+运行方式见[应用 README](../README.md), 改动流程与检查见[开发指南](development.md)。[ADR 0002](decisions/0002-product-boundaries.md)说明产品的业务边界及状态写入权, [ADR 0001](decisions/0001-agent-oriented-layout.md)保留采用原生 Agent 工具循环时的历史决定。
+
+## 产品能力如何交接
+
+```text
+参考与要求 → 固定观察 → 绑定观察身份的方案 → 候选源码、实参和实际预览
+                    ↘ 检查来源              ↓
+                    冻结标准 + 双图证据 → 正式评审
+                                              ↓
+                                人工裁定 / 获准的任务推进
+                                              ↓
+                                     局部晋升或整图交付
+评测输入 → 同一完整任务 → 带版本的运行证据 → 评测人员判分
+```
+
+工作台、命令行和图节点执行同一任务用例。观察和规划各自发布正式稿; 制作侧提交实际渲染结果; 评审侧解释视觉证据; 任务侧办理采用、回滚与交付。评测读取运行证据, 队列持有评分而不修改作品。相同渲染被用户采用、存在轻微偏差和某道评测题未通过, 可以同时出现在各自的记录里。
 
 ## 模块导航
 
@@ -98,6 +113,7 @@ Studio V2 工作台与评测队列通过任务子进程复用现有 CLI。自由
 
 ## 当前说明与历史记录
 
+- [全产品迁移记录](work-items/ddd-product-refactor.md)登记各批次的交接、回退点、可选新策略和工程验收范围。
 - [DDD 首批实施记录](work-items/ddd-baseline-and-acceptance.md)列出应用兼容基线、视觉证据与人工交付的写入边界, 以及本批验证范围。
 - [独立视觉评审设计](work-items/independent-visual-review-design-20261117.md)定义统一合同、三种层级模板与任务标准绑定, [评审指标准则](visual-review-rubric.md)定义视觉判断, [实施方案](work-items/independent-visual-review-implementation-20261117.md)维护开发与验证证据.
 - 模块 README 说明当前职责和修改入口。新五库语义见[轻量五库业务设计](work-items/five-library-planning-contract-20261111.md)，历史完整包见[旧数据设计](analysis-five-libraries.md)。实现状态通过源码与对应验证记录核对。

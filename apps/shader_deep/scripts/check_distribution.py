@@ -76,6 +76,57 @@ for command in sys.argv[2:]:
 if Path('runs').exists():
     raise RuntimeError('Import unexpectedly created a run')
 """
+WORKFLOW_SMOKE = """
+import hashlib
+import json
+import sys
+from contextlib import redirect_stdout
+from importlib.metadata import distributions
+from io import StringIO
+from pathlib import Path
+
+from PIL import Image
+
+distribution, = distributions(path=[str(Path.cwd())])
+workflow = distribution.entry_points.select(group='console_scripts')['shader-deep-workflow'].load()
+run = Path('workflow-smoke').resolve()
+run.mkdir()
+reference = run / 'reference.png'
+Image.new('RGB', (2, 2), (16, 32, 48)).save(reference)
+reference_bytes = reference.read_bytes()
+snapshot = run / 'workflow.json'
+snapshot.write_text(json.dumps({
+    'schema_version': 'shader_workflow_v1', 'revision': 3, 'directory': str(run), 'phase': 'gate_a',
+    'reference_sha256': hashlib.sha256(reference_bytes).hexdigest(), 'request': 'Replicate the reference',
+    'width': 2, 'height': 2, 'remaining_model_calls': 3,
+}), encoding='utf-8')
+
+def command(action, expected_code, *arguments):
+    sys.argv = ['shader-deep-workflow', action, str(run), *arguments]
+    with redirect_stdout(StringIO()) as stdout:
+        code = workflow()
+    if code != expected_code:
+        raise RuntimeError(f'Unexpected workflow exit code for {action}: {code}; output: {stdout.getvalue()}')
+    return json.loads(stdout.getvalue())
+
+original = snapshot.read_bytes()
+before = command('status', 0)
+if (before['phase'], before['revision']) != ('gate_a', 3) or snapshot.read_bytes() != original:
+    raise RuntimeError('The workflow CLI could not read the legacy snapshot without changing it')
+
+decision = run / 'decision.json'
+reason = 'Offline wheel smoke test'
+decision.write_text(json.dumps({'action': 'archive', 'expected_revision': 3, 'reason': reason}), encoding='utf-8')
+archived = command('advance', 1, str(decision))
+after = command('status', 1)
+if after != archived or (after['phase'], after['reason']) != ('blocked', reason) or after['revision'] <= before['revision']:
+    raise RuntimeError('The workflow CLI did not persist the Gate A archive decision')
+saved = json.loads(snapshot.read_bytes())
+if saved['revision'] != after['revision'] or saved['phase'] != 'blocked':
+    raise RuntimeError('The archived workflow was not saved to its original directory')
+if after['remaining_model_calls'] != before['remaining_model_calls'] or reference.read_bytes() != reference_bytes:
+    raise RuntimeError('Archiving changed the remaining model calls or the fixed reference')
+"""
 CLI_MODULES = (
     "shader_deep.cli",
     "shader_deep.analysis_cli",
@@ -112,10 +163,13 @@ def _check_source_files(entries: set[str], source_root: Path) -> None:
     if extra := packaged - sources:
         msg = f"Wheel contains files absent from source: {', '.join(sorted(extra))}"
         raise ValueError(msg)
+    if missing := {name for name in sources if name.endswith(".py")} - packaged:
+        msg = f"Wheel is missing application modules: {', '.join(sorted(missing))}"
+        raise ValueError(msg)
 
 
 def check_wheel(wheel: Path, *, source_root: Path = SOURCE_ROOT) -> None:
-    """验证本地构建包的资源、导入隔离与当前 CLI.
+    """验证本地构建包的资源、导入隔离与真实工作流 CLI 操作.
 
     Args:
         wheel: 本仓库构建的受信 wheel; 导入检查会执行其中的 Python 代码.
@@ -147,8 +201,9 @@ def check_wheel(wheel: Path, *, source_root: Path = SOURCE_ROOT) -> None:
             }
             studio = "shader_deep/web/assets/studio.html"
             required.add(studio)
-            html = archive.read(studio).decode()
-            required.update("shader_deep/web/assets/" + name for name in re.findall(r'(?:src|href)="/([\w.-]+\.(?:css|js))"', html))
+            if studio in entries:
+                html = archive.read(studio).decode()
+                required.update("shader_deep/web/assets/" + name for name in re.findall(r'(?:src|href)="/([\w.-]+\.(?:css|js))"', html))
             if missing := required - entries:
                 msg = f"Wheel is missing required resources: {', '.join(sorted(missing))}"
                 raise ValueError(msg)
@@ -159,6 +214,7 @@ def check_wheel(wheel: Path, *, source_root: Path = SOURCE_ROOT) -> None:
             if "usage:" not in _run(["-m", module, "--help"], root):
                 msg = f"CLI did not display help: {module}"
                 raise ValueError(msg)
+        _run(["-c", WORKFLOW_SMOKE], root)
 
 
 def main() -> int:
@@ -174,7 +230,8 @@ def main() -> int:
         sys.stderr.write(f"{exc}\n")
         return 1
     sys.stdout.write(
-        f"Wheel checks: OK (resources, import isolation, public API, {len(CONSOLE_SCRIPTS)} console scripts, {len(CLI_MODULES)} CLI modules)\n"
+        "Wheel checks: OK "
+        f"(resources, import isolation, public API, {len(CONSOLE_SCRIPTS)} console scripts, {len(CLI_MODULES)} CLI modules, workflow archive)\n"
     )
     return 0
 
