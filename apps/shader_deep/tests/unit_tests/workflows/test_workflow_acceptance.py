@@ -88,7 +88,7 @@ class WorkflowAcceptanceTests(TestCase):
         submission = summarize_checks(source.criteria, source.coverage, answers, summary="圆弧略有偏差")
         return read_review_package(write_review_package(self.root / "formal-review", source, submission, check_answers=answers))
 
-    def _save_workflow(self, candidate: WorkflowCandidate | None) -> WorkflowState:
+    def _save_workflow(self, candidate: WorkflowCandidate | None, *, strict_adoption: bool = False) -> WorkflowState:
         state = WorkflowState(
             directory=str(self.root),
             phase="gate_b",
@@ -97,6 +97,7 @@ class WorkflowAcceptanceTests(TestCase):
             reference_sha256=hashlib.sha256(self.reference.read_bytes()).hexdigest(),
             width=8,
             height=8,
+            strict_adoption=strict_adoption,
             remaining_model_calls=4,
             observation_path=self.candidate.observation_path,
             planning_path=self.candidate.planning_path,
@@ -125,6 +126,30 @@ class WorkflowAcceptanceTests(TestCase):
         record = json.loads((self.root / "delivery" / "acceptance.json").read_bytes())
         self.assertEqual(record["review_sha256"], self.candidate.review_sha256)
         self.assertIsNone(record["reason"])
+
+    def test_strict_minor_acceptance_uses_formal_evidence_and_preserves_it(self) -> None:
+        candidate = self.candidate.model_copy(update={"minor_issue_count": 0})
+        state = self._save_workflow(candidate, strict_adoption=True)
+        evidence = self.root / "formal-review" / "review.json"
+        original = evidence.read_bytes()
+        self.assertTrue(_panel(state)["acceptance"]["reason_required"])
+        with self.assertRaisesRegex(ValueError, "必须填写人工采用理由"):
+            advance_workflow(self.root, GateBDecision(action="accept", expected_revision=state.revision))
+        self.assertFalse((self.root / "delivery").exists())
+        accepted = advance_workflow(self.root, GateBDecision(action="accept", expected_revision=state.revision, reason="已复核轻微圆弧偏差"))
+        self.assertEqual(accepted.phase, "completed")
+        self.assertEqual(evidence.read_bytes(), original)
+        record = json.loads((self.root / "delivery" / "acceptance.json").read_bytes())
+        self.assertEqual(record["reason"], "已复核轻微圆弧偏差")
+        self.assertEqual(record["review_sha256"], candidate.review_sha256)
+
+    def test_strict_reason_cannot_substitute_for_a_verified_formal_report(self) -> None:
+        state = self._save_workflow(self.candidate, strict_adoption=True)
+        (self.root / "formal-review" / "review.json").write_text("{}", encoding="utf-8")
+        self.assertNotIn("acceptance", _panel(state))
+        with self.assertRaises(ValueError):
+            advance_workflow(self.root, GateBDecision(action="accept", expected_revision=state.revision, reason="已人工确认"))
+        self.assertFalse((self.root / "delivery").exists())
 
     def test_no_candidate_and_missing_review_conclusion_cannot_be_accepted(self) -> None:
         for candidate, error in (

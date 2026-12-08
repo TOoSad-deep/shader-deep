@@ -2,11 +2,8 @@
 
 from __future__ import annotations
 
-import base64
-import binascii
 import fcntl
 import hashlib
-import io
 import json
 import os
 import shutil
@@ -15,35 +12,44 @@ import subprocess
 import sys
 import tempfile
 import threading
-import warnings
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 from urllib.parse import quote
 
-from PIL import Image
 from pydantic import BaseModel, ConfigDict, Field, FiniteFloat, JsonValue, TypeAdapter, ValidationError, model_validator
 
+from shader_deep.domain.exploration import ExplorationRequest  # noqa: TC001  # 作业请求和历史台账均需解析此合同.
 from shader_deep.domain.visual_review import ReviewRequest
 from shader_deep.infrastructure.storage.observation_package import read_observation_package
 from shader_deep.infrastructure.storage.planning_package import read_planning_sketch
 from shader_deep.infrastructure.storage.report_package import read_report_package, read_sketch
 from shader_deep.infrastructure.storage.snapshots import write_snapshot
 from shader_deep.web.job_packages import OBSERVATION, PLANNING, PROMPT_LIMIT, import_package, package_summary, read_package_upload
-from shader_deep.workflows.optimization_workflow import GateADecision, GateBDecision, WorkflowState
-from shader_deep.workflows.optimization_workflow.acceptance import project_acceptance
-from shader_deep.workflows.optimization_workflow.stages import _criteria_retry_available
-from shader_deep.workflows.optimization_workflow.storage import WORKFLOW_FILE, _budget_gate_from_history
+from shader_deep.web.uploads import MAX_IMAGE_BYTES, decode_png, verify_png
+from shader_deep.workflows.optimization_workflow import (
+    EXPLORATION_CLASSIFICATION_FILE,
+    WORKFLOW_FILE,
+    WorkflowState,
+    autonomy_can_continue,
+    cancel_autonomy,
+    classify_exploration,
+    decode_gate_decision,
+    parse_workflow_decision,
+    read_exploration,
+    read_workflow_view,
+    workflow_artifact,
+)
+from shader_deep.workflows.optimization_workflow.query import gate_asset, workflow_gate_options
 
-MAX_IMAGE_BYTES = 12 * 1024 * 1024
-MAX_DIMENSION = 4096
+if TYPE_CHECKING:
+    from shader_deep.domain.exploration import ExplorationClassification
+
 TEXT_LIMIT = 24_000
 LEGACY_PERSPECTIVES = 3
 WORKFLOW_DECISION_ERROR = 2
 ANALYSIS_PERSPECTIVES_MIGRATION = "分析已迁移为单 Agent 全图观察, 请移除 perspectives; 不再支持双视角."
 JSON_OBJECT = TypeAdapter(dict[str, JsonValue])
-JSON_ARRAY = TypeAdapter(list[JsonValue])
-MAX_WORKFLOW_DETAIL_BYTES = 512 * 1024
 SUFFIXES = {".png", ".glsl", ".json", ".md", ".log", ".txt", ".jsonl"}
 
 
@@ -74,6 +80,9 @@ class Submission(BaseModel):
     max_model_calls: int | None = Field(default=None, gt=0)
     max_output_tokens: int | None = Field(default=None, gt=0)
     time: FiniteFloat | None = None
+    strict_adoption: bool = False
+    autonomous: bool = False
+    exploration: ExplorationRequest | None = None
 
     @model_validator(mode="after")
     def _validate_analysis_mode(self) -> Submission:
@@ -81,31 +90,13 @@ class Submission(BaseModel):
         if self.mode == "analyze" and self.perspectives != LEGACY_PERSPECTIVES:
             msg = ANALYSIS_PERSPECTIVES_MIGRATION
             raise ValueError(msg)
+        if self.mode != "workflow" and (self.strict_adoption or self.autonomous or self.exploration is not None):
+            msg = "工作流选项仅可用于完整工作流"
+            raise ValueError(msg)
+        if self.exploration is not None and (not self.source or self.strict_adoption or self.autonomous):
+            msg = "探索使用已交付的来源和独立预算, 继续由人工确认候选"
+            raise ValueError(msg)
         return self
-
-
-def _png(encoded: str) -> bytes:
-    try:
-        data = base64.b64decode(encoded, validate=True)
-    except (binascii.Error, ValueError) as exc:
-        msg = "无法读取 PNG 图片, 请重新选择"
-        raise ValueError(msg) from exc
-    _verify_png(data)
-    return data
-
-
-def _verify_png(data: bytes) -> None:
-    try:
-        with warnings.catch_warnings():
-            warnings.simplefilter("error", Image.DecompressionBombWarning)
-            with Image.open(io.BytesIO(data)) as image:
-                if image.format != "PNG" or max(image.size) > MAX_DIMENSION or len(data) > MAX_IMAGE_BYTES:
-                    msg = "请选择不超过 12 MB、边长不超过 4096 的 PNG 图片"
-                    raise ValueError(msg)
-                image.verify()
-    except (OSError, SyntaxError, Image.DecompressionBombError, Image.DecompressionBombWarning) as exc:
-        msg = "无法读取 PNG 图片, 请重新选择"
-        raise ValueError(msg) from exc
 
 
 def _tail(path: Path, offset: int = 0) -> str:
@@ -122,18 +113,6 @@ def _object(path: Path) -> dict[str, JsonValue]:
         return JSON_OBJECT.validate_json(path.read_bytes())
     except (OSError, ValueError):
         return {}
-
-
-def _workflow_artifact(directory: Path, relative: str, asset: str | None) -> JsonValue:
-    path = directory / relative
-    try:
-        path = (path / asset if asset is not None else path).resolve()
-        if path.is_relative_to(directory) and path.is_file() and path.stat().st_size <= MAX_WORKFLOW_DETAIL_BYTES:
-            parser = JSON_ARRAY if asset is not None else JSON_OBJECT
-            return parser.validate_json(path.read_bytes())
-    except (OSError, ValueError):
-        return None
-    return None
 
 
 def _candidate_files(value: JsonValue) -> dict[str, JsonValue]:
@@ -157,23 +136,28 @@ def _archive_details(raw: dict[str, JsonValue], error: ValidationError) -> dict[
     return details
 
 
-def _read_workflow_view(directory: Path, *, for_display: bool = False) -> tuple[dict[str, JsonValue], WorkflowState | None]:
-    """只在网页展示时清理旧快照的无效字段; 决策核对原始版本."""
+def _legacy_workflow_details(directory: Path, *, for_display: bool) -> dict[str, JsonValue]:
+    """保留损坏或移位的旧快照中的制品索引, 只供阅读."""
     raw = _object(directory / WORKFLOW_FILE)
-    try:
-        state = WorkflowState.model_validate(raw)
-    except ValidationError as error:
-        return (_archive_details(raw, error) if for_display else raw), None
-    if Path(state.directory) != directory:
-        return raw, None
-    visible = _budget_gate_from_history(state)
-    if visible.phase != state.phase:
-        raw["phase"] = visible.phase
-    return raw, visible
+    if for_display:
+        try:
+            WorkflowState.model_validate(raw)
+        except ValidationError as error:
+            return _archive_details(raw, error)
+    return raw
 
 
-def _can_retry_criteria(state: WorkflowState | None) -> bool:
-    return state is not None and _criteria_retry_available(state)
+def _check_job_decision(directory: Path, state: WorkflowState | None, decision: bytes, *, interrupted: bool) -> None:
+    if state is None:
+        # 旧快照的阶段只用于选择输入合同, 即使字段有效也不允许写入.
+        phase = _legacy_workflow_details(directory, for_display=False).get("phase")
+        if isinstance(phase, str) and phase in {"gate_a", "gate_b", "blocked"}:
+            decode_gate_decision(phase, decision)
+    elif not interrupted:
+        parse_workflow_decision(state, decision, require_revision=True)
+        return
+    msg = "门禁状态已变化或无法校验, 请刷新后重新确认"
+    raise ValueError(msg)
 
 
 def _modified(path: Path | None) -> tuple[int, int] | None:
@@ -187,9 +171,24 @@ def _modified(path: Path | None) -> tuple[int, int] | None:
 def _parameter_names(directory: Path, state: dict[str, JsonValue]) -> list[JsonValue]:
     candidate = state.get("current_candidate")
     path = candidate.get("render_record_path") if isinstance(candidate, dict) else None
-    record = _workflow_artifact(directory, path, None) if isinstance(path, str) else None
+    record = gate_asset(directory, path) if isinstance(path, str) else None
     specs = record.get("parameter_specs") if isinstance(record, dict) else None
     return [spec["name"] for spec in specs if isinstance(spec, dict) and isinstance(spec.get("name"), str)] if isinstance(specs, list) else []
+
+
+def _workflow_files(directory: Path, state: dict[str, JsonValue], *, legacy: bool) -> dict[str, JsonValue]:
+    details: dict[str, JsonValue] = {}
+    if isinstance(criteria := state.get("criteria_path"), str) and isinstance(draft := gate_asset(directory, criteria), dict):
+        details["criteria"] = draft
+    if (
+        legacy
+        and isinstance(plan := state.get("planning_path"), str)
+        and isinstance(sketches := gate_asset(directory, f"{plan}/sketches.json"), list)
+    ):
+        details["sketches"] = sketches
+    if state.get("phase") == "gate_b":
+        details["parameter_names"] = _parameter_names(directory, state)
+    return details
 
 
 @dataclass(frozen=True)
@@ -282,7 +281,10 @@ class Job:
         if path is None:
             return {}, None
         if self.request.mode == "workflow":
-            return _read_workflow_view(path.parent, for_display=for_display)
+            state = self.workflow_state()
+            if state is not None:
+                return state.model_dump(mode="json"), state
+            return _legacy_workflow_details(path.parent, for_display=for_display), None
         return _object(path), None
 
     def _details_path(self) -> Path | None:
@@ -293,33 +295,47 @@ class Job:
 
     def workflow_directory(self) -> Path | None:
         """从本任务独占输出目录定位流程快照."""
-        matches = tuple((self.root / "output").glob("run-*/workflow.json"))
+        matches = tuple((self.root / "output").glob(f"run-*/{WORKFLOW_FILE}"))
         return matches[0].parent if len(matches) == 1 and matches[0].resolve().is_relative_to(self.root) else None
+
+    def workflow_state(self) -> WorkflowState | None:
+        """返回通过应用核对的运行目录和快照, 保留旧记录只读展示."""
+        directory = self.workflow_directory() if self.request.mode == "workflow" else None
+        if directory is not None:
+            try:
+                return read_workflow_view(directory)
+            except (OSError, ValueError, TypeError, RuntimeError):
+                return None
+        return None
 
     def _workflow_details(
         self, directory: Path, state: dict[str, JsonValue], workflow: WorkflowState | None, code: int | None
     ) -> dict[str, JsonValue]:
-        details: dict[str, JsonValue] = {}
-        if code is not None:
-            details["criteria_retry_available"] = _can_retry_criteria(workflow)
+        details = _workflow_files(directory, state, legacy=workflow is None)
+        if code is not None and not self.cancelled and code != INTERRUPTED and workflow is not None:
+            details.update(workflow_gate_options(workflow))
+        elif code is not None:
+            details["criteria_retry_available"] = False
             if state.get("phase") in ("gate_a", "gate_b"):
                 # null 表示快照无法校验, 工作台仍可读取已有材料.
-                details["review_only_gate"] = workflow.review_only_gate if workflow is not None else None
-                details["comparison_only_gate"] = workflow.comparison_only_gate if workflow is not None else None
+                details.update(review_only_gate=None, comparison_only_gate=None)
+        if workflow is not None:
+            details.update(self._control_details(directory, workflow, code))
         if code == WORKFLOW_DECISION_ERROR and self.decision_log_offset is not None:
             failure = _tail(self.root / "stderr.log", self.decision_log_offset).strip().splitlines()
             details["decision_error"] = failure[-1] if failure else "决定未生效, 请核对当前门禁条件"
-        for key, asset in (("planning_path", "sketches.json"), ("criteria_path", None)):
-            value = state.get(key)
-            if not isinstance(value, str):
-                continue
-            artifact = _workflow_artifact(directory, value, asset)
-            if artifact is not None:
-                details["sketches" if asset is not None else "criteria"] = artifact
-        if state.get("phase") == "gate_b":
-            details["parameter_names"] = _parameter_names(directory, state)
-            if code is not None and workflow is not None and (acceptance := project_acceptance(workflow.current_candidate)) is not None:
-                details["acceptance"] = acceptance.model_dump(mode="json")
+        return details
+
+    def _control_details(self, directory: Path, state: WorkflowState, code: int | None) -> dict[str, JsonValue]:
+        ready = code is not None and code != INTERRUPTED and not self.cancelled
+        details: dict[str, JsonValue] = {"exploration_available": ready and _exploration_available(state)}
+        if self.request.exploration is not None:
+            details["exploration_source_job_id"] = self.request.source
+            try:
+                if (exploration := read_exploration(directory)) is not None:
+                    details["exploration"] = exploration.model_dump(mode="json")
+            except (OSError, ValueError, RuntimeError):
+                details["exploration_error"] = "无法读取继续探索的来源或分组"
         return details
 
     def report(self) -> Path | None:
@@ -401,7 +417,8 @@ class Job:
     def _snapshot_key(self, code: int, path: Path | None, directory: Path | None, log: Path) -> tuple[object, ...]:
         trace = directory / "workflow-trace.jsonl" if directory is not None else None
         stdout = self.root / "stdout.txt" if self.request.mode in {"analyze", "plan", "review", "import"} else None
-        return (self.process, code, self.cancelled, path, _modified(path), _modified(log), _modified(trace), _modified(stdout))
+        group = directory / EXPLORATION_CLASSIFICATION_FILE if directory is not None and self.request.exploration is not None else None
+        return (self.process, code, self.cancelled, path, _modified(path), _modified(log), _modified(trace), _modified(stdout), _modified(group))
 
     def _read_snapshot(self, code: int | None, path: Path | None, directory: Path | None, log: Path) -> dict[str, JsonValue]:
         files: list[JsonValue] = [
@@ -487,7 +504,24 @@ def _workflow_command(request: Submission, root: Path) -> list[str]:
             command.append(f"{flag}={value}")
     if request.visual_memory is False:
         command.append("--no-visual-memory")
+    if request.strict_adoption:
+        command.append("--strict-adoption")
+    if request.autonomous:
+        command.append("--autonomous")
     return [*command, "--", str(root / "reference.png"), request.prompt]
+
+
+def _exploration_available(state: WorkflowState) -> bool:
+    return state.phase == "completed" and state.delivery_path is not None and state.current_candidate is not None
+
+
+def _prepare_exploration(root: Path, state: WorkflowState, request: ExplorationRequest) -> list[str]:
+    source = Path(state.directory)
+    image = workflow_artifact(source, state.reference_path)
+    (root / "reference.png").write_bytes(image.read_bytes())
+    payload = root / "exploration-request.json"
+    write_snapshot(payload, request.model_dump(mode="json"))
+    return [sys.executable, "-u", "-m", "shader_deep.cli.workflow", "explore", str(source), str(payload), "--output-dir", str(root / "output")]
 
 
 def _render_overrides(request: Submission) -> list[str]:
@@ -657,7 +691,8 @@ class Jobs:
             if request.mode != "import" and any(job.process.poll() is None for job in self.items.values()):
                 msg = "已有任务正在运行, 请等待完成或先停止任务"
                 raise ValueError(msg)
-            report = self._source(request)
+            origin = self._exploration_origin(request.source) if request.exploration is not None else None
+            report = None if origin is not None else self._source(request)
             saved = request.model_copy(update={"image": "", "rendered": "", "package_files": {}})
             if report is not None and request.mode in {"plan", "planned"}:
                 saved.source_package = report.relative_to(self.items[request.source].root).as_posix()
@@ -667,8 +702,11 @@ class Jobs:
             root = Path(tempfile.mkdtemp(prefix="web-", dir=self.root))
             job = Job(root.name, root, saved, ArchivedProcess(INTERRUPTED, root / PROCESS_LOCK), request_digest=digest)
             try:
-                self._prepare(root, request, report)
-                command = None if request.mode == "import" else _command(request, root, report)
+                if origin is not None and request.exploration is not None:
+                    command = _prepare_exploration(root, origin, request.exploration)
+                else:
+                    self._prepare(root, request, report)
+                    command = None if request.mode == "import" else _command(request, root, report)
                 job.save_exit(None)
             except BaseException:
                 shutil.rmtree(root, ignore_errors=True)
@@ -686,6 +724,37 @@ class Jobs:
             job.save_exit(job.process.poll())
             return job
 
+    def _exploration_origin(self, identity: str) -> WorkflowState:
+        source = self.items.get(identity)
+        state = source.workflow_state() if source is not None and source.status() == "completed" else None
+        if state is None or not _exploration_available(state):
+            msg = "请选择已有正式交付的工作流作为探索来源"
+            raise ValueError(msg)
+        return state
+
+    def explore(self, identity: str, request: ExplorationRequest) -> Job:
+        """将显式继续探索提交为独立工作台任务, 旧任务作为只读来源."""
+        return self.start(
+            Submission(
+                mode="workflow",
+                source=identity,
+                name="继续探索",
+                prompt=request.intention,
+                client_request_id=f"explore-{identity}-{request.request_id}",
+                exploration=request,
+            )
+        )
+
+    def classify_exploration(self, identity: str, decision: ExplorationClassification) -> None:
+        """根据正式交付后的候选身份确认探索结果所属画法."""
+        with self.lock:
+            job = self.items[identity]
+            directory = job.workflow_directory()
+            if self.closed or job.request.exploration is None or directory is None or job.status() != "completed":
+                msg = "该任务没有可确认画法的正式探索交付"
+                raise ValueError(msg)
+            classify_exploration(directory, decision)
+
     @staticmethod
     def _prepare(root: Path, request: Submission, source: Path | None) -> None:
         if request.mode == "import":
@@ -693,14 +762,14 @@ class Jobs:
             manifest = _object(source / "manifest.json")
             try:
                 ref = "observation/reference.png" if manifest.get("schema_version") == PLANNING else "reference.png"
-                _verify_png((source / ref).read_bytes())
+                verify_png((source / ref).read_bytes())
                 package_summary(source, root)
             except OSError as exc:
                 msg = "报告包协议与实际文件不一致"
                 raise ValueError(msg) from exc
             write_snapshot(root / "stdout.txt", {"status": manifest.get("status"), "report_dir": str(source)})
         if source is None:
-            data = _png(request.image)
+            data = decode_png(request.image)
         else:
             ref = "observation/reference.png" if _object(source / "manifest.json").get("schema_version") == PLANNING else "reference.png"
             data = (source / ref).read_bytes()
@@ -709,7 +778,7 @@ class Jobs:
             if request.review_task is None:
                 msg = "请提供包含六个维度的评审任务"
                 raise ValueError(msg)
-            (root / "rendered.png").write_bytes(_png(request.rendered))
+            (root / "rendered.png").write_bytes(decode_png(request.rendered))
             task = ReviewRequest.model_validate(request.review_task)
             (root / "review-task.json").write_text(task.model_dump_json(exclude_none=True), encoding="utf-8")
 
@@ -732,8 +801,7 @@ class Jobs:
         with self.lock:
             job = self.items[identity]
             directory = job.workflow_directory()
-            phase = job.status()
-            if self.closed or job.request.mode != "workflow" or directory is None or phase not in {"gate_a", "gate_b", "blocked"}:
+            if self.closed or job.request.mode != "workflow" or directory is None or job.cancelled:
                 msg = "当前任务未在人工门禁等待决策"
                 raise ValueError(msg)
             if any(item.process.poll() is None for item in self.items.values()):
@@ -742,36 +810,51 @@ class Jobs:
             if len(decision) > 256 * 1024:
                 msg = "门禁决策超出大小限制"
                 raise ValueError(msg)
-            state, workflow = _read_workflow_view(directory)
-            schema = GateBDecision if phase == "gate_b" else GateADecision
-            selected = schema.model_validate_json(decision)
-            if selected.expected_revision != state.get("revision"):
-                msg = "门禁状态已变化, 请刷新后重新确认"
-                raise ValueError(msg)
-            if phase == "blocked" and (selected.action != "retry_criteria" or selected.reason is not None):
-                msg = "受阻任务仅支持原样重试可恢复的标准草拟"
-                raise ValueError(msg)
-            if selected.action == "retry_criteria" and not _can_retry_criteria(workflow):
-                msg = "当前任务无法重试标准草拟, 请检查运行状态与剩余额度"
-                raise ValueError(msg)
-            if selected.action == "retry_criteria" and bool(state.get("criteria_path")) != (selected.reason is not None):
-                msg = "门禁 A 重新草拟评审标准需要填写原因" if state.get("criteria_path") else "重试失败的标准草拟时无需填写原因"
-                raise ValueError(msg)
+            state = job.workflow_state()
+            _check_job_decision(directory, state, decision, interrupted=job.process.poll() == INTERRUPTED)
             with tempfile.NamedTemporaryFile(dir=job.root, suffix=".json", prefix="decision-", delete=False) as record:
                 record.write(decision)
-            job.decision_log_offset = (job.root / "stderr.log").stat().st_size
-            previous_code = job.process.poll()
-            job.save_exit(None)
-            try:
-                job.process = _launch(job.root, [sys.executable, "-u", "-m", "shader_deep.cli.workflow", "advance", str(directory), record.name])
-            except BaseException:
-                detached = ArchivedProcess(INTERRUPTED, job.root / PROCESS_LOCK)
-                if detached.poll() is None:
-                    job.process = detached
-                else:
-                    job.save_exit(previous_code)
-                raise
-            job.cancelled = False
+            self._workflow_worker(job, ["advance", str(directory), record.name])
+
+    @staticmethod
+    def _workflow_worker(job: Job, arguments: list[str]) -> None:
+        command = [sys.executable, "-u", "-m", "shader_deep.cli.workflow", *arguments]
+        job.decision_log_offset = (job.root / "stderr.log").stat().st_size
+        previous_code = job.process.poll()
+        job.save_exit(None)
+        try:
+            job.process = _launch(job.root, command)
+        except BaseException:
+            detached = ArchivedProcess(INTERRUPTED, job.root / PROCESS_LOCK)
+            if detached.poll() is None:
+                job.process = detached
+            else:
+                job.save_exit(previous_code)
+            raise
+        job.cancelled = False
+
+    def run_autonomy(self, identity: str, expected_revision: int) -> None:
+        """在原运行启动一次显式自主推进, 共用工作台的执行名额."""
+        with self.lock:
+            job = self.items[identity]
+            if self.closed or job.cancelled or any(item.process.poll() is None for item in self.items.values()):
+                msg = "请等待当前运行完成"
+                raise ValueError(msg)
+            state = job.workflow_state()
+            if state is None or state.revision != expected_revision or not autonomy_can_continue(state):
+                msg = "当前工作流无法自主推进, 请刷新后重新确认"
+                raise ValueError(msg)
+            self._workflow_worker(job, ["run-autonomy", state.directory, f"--expected-revision={expected_revision}"])
+
+    def cancel_autonomy(self, identity: str, expected_revision: int) -> None:
+        """登记协作停止信号, 当前阶段完成后由运行进程结算."""
+        with self.lock:
+            job = self.items[identity]
+            directory = job.workflow_directory()
+            if self.closed or directory is None:
+                msg = "当前没有可停止的自主推进"
+                raise ValueError(msg)
+            cancel_autonomy(directory, expected_revision=expected_revision)
 
     def _source(self, request: Submission) -> Path | None:
         if request.mode in {"plan", "planned"}:

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import threading
@@ -48,11 +49,22 @@ class StudioLabTests(TestCase):
         if workflow:
             candidate = {
                 "id": "C1",
+                "native_id": "C1",
+                "task_id": "G1",
+                "sketch_id": "S1",
                 "preview_path": reference.name,
                 "code_path": code.name,
                 "render_record_path": "render.json",
                 "scope": "scene",
                 "time": 2.5,
+                "observation_path": "observation",
+                "planning_path": "planning",
+                "scene_criteria_path": "criteria.json",
+                "scene_criteria_sha256": "a" * 64,
+                "criteria_sha256": "a" * 64,
+                "run_path": ".",
+                "code_sha256": hashlib.sha256(code.read_bytes()).hexdigest(),
+                "preview_sha256": hashlib.sha256(reference.read_bytes()).hexdigest(),
             }
             (directory / "workflow.json").write_text(
                 json.dumps(
@@ -63,8 +75,16 @@ class StudioLabTests(TestCase):
                         "revision": 3,
                         "directory": str(directory),
                         "reference_path": reference.name,
+                        "reference_sha256": candidate["preview_sha256"],
+                        "request": "验证参数",
                         "width": 7,
                         "height": 5,
+                        "remaining_model_calls": 2,
+                        "sketch_id": "S1",
+                        "observation_path": candidate["observation_path"],
+                        "planning_path": candidate["planning_path"],
+                        "frozen_criteria_path": candidate["scene_criteria_path"],
+                        "frozen_criteria_sha256": candidate["scene_criteria_sha256"],
                     }
                 ),
                 encoding="utf-8",

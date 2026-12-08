@@ -35,7 +35,11 @@ def _history() -> dict[str, JsonValue]:
             "current_candidate": current,
             "candidates": [previous, current],
         },
-        "workflow": {"acceptance": {"candidate_id": "C2", "effect": "deliver_scene", "reason_required": True}},
+        "workflow": {
+            "allowed_actions": ["accept", "reroute", "rollback", "archive"],
+            "rollback_candidate_ids": ["C1"],
+            "acceptance": {"candidate_id": "C2", "effect": "deliver_scene", "reason_required": True},
+        },
         "files": [{"name": f"output/run/{name}.png", "url": f"/files/review/{name}.png"} for name in ("reference", "C1", "C2")],
     }
 
@@ -75,6 +79,7 @@ class StudioHistoryTests(TestCase):
         state["current_candidate"].update(verdict=None, review_path=None, minor_issue_count=0)
         state["reason"] = "ValueError: Analysis response reached output limit; no tools executed"
         job["workflow"].pop("acceptance")
+        job["workflow"]["allowed_actions"] = ["retry_review", "reroute", "archive"]
         self.page.route("**/api/jobs", lambda route: route.fulfill(json=[job]))
         self.page.goto(self.origin)
         summary = self.page.locator("#gate-summary")

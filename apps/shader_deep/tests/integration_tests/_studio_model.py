@@ -65,7 +65,7 @@ def _select_plan(planned: dict) -> None:
         ]
     elif sys.argv[1] in {"--patch-history", "--minor-review"}:
         sys.argv.pop(1)
-    elif sys.argv[1] == "--single-plan":
+    elif sys.argv[1] in {"--single-plan", "--autonomous-minor-review"}:
         sys.argv.pop(1)
         planned["sketches"][0]["alternatives"] = []
 
@@ -79,11 +79,13 @@ def run() -> int:
         variant = sys.argv[1]
         _select_plan(planned)
         drafts = fixture._drafts(planned)
+        if variant == "--autonomous-minor-review":
+            drafts["save_observation_draft"][2]["open_questions"] = []
         module = sys.argv.pop(1)
         canvas = module == "shader_deep.web.canvas_worker"
-        minor_review = variant == "--minor-review"
-        render = {"--patch-history": _patch_trial, "--minor-review": _minor_color_shader, "shader_deep.web.canvas_worker": _tunable_shader}.get(
-            variant
+        minor_review = variant in {"--minor-review", "--autonomous-minor-review"}
+        render = (
+            _minor_color_shader if minor_review else {"--patch-history": _patch_trial, "shader_deep.web.canvas_worker": _tunable_shader}.get(variant)
         )
 
         def reply(request: dict) -> dict:

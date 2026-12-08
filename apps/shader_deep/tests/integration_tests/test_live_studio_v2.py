@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 import subprocess
 import sys
@@ -80,7 +81,7 @@ class LiveStudioTests(TestCase):
         self.enterContext(patch("shader_deep.web.jobs._launch", side_effect=partial(_local_workflow, variant=variant)))
         self.open_workflow("从网页核验候选交付")
         if scene_attempts is not None:
-            self.page.locator("#nr-fields details summary").click()
+            self.page.get_by_text("渲染条件与预算", exact=True).click()
             self.page.get_by_label("每轮整图最多渲染次数").fill(str(scene_attempts))
         identity = self.submit_drawer()
         expect(self.page.locator("#gate-sketch")).to_be_visible(timeout=WAIT_FOR_CLI)
@@ -106,7 +107,7 @@ class LiveStudioTests(TestCase):
     def test_compare_selects_reviewed_branch_and_downloads_it(self) -> None:
         self.open_workflow("比较两套方案")
         # 七次上游应答加六次对照应答正好用尽额度, 后续人工决定不能再调用模型.
-        self.page.locator("#nr-fields details summary").click()
+        self.page.get_by_text("渲染条件与预算", exact=True).click()
         self.page.locator("#nr-tokens").fill("13")
         identity = self.submit_drawer()
         page = self.page
@@ -164,6 +165,72 @@ class LiveStudioTests(TestCase):
         for action in ("run_probe", "compare_plans"):
             expect(self.page.locator(f'#gate-action option[value="{action}"]')).to_be_disabled()
         expect(self.page.locator('#gate-action option[value="generate_scene"]')).to_be_enabled()
+
+    def test_strict_adoption_with_autonomy_waits_for_reason_and_preserves_review(self) -> None:
+        self.enterContext(patch("shader_deep.web.jobs._launch", side_effect=partial(_local_workflow, variant="--autonomous-minor-review")))
+        page = self.page
+        self.open_workflow("核对自主推进后的人工采用")
+        page.get_by_text(re.compile("^门禁设置")).click()
+        for policy in ("strict-adoption", "autonomous"):
+            toggle = page.locator(f"#nr-{policy}")
+            expect(toggle).not_to_be_checked()
+            toggle.check()
+        identity = self.submit_drawer()
+        expect(page.locator("#autonomy-status")).to_contain_text("请人工决定采用或修订", timeout=WAIT_FOR_CLI)
+        expect(page.locator("#studio-run-status")).to_contain_text("门禁 B")
+        expect(page.locator("#strict-adoption-status")).to_be_visible()
+        expect(page.locator("#gate-assessment")).to_contain_text("轻微色相差异")
+        job = self.server.jobs.items[identity]
+        current = job.details()["current_candidate"]
+        self.assertEqual((current["sketch_id"], current["minor_issue_count"]), ("S1", 1))
+        self.assertIsNone(job.details()["delivery_path"])
+
+        report_url = page.get_by_role("link", name="评审与像素测量").get_attribute("href")
+        report = page.request.get(self.server.origin + report_url)
+        self.assertTrue(report.ok, report.text())
+        reason = self.accept_minor_difference(identity)
+        self.assert_strict_delivery(identity, current, reason)
+
+        page.reload()
+        page.get_by_role("button", name="全部制品").click()
+        report_row = page.locator(".live-file").filter(has=page.locator(f'a[href="{report_url}"]'))
+        with page.expect_response(f"**{report_url}") as reopened:
+            report_row.get_by_role("button").click()
+        expect(page.locator("#studio-file-content")).to_contain_text("轻微色相差异")
+        self.assertEqual(reopened.value.body(), report.body())
+
+    def accept_minor_difference(self, identity: str) -> str:
+        page = self.page
+        page.locator("#gate-action").select_option("accept")
+        reason_input = page.locator("#gate-reason")
+        expect(reason_input).to_have_attribute("required", "")
+        reason_input.fill("  ")
+        page.locator("#gate-submit").click()
+        expect(page.locator("#gate-error")).to_contain_text("请填写")
+        expect(page.locator("#studio-run-status")).to_contain_text("门禁 B")
+        expect(page.locator('#studio-delivery a[download="preview.png"]')).to_have_count(0)
+        reason = "样品允许这一处轻微色相差异"
+        reason_input.fill(reason)
+        self.assertEqual(self.post_gate(identity)["reason"], reason)
+        return reason
+
+    def assert_strict_delivery(self, identity: str, candidate: dict, reason: str) -> None:
+        page = self.page
+        expect(page.locator("#studio-run-status")).to_contain_text("完成", timeout=WAIT_FOR_CLI)
+        job = self.server.jobs.items[identity]
+        run = job.workflow_directory()
+        with page.expect_download() as download:
+            page.locator('#studio-delivery a[download="acceptance.json"]').click()
+        acceptance = json.loads(download.value.path().read_bytes())
+        self.assertEqual(acceptance["reason"], reason)
+        self.assertEqual(acceptance["candidate_id"], candidate["id"])
+        self.assertEqual(acceptance["review_sha256"], candidate["review_sha256"])
+        with page.expect_download() as download:
+            page.locator('#studio-delivery a[download="preview.png"]').click()
+        preview = download.value.path()
+        self.assertEqual(preview.read_bytes(), (run / candidate["review_path"] / "rendered.png").read_bytes())
+        with Image.open(preview) as image:
+            self.assertEqual(image.convert("RGB").getpixel((4, 4)), (128, 0, 134))
 
     def assert_stable_history_switch(self, panel: Locator, inspector: Locator, reviewed_error: str) -> None:
         stage_height = inspector.evaluate("el => el.getBoundingClientRect().height")

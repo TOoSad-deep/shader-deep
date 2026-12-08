@@ -6,6 +6,7 @@ import base64
 import hashlib
 import io
 import json
+import secrets
 import subprocess
 import sys
 from pathlib import Path
@@ -21,9 +22,10 @@ from shader_deep.cli.analysis import main as analysis_main
 from shader_deep.cli.generation import _run as run_generation_command, parse_args
 from shader_deep.cli.workflow import _arguments as workflow_arguments
 from shader_deep.infrastructure.storage.report_package import ReferenceAsset, ReportManifest
-from shader_deep.web.jobs import Job, Jobs, Submission, _command
+from shader_deep.web.jobs import ArchivedProcess, Job, Jobs, Submission, _command
 from shader_deep.web.server import Handler
-from shader_deep.workflows.optimization_workflow import WorkflowState
+from shader_deep.workflows.optimization_workflow import WorkflowCandidate, WorkflowState
+from shader_deep.workflows.optimization_workflow.query import workflow_panel
 from tests.unit_tests.fixtures._legacy_report_fixture import FIVE_LIBRARY_REPORT, package_libraries, write_report_fixture
 
 
@@ -70,6 +72,24 @@ class WebJobsTests(TestCase):
         self.jobs.items[job.identity] = job
         return job
 
+    def post(self, path: str, payload: dict[str, object], *, stale_session: bool = False) -> tuple[int, dict[str, object]]:
+        raw = json.dumps(payload).encode()
+        token = secrets.token_urlsafe()
+        handler = Handler.__new__(Handler)
+        handler.server = SimpleNamespace(jobs=self.jobs, token=token, origin="http://127.0.0.1:9000")
+        handler.path = path
+        handler.headers = {
+            "Host": "127.0.0.1:9000",
+            "Origin": "http://127.0.0.1:9000",
+            "Content-Type": "application/json",
+            "Content-Length": str(len(raw)),
+            "X-Shader-Token": chr(0xF1) * len(token) if stale_session else token,
+        }
+        handler.rfile = io.BytesIO(raw)
+        with patch.object(handler, "_json") as response:
+            handler.do_POST()
+        return response.call_args.args
+
     def test_invalid_image_and_numeric_fields_rejected_before_start(self) -> None:
         with patch("shader_deep.web.jobs.subprocess.Popen") as start:
             for image in ("not base64", base64.b64encode(b"not a png").decode()):
@@ -97,7 +117,7 @@ class WebJobsTests(TestCase):
             oversized = base64.b64encode(stream.getvalue()).decode()
         with self.assertRaisesRegex(ValueError, "4096"):
             self.jobs.start(Submission(mode="generate", prompt="生成", image=oversized))
-        with patch("shader_deep.web.jobs.Image.open", side_effect=Image.DecompressionBombWarning), self.assertRaises(ValueError):
+        with patch("shader_deep.web.uploads.Image.open", side_effect=Image.DecompressionBombWarning), self.assertRaises(ValueError):
             self.jobs.start(Submission(mode="generate", prompt="生成", image=self.image))
 
     def test_single_active_job_and_cancel_reaps_process(self) -> None:
@@ -357,12 +377,17 @@ class WebJobsTests(TestCase):
         decision = b'{"action":"retry_criteria","expected_revision":8}'
         trace.write_text("\n".join(map(json.dumps, ({**failure, "invalid_output": False}, stop))))
         with patch("shader_deep.web.jobs._launch") as launch:
-            self.assertEqual(job.snapshot()["workflow"], {"criteria_retry_available": False})
+            workflow = job.snapshot()["workflow"]
+            self.assertFalse(workflow["criteria_retry_available"])
+            self.assertEqual(workflow["allowed_actions"], [])
             with self.assertRaisesRegex(ValueError, "无法重试"):
                 self.jobs.advance(job.identity, decision)
             launch.assert_not_called()
             trace.write_text("\n".join(map(json.dumps, (failure, stop))))
-            self.assertEqual(job.snapshot()["workflow"], {"criteria_retry_available": True})
+            workflow = job.snapshot()["workflow"]
+            self.assertTrue(workflow["criteria_retry_available"])
+            self.assertEqual(workflow["allowed_actions"], ["retry_criteria"])
+            self.assertEqual(workflow["allowed_actions"], workflow_panel(state)["allowed_actions"])
             with self.assertRaisesRegex(ValueError, "已变化"):
                 self.jobs.advance(job.identity, b'{"action":"retry_criteria","expected_revision":7}')
             with self.assertRaisesRegex(ValueError, "仅支持原样重试"):
@@ -378,6 +403,98 @@ class WebJobsTests(TestCase):
         command = _command(request, self.root, None)
         self.assertIn("shader_deep.cli.analysis", command)
         self.assertNotIn("--max-tasks", command)
+
+    def test_explore_uses_only_the_selected_job_and_retries_without_relaunching(self) -> None:
+        source = self.job("workflow")
+        directory = source.root / "output/run-source"
+        directory.mkdir(parents=True)
+        digest = hashlib.sha256(png_bytes()).hexdigest()
+        candidate = WorkflowCandidate(
+            id="C1",
+            native_id="native",
+            task_id="G1",
+            sketch_id="S1",
+            scope="scene",
+            time=0,
+            observation_path="observation",
+            planning_path="planning",
+            scene_criteria_path="criteria.json",
+            scene_criteria_sha256=digest,
+            criteria_sha256=digest,
+            run_path="generation",
+            code_path="source.glsl",
+            preview_path="preview.png",
+            code_sha256=digest,
+            preview_sha256=digest,
+        )
+        state = WorkflowState(
+            directory=str(directory),
+            request=source.request.prompt,
+            phase="completed",
+            width=8,
+            height=8,
+            reference_sha256=digest,
+            current_candidate=candidate,
+            delivery_path="delivery",
+            remaining_model_calls=3,
+        )
+        path = directory / "workflow.json"
+        path.write_text(state.model_dump_json())
+        (directory / "reference.png").write_bytes(png_bytes())
+        request: dict[str, object] = {"request_id": "explore-one", "relationship": "same_implementation", "intention": "尝试更柔和的边缘"}
+        with patch("shader_deep.web.jobs._launch", return_value=ArchivedProcess(0)) as launch:
+            self.assertEqual(self.post("/api/explore/job", request, stale_session=True)[0], 403)
+            self.assertEqual(self.post("/api/explore/job", {**request, "source_run_dir": str(self.root / "unregistered")})[0], 400)
+            launch.assert_not_called()
+            status, result = self.post("/api/explore/job", request)
+            self.assertEqual(status, 201)
+            self.assertEqual(self.post("/api/explore/job", request), (status, result))
+            self.assertEqual(self.post("/api/explore/job", {**request, "intention": "不同目的"})[0], 400)
+            launch.assert_called_once()
+        job = self.jobs.items[str(result["id"])]
+        self.assertEqual(job.request.source, source.identity)
+        self.assertEqual(path.read_text(), state.model_dump_json())
+        cli = launch.call_args.args[1]
+        with patch.object(sys, "argv", ["shader-deep-workflow", *cli[4:]]):
+            args = workflow_arguments()
+        self.assertEqual((args.command, args.directory, args.output_dir), ("explore", directory, job.root / "output"))
+        self.assertEqual(json.loads(args.request_file.read_bytes())["request_id"], request["request_id"])
+
+    def test_autonomy_requires_explicit_strategy_and_current_revision(self) -> None:
+        job = self.job("workflow")
+        directory = job.root / "output/run-automatic"
+        directory.mkdir(parents=True)
+        (job.root / "stderr.log").touch()
+        path = directory / "workflow.json"
+        state = WorkflowState(
+            directory=str(directory),
+            request="复刻",
+            reference_sha256="a" * 64,
+            width=8,
+            height=8,
+            revision=4,
+            remaining_model_calls=10,
+        )
+        path.write_text(state.model_dump_json())
+        endpoint = "/api/autonomy/job"
+        with patch("shader_deep.web.jobs._launch", return_value=ArchivedProcess(0)) as launch:
+            self.assertEqual(self.post(endpoint + "/run", {"expected_revision": 4})[0], 400)
+            state = state.model_copy(update={"autonomous": True})
+            path.write_text(state.model_dump_json())
+            self.assertTrue(job.snapshot()["workflow"]["autonomy_can_continue"])
+            self.assertEqual(self.post(endpoint + "/run", {"expected_revision": 3})[0], 400)
+            launch.assert_not_called()
+            self.assertEqual(self.post(endpoint + "/run", {"expected_revision": 4})[0], 202)
+            self.assertEqual(launch.call_args.args[1][-3:], ["run-autonomy", str(directory), "--expected-revision=4"])
+        job.process = Mock(spec=subprocess.Popen)
+        job.process.poll.return_value = None
+        try:
+            with patch("shader_deep.web.jobs.cancel_autonomy") as cancel, patch("shader_deep.web.jobs.os.killpg") as kill:
+                self.assertEqual(self.post(endpoint + "/cancel", {"expected_revision": 4})[0], 202)
+                cancel.assert_called_once_with(directory, expected_revision=4)
+                kill.assert_not_called()
+        finally:
+            job.process.poll.return_value = 0
         with self.assertRaisesRegex(ValidationError, "单 Agent"):
             Submission(mode="analyze", prompt="观察全图", perspectives=2)
         self.assertEqual(Submission(mode="generate", prompt="生成", perspectives=2).perspectives, 2)

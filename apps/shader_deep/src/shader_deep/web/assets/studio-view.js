@@ -5,7 +5,7 @@
   const modes = {workflow:"完整工作流", analyze:"观察", plan:"规划", generate:"直接生成", planned:"按方案生成", report:"按历史报告生成", review:"独立评审", import:"导入制品"};
   const statuses = {running:"运行中", settling:"旧服务任务仍在执行", gate_a:"门禁 A · 待确认方案", gate_b:"门禁 B · 待验收", completed:"已完成", failed:"失败", error:"失败", partial:"部分完成", presented:"已提交候选", cancelled:"已停止", interrupted:"运行中断", blocked:"受阻", attempt_limit:"渲染预算耗尽", model_limit:"模型预算耗尽"};
   const tabs = {stage:"阶段输入与输出", files:"全部制品", code:"GLSL", log:"事件与日志"};
-  let root, inspector, gate, drawer, dialog;
+  let root, inspector, gate, autonomy, exploration, drawer, dialog;
   let query = "", filter = "all", tab = "stage", stageId = "", previewId = "", lastRun = "", lastCandidate = "";
   const busy = record => ["running","settling"].includes(record.status);
   const drawerSizes = ["normal","expanded","collapsed"];
@@ -598,7 +598,7 @@
     $("studio-run-status").textContent = statusLabel(record);
     $("studio-run-meta").textContent = [modeLabel(record),record.id,state.revision == null ? "" : "版本 " + state.revision].filter(Boolean).join(" · ");
     window.SDGates.renderBudget($("studio-budget"), state);
-    $("studio-stop").hidden = record.status !== "running";
+    $("studio-stop").hidden = record.status !== "running" || record.details.autonomy_status === "running";
     $("studio-stop").disabled = stopping;
     renderStages(stages);
     if (stageId !== "generate" || tab !== "stage") generationBrowsing = null;
@@ -618,6 +618,8 @@
     if (!root) return;
     renderSidebar();
     const record = job();
+    autonomy?.render(record);
+    exploration?.render(record);
     $("studio-empty").hidden = Boolean(record);
     $("studio-active").hidden = !record;
     if (record) {
@@ -747,7 +749,9 @@
               </section>
               <aside class="cockpit-col" id="studio-cockpit"><div class="cockpit-scroll">
                 <div id="studio-gate-host"></div>
+                <div id="studio-autonomy-host"></div>
                 <section id="studio-passive"><h2>运行状态</h2><p id="studio-state-note"></p><div id="studio-delivery"></div></section>
+                <div id="studio-exploration-host"></div>
                 <div id="studio-handoffs"></div>
               </div></aside>
             </div>
@@ -783,6 +787,12 @@
       isShowing:(name,file) => Boolean(file && !inspector.hasAttribute("aria-busy") && inspector.images[name === "reference" ? 0 : 1]?.src === file.url),
       post:(path,body)=>live().post(path,body), refresh:()=>live().refresh(),
     });
+    const controls = {
+      getJob:job, isBusy:() => live().jobs.some(busy), select:id=>live().select(id),
+      post:(path,body)=>live().post(path,body), refresh:()=>live().refresh(),
+    };
+    autonomy = window.SDAUTONOMY?.mount({...controls,host:$("studio-autonomy-host")});
+    exploration = window.SDEXPLORATION?.mount({...controls,host:$("studio-exploration-host")});
     render();
   }
   window.SDSTUDIO = {init,render,prefillRevision};
