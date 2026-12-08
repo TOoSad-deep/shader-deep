@@ -10,6 +10,7 @@
 2. [options.py](options.py) 的 `resolve_role_options`: 把公开运行选项解析为最小传输配置.
 3. [transport.py](transport.py) 的 `configure_analysis_model` / `validate_analysis_message`: 分析客户端配置及执行工具前的原文校验.
 4. [openrouter.py](openrouter.py) 处理网关 Schema、推理块与结束帧; [messages.py](messages.py) 编码图片与多模态消息.
+5. [usage.py](usage.py) 汇总观察、规划、生成与评审回调收到的实际用量; 无回执时保留未知。运行预算的预留和结算由 [budget.py](budget.py) 管理。
 
 ## 输入、输出与状态
 

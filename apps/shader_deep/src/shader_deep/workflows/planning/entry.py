@@ -13,6 +13,7 @@ from langchain_core.callbacks import UsageMetadataCallbackHandler
 from shader_deep.agents.planning.native import build_planning_agent, planning_input
 from shader_deep.infrastructure.analysis_logging import log_analysis
 from shader_deep.infrastructure.llm.client import build_model
+from shader_deep.infrastructure.llm.usage import reported_tokens
 from shader_deep.infrastructure.storage.artifacts import create_run_directory
 from shader_deep.infrastructure.storage.planning_inputs import capture_planning_source
 from shader_deep.infrastructure.storage.planning_package import write_planning_package
@@ -34,13 +35,11 @@ _MAX_FEEDBACK_LENGTH = 4096
 
 
 def _record_metrics(session: PlanningSession, usage: UsageMetadataCallbackHandler, started: float) -> None:
-    values = usage.usage_metadata
-    totals = {key: sum(value[key] for value in values.values()) for key in ("input_tokens", "output_tokens", "total_tokens")} if values else None
     session.record_runtime(
         {
             "elapsed_seconds": perf_counter() - started,
             "elapsed_scope": "planning_before_publication",
-            "token_usage": totals,
+            "token_usage": reported_tokens(usage),
             "usage_scope": "sdk_reported_responses_only",
             "http_request_count": None,
         }

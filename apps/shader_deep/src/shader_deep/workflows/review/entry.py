@@ -16,6 +16,7 @@ from shader_deep.domain.visual_review import derive_verdict
 from shader_deep.imaging.review_evidence import WorkflowEvidence
 from shader_deep.infrastructure.analysis_logging import log_analysis
 from shader_deep.infrastructure.llm.client import build_model
+from shader_deep.infrastructure.llm.usage import reported_tokens
 from shader_deep.infrastructure.storage.artifacts import create_run_directory
 from shader_deep.infrastructure.storage.review_package import capture_review_source, capture_workflow_review_source, write_review_package
 from shader_deep.infrastructure.storage.snapshots import write_snapshot
@@ -36,13 +37,11 @@ if TYPE_CHECKING:
 
 
 def _record_metrics(session: ReviewSession, usage: UsageMetadataCallbackHandler, started: float) -> None:
-    values = usage.usage_metadata
-    totals = {key: sum(value[key] for value in values.values()) for key in ("input_tokens", "output_tokens", "total_tokens")} if values else None
     session.record_runtime(
         {
             "elapsed_seconds": perf_counter() - started,
             "elapsed_scope": "review_before_publication",
-            "token_usage": totals,
+            "token_usage": reported_tokens(usage),
             "usage_scope": "sdk_reported_responses_only",
             "http_request_count": None,
             "cost": None,
