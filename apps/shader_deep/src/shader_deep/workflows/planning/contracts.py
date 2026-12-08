@@ -13,6 +13,7 @@ if TYPE_CHECKING:
     from shader_deep.domain.scene_planning import ObservationRevisionRequest, ScenePlanningSubmission
 
 PlanningStatus = Literal["completed", "partial", "failed"]
+PlanningStopCause = Literal["output_limit", "model_call_limit", "other"]
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -37,6 +38,8 @@ class PlanningOutcome:
         error: 受阻、模型或发布错误.
         execution: 调用计数、固定输入及接受版本等运行事实.
         observation_revision_request: 规划受阻时的可选定向复核申请.
+        stop_cause: 类型化的本次运行结束原因, 旧适配器可省略.
+        report_sha256: 正式发布时通过回读验证的规划内容身份.
     """
 
     run_dir: Path
@@ -45,6 +48,8 @@ class PlanningOutcome:
     error: str | None = None
     execution: dict[str, JsonValue] = field(default_factory=dict)
     observation_revision_request: ObservationRevisionRequest | None = None
+    stop_cause: PlanningStopCause | None = None
+    report_sha256: str | None = None
 
     @property
     def stop_reason(self) -> PlanningStatus:

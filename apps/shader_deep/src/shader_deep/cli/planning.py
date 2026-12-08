@@ -8,9 +8,8 @@ import sys
 from dataclasses import fields
 from pathlib import Path
 
-from shader_deep.agents.generation.options import GenerationOptions
 from shader_deep.infrastructure.analysis_logging import analysis_console
-from shader_deep.infrastructure.storage.planning_inputs import package_asset, reference_size
+from shader_deep.infrastructure.storage.planning_inputs import PlanningRenderOverrides
 from shader_deep.workflows.planning import PlanningOptions, run_planning
 from shader_deep.workflows.planning.configuration import apply_planning_overrides, load_planning_options
 
@@ -33,13 +32,6 @@ def _parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _generation_options(args: argparse.Namespace) -> GenerationOptions | None:
-    if not any(hasattr(args, name) for name in ("width", "height", "time")):
-        return None
-    width, height = reference_size(package_asset(args.observation, "reference.png").read_bytes())
-    return GenerationOptions(width=getattr(args, "width", width), height=getattr(args, "height", height), time=getattr(args, "time", 0.0))
-
-
 def main() -> int:
     """输出结构化规划结果索引, 诊断写到 stderr.
 
@@ -51,8 +43,9 @@ def main() -> int:
         options = load_planning_options(getattr(args, "config", None))
         overrides = {item.name: getattr(args, item.name) for item in fields(PlanningOptions) if hasattr(args, item.name)}
         options = apply_planning_overrides(options, overrides)
+        render = PlanningRenderOverrides(width=getattr(args, "width", None), height=getattr(args, "height", None), time=getattr(args, "time", None))
         with analysis_console(sys.stderr, args.log_level):
-            outcome = run_planning(args.observation, args.request, options=options, generation_options=_generation_options(args))
+            outcome = run_planning(args.observation, args.request, options=options, generation_options=render)
     except (OSError, TypeError, ValueError) as error:
         sys.stderr.write(f"Error: {error}\n")
         return 2

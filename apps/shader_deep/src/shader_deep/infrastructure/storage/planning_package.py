@@ -6,12 +6,13 @@ import hashlib
 import json
 import shutil
 import tempfile
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Annotated, Literal
+from typing import TYPE_CHECKING, Annotated, Literal
 
 from pydantic import Field, JsonValue
 
+from shader_deep.domain.generation import ScenePlanningBinding
 from shader_deep.domain.scene_planning import (
     EffectivePlanningSketch,
     PlanningModel,
@@ -21,15 +22,12 @@ from shader_deep.domain.scene_planning import (
     effective_planning_sketch,
     validate_scene_planning,
 )
-from shader_deep.infrastructure.storage.planning_inputs import (
-    OBSERVATION_CONTENT_FILES,
-    OBSERVATION_FILES,
-    CapturedPlanningSource,
-    content_sha256,
-    package_asset,
-    parse_json,
-    planning_source_from_contents,
-)
+from shader_deep.infrastructure.storage.observation_package import OBSERVATION_FILES, observation_content_sha256
+from shader_deep.infrastructure.storage.package_bytes import content_sha256, package_asset, parse_json
+from shader_deep.infrastructure.storage.planning_inputs import CapturedPlanningSource, planning_source_from_contents
+
+if TYPE_CHECKING:
+    from shader_deep.infrastructure.storage.observation_package import ObservationSnapshot
 
 PAYLOAD_FILES = (
     *(f"observation/{name}" for name in OBSERVATION_FILES),
@@ -57,18 +55,71 @@ class PlanningManifest(PlanningModel):
 
 
 @dataclass(frozen=True, kw_only=True)
+class BoundPlanningSelection:
+    """同一正式规划包中派生的绑定与生效材料."""
+
+    binding: ScenePlanningBinding
+    _selected_json: str
+
+    @property
+    def selected(self) -> EffectivePlanningSketch:
+        """返回生效方案视图, 修改其字典不改变固定交接材料."""
+        return EffectivePlanningSketch.model_validate_json(self._selected_json)
+
+
+@dataclass(frozen=True, kw_only=True)
 class PlanningPackage:
     """已经正式校验的包内容, 路径始终基于当前包目录."""
 
     directory: Path
     manifest: PlanningManifest
     source: CapturedPlanningSource
-    report: ScenePlanningSubmission
+    _report_json: str
+
+    @property
+    def report(self) -> ScenePlanningSubmission:
+        """从固定的正式正文重建一个可独立读取的视图."""
+        return ScenePlanningSubmission.model_validate_json(self._report_json)
 
     @property
     def content_sha256(self) -> str:
         """返回正式包稳定内容身份."""
         return self.manifest.content_sha256
+
+    def require_source(self, observation: ObservationSnapshot, request: str) -> None:
+        """用完整观察和用户要求核验当前规划, 即使 PNG 与 E/F/R ID 均未变."""
+        if self.source.observation_sha256 != observation.content_sha256 or self.source.request != request:
+            msg = "Planning package does not match the fixed observation and user request"
+            raise ValueError(msg)
+
+    def require_content(self, expected: str | None) -> None:
+        """核对已经登记的规划版本, 兼容尚未登记身份的历史运行."""
+        if expected is not None and self.content_sha256 != expected:
+            msg = "规划包版本已改变, 无法使用原先冻结的方案"
+            raise ValueError(msg)
+
+    def select(self, sketch_id: str, *, alternative_index: int | None = None) -> EffectivePlanningSketch:
+        """按显式 S 与零基备选展开选择, 保留两类缺口."""
+        return effective_planning_sketch(
+            self.report,
+            self.source.observations,
+            sketch_id,
+            alternative_index=alternative_index,
+            upstream_gaps=self.source.observation_manifest.gaps,
+        )
+
+    def bind_selection(self, sketch_id: str, *, alternative_index: int | None = None) -> BoundPlanningSelection:
+        """为生成冻结同一版本的完整身份与选定材料."""
+        selected = self.select(sketch_id, alternative_index=alternative_index)
+        binding = ScenePlanningBinding(
+            report_path=str(self.directory),
+            content_sha256=self.content_sha256,
+            observation_sha256=self.source.observation_sha256,
+            reference_sha256=self.source.observation_manifest.reference.sha256,
+            sketch_id=selected.sketch_id,
+            alternative=selected.alternative_index,
+        )
+        return BoundPlanningSelection(binding=binding, _selected_json=selected.model_dump_json())
 
 
 def _json_bytes(value: JsonValue) -> bytes:
@@ -97,7 +148,7 @@ def _summary(source: CapturedPlanningSource, report: ScenePlanningSubmission) ->
 
 def _payload(source: CapturedPlanningSource, report: ScenePlanningSubmission) -> dict[str, bytes]:
     observations = {name: package_asset(source.observation_dir, name).read_bytes() for name in OBSERVATION_FILES}
-    if content_sha256({name: observations[name] for name in OBSERVATION_CONTENT_FILES}) != source.observation_sha256:
+    if observation_content_sha256(observations) != source.observation_sha256:
         msg = "固定观察文件已在规划运行期间改变"
         raise ValueError(msg)
     payload = {f"observation/{name}": content for name, content in observations.items()}
@@ -143,6 +194,11 @@ def write_planning_package(directory: Path, source: CapturedPlanningSource, repo
         ValueError: 领域、来源、内容身份不合法或目标存在.
         OSError: 写入、回读或发布失败.
     """
+    return publish_planning_package(directory, source, report).directory
+
+
+def publish_planning_package(directory: Path, source: CapturedPlanningSource, report: ScenePlanningSubmission) -> PlanningPackage:
+    """发布正式规划, 返回同一份经过暂存回读校验的内容身份."""
     current = ScenePlanningSubmission.model_validate(report.model_dump(mode="json", exclude_none=True))
     validate_scene_planning(current, source.observations)
     contents = _payload(source, current)
@@ -152,21 +208,24 @@ def write_planning_package(directory: Path, source: CapturedPlanningSource, repo
     staging = Path(tempfile.mkdtemp(prefix=f".{directory.name}-", dir=directory.parent))
     try:
         _write_contents(staging, contents, manifest)
-        read_planning_package(staging)
+        checked = read_planning_package(staging, expected_planning_sha256=manifest.content_sha256)
         _new_destination(directory)
         staging.rename(directory)
     except BaseException:
         shutil.rmtree(staging, ignore_errors=True)
         raise
-    return directory
+    return _relocated(checked, directory)
 
 
 def _write_contents(directory: Path, contents: dict[str, bytes], manifest: PlanningManifest) -> None:
+    _write_files(directory, {**contents, "manifest.json": _json_bytes(manifest.model_dump(mode="json"))})
+
+
+def _write_files(directory: Path, contents: dict[str, bytes]) -> None:
     for name, content in contents.items():
         path = directory / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(content)
-    (directory / "manifest.json").write_bytes(_json_bytes(manifest.model_dump(mode="json")))
 
 
 def _verified_contents(directory: Path, manifest: PlanningManifest) -> dict[str, bytes]:
@@ -201,11 +260,12 @@ def _check_derived(manifest: PlanningManifest, source: CapturedPlanningSource, r
         raise ValueError(msg)
 
 
-def read_planning_package(directory: Path) -> PlanningPackage:
+def read_planning_package(directory: Path, *, expected_planning_sha256: str | None = None) -> PlanningPackage:
     """读取固定文件并重新校验新协议和全部生效方案.
 
     Args:
         directory: scene_planning_v1 自包含报告目录.
+        expected_planning_sha256: 调用方先前固定的正式规划版本摘要.
 
     Returns:
         以当前包路径重建的来源与规划正文.
@@ -214,8 +274,14 @@ def read_planning_package(directory: Path) -> PlanningPackage:
         ValueError: 协议、哈希、路径、派生结果或领域规则损坏.
         OSError: 必需文件缺失或不可读.
     """
-    directory = Path(directory)
-    manifest = PlanningManifest.model_validate(parse_json(package_asset(directory, "manifest.json").read_bytes()))
+    package, _ = _read_files(Path(directory))
+    package.require_content(expected_planning_sha256)
+    return package
+
+
+def _read_files(directory: Path) -> tuple[PlanningPackage, dict[str, bytes]]:
+    manifest_bytes = package_asset(directory, "manifest.json").read_bytes()
+    manifest = PlanningManifest.model_validate(parse_json(manifest_bytes))
     contents = _verified_contents(directory, manifest)
     report = ScenePlanningSubmission.model_validate(
         {name: parse_json(contents[f"{name}.json"]) for name in ("mechanisms", "sketches", "extra_candidates")}
@@ -223,7 +289,30 @@ def read_planning_package(directory: Path) -> PlanningPackage:
     source = planning_source_from_contents(directory, contents)
     validate_scene_planning(report, source.observations, require_probe_mechanisms=False)
     _check_derived(manifest, source, report, parse_json(contents["candidates.json"]))
-    return PlanningPackage(directory=directory, manifest=manifest, source=source, report=report)
+    package = PlanningPackage(directory=directory, manifest=manifest, source=source, _report_json=report.model_dump_json())
+    return package, {**contents, "manifest.json": manifest_bytes}
+
+
+def capture_planning_package(source: Path, destination: Path, *, expected_planning_sha256: str | None = None) -> PlanningPackage:
+    """将通过正式校验的同一批字节写成独立副本, 并返回副本绑定."""
+    package, files = _read_files(Path(source))
+    package.require_content(expected_planning_sha256)
+    _new_destination(destination)
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    staging = Path(tempfile.mkdtemp(prefix=f".{destination.name}-", dir=destination.parent))
+    try:
+        _write_files(staging, files)
+        _new_destination(destination)
+        staging.rename(destination)
+    except BaseException:
+        shutil.rmtree(staging, ignore_errors=True)
+        raise
+    return _relocated(package, destination)
+
+
+def _relocated(package: PlanningPackage, directory: Path) -> PlanningPackage:
+    source = replace(package.source, directory=directory, observation_dir=directory / "observation")
+    return replace(package, directory=directory, source=source)
 
 
 def read_planning_sketch(directory: Path, sketch_id: str, *, alternative_index: int | None = None) -> EffectivePlanningSketch:
@@ -237,11 +326,4 @@ def read_planning_sketch(directory: Path, sketch_id: str, *, alternative_index: 
     Returns:
         选中机制、组合、条件和两类缺口.
     """
-    package = read_planning_package(directory)
-    return effective_planning_sketch(
-        package.report,
-        package.source.observations,
-        sketch_id,
-        alternative_index=alternative_index,
-        upstream_gaps=package.source.observation_manifest.gaps,
-    )
+    return read_planning_package(directory).select(sketch_id, alternative_index=alternative_index)

@@ -7,8 +7,8 @@ import binascii
 import json
 from typing import TYPE_CHECKING
 
-from shader_deep.infrastructure.storage.observation_package import read_observation_package
-from shader_deep.infrastructure.storage.planning_inputs import OBSERVATION_FILES, package_asset
+from shader_deep.infrastructure.storage.observation_package import OBSERVATION_FILES, read_observation_package
+from shader_deep.infrastructure.storage.package_bytes import package_asset
 from shader_deep.infrastructure.storage.planning_package import PLANNING_FILES, read_planning_package
 
 if TYPE_CHECKING:

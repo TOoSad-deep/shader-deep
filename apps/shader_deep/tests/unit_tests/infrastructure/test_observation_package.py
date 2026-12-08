@@ -96,7 +96,7 @@ class ObservationPackageTests(TestCase):
         self.assertEqual({item.name: item.read_bytes() for item in report.iterdir()}, before)
 
     def test_write_or_official_read_failure_cleans_staging_without_publication(self) -> None:
-        for name in ("_write_contents", "read_observation_package"):
+        for name in ("_write_contents", "read_observation_snapshot"):
             with (
                 self.subTest(name=name),
                 patch(f"shader_deep.infrastructure.storage.observation_package.{name}", side_effect=OSError("disk failure")),

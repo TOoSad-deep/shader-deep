@@ -17,8 +17,9 @@ from shader_deep.domain.visual_review import DIMENSION_IDS, BoundReviewCriteria,
 from shader_deep.infrastructure.llm.budget import RequestBudget, TokenBalance, meter_requests, workflow_model
 from shader_deep.infrastructure.llm.client import workflow_role_output_limit
 from shader_deep.infrastructure.storage.artifacts import create_run_directory
-from shader_deep.infrastructure.storage.observation_package import read_observation_package
-from shader_deep.infrastructure.storage.planning_inputs import OBSERVATION_CONTENT_FILES, capture_planning_source, content_sha256, package_asset
+from shader_deep.infrastructure.storage.observation_package import OBSERVATION_CONTENT_FILES, read_observation_package
+from shader_deep.infrastructure.storage.package_bytes import content_sha256, package_asset
+from shader_deep.infrastructure.storage.planning_inputs import capture_planning_source
 from shader_deep.infrastructure.storage.planning_package import read_planning_package, write_planning_package
 from shader_deep.infrastructure.storage.snapshots import write_snapshot
 from shader_deep.workflows.analysis.contracts import AnalysisRevision

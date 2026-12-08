@@ -40,6 +40,8 @@ def observation_impact(
     new_manifest, new = after
     ids = old.identities | new.identities
     metadata = tuple(name for name in ("context_notes", "gaps", "open_questions") if getattr(old_manifest, name) != getattr(new_manifest, name))
+    if old_manifest.reference.sha256 != new_manifest.reference.sha256:
+        return ObservationImpact(tuple(sorted(ids)), tuple(sorted({"user_requirement", *ids})), (*metadata, "reference"))
     global_notes = "context_notes" in metadata
     issues = (set(old_manifest.gaps) ^ set(new_manifest.gaps)) | (set(old_manifest.open_questions) ^ set(new_manifest.open_questions))
     changed_refs = {ref for issue in issues for ref in issue.refs}
@@ -89,6 +91,13 @@ class PlanningRevision:
     previous: ScenePlanningSubmission
     affected: tuple[str, ...]
     changed_metadata: tuple[str, ...] = ()
+    observation_sha256: str | None = None
+
+    def require_observation(self, observation_sha256: str) -> None:
+        """仅将本次影响范围用于计算它时读取的观察版本."""
+        if self.observation_sha256 is not None and self.observation_sha256 != observation_sha256:
+            msg = "观察版本已改变, 需要重新计算定向修订范围"
+            raise ValueError(msg)
 
     def validate(self, updated: ScenePlanningSubmission) -> None:
         """拒绝改写任何无关的绑定、备选或其引用的通用机制."""

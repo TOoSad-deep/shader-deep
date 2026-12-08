@@ -7,8 +7,9 @@ import io
 import json
 import shutil
 import tempfile
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 from PIL import Image
 from pydantic import Field, JsonValue
@@ -22,8 +23,14 @@ from shader_deep.domain.scene_observations import (
     Text,
     validate_scene_observations,
 )
+from shader_deep.infrastructure.storage.package_bytes import content_sha256, package_asset, parse_json
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping
 
 LIBRARIES = ("elements", "features", "relations")
+OBSERVATION_CONTENT_FILES = ("manifest.json", *(f"{name}.json" for name in LIBRARIES), "reference.png")
+OBSERVATION_FILES = (*OBSERVATION_CONTENT_FILES, "README.md")
 
 
 class ObservationReference(ObservationModel):
@@ -45,6 +52,37 @@ class ObservationManifest(ObservationModel):
     reference_measurements: tuple[ReferenceMeasurement, ...] = Field(
         default=(), max_length=REFERENCE_MEASUREMENT_ARCHIVE_LIMIT, exclude_if=lambda value: not value
     )
+
+
+@dataclass(frozen=True, kw_only=True)
+class ObservationSnapshot:
+    """同次观察读取所得的正文、原图及完整内容身份."""
+
+    manifest: ObservationManifest
+    observations: SceneObservations
+    content_sha256: str
+    files: tuple[tuple[str, bytes], ...]
+
+    @property
+    def reference_bytes(self) -> bytes:
+        """返回校验过的原图字节."""
+        return dict(self.files)["reference.png"]
+
+    def require_content(self, expected: str | None) -> None:
+        """核对已记录的完整观察身份, 兼容早期记录."""
+        if expected is not None and self.content_sha256 != expected:
+            msg = "观察版本已改变, 无法使用原先固定的观察"
+            raise ValueError(msg)
+
+
+def reference_size(content: bytes) -> tuple[int, int]:
+    """校验捕获的 PNG 可解码并返回原始像素尺寸."""
+    with Image.open(io.BytesIO(content)) as image:
+        if image.format != "PNG":
+            msg = "参考图必须为 PNG"
+            raise ValueError(msg)
+        image.load()
+        return image.size
 
 
 def _check_measurements(manifest: ObservationManifest, reference: bytes) -> None:
@@ -76,12 +114,29 @@ def _check(manifest: ObservationManifest, observations: SceneObservations, refer
     _check_measurements(manifest, reference)
 
 
-def _asset(directory: Path, name: str) -> Path:
-    candidate = directory / name
-    if not candidate.resolve().is_relative_to(directory.resolve()):
-        msg = f"报告文件超出包目录: {name}"
-        raise ValueError(msg)
-    return candidate
+def observation_content_sha256(contents: Mapping[str, bytes]) -> str:
+    """观察身份绑定 manifest、E/F/R 与原图的字节, README 只用于导航."""
+    return content_sha256({name: contents[name] for name in OBSERVATION_CONTENT_FILES})
+
+
+def observation_snapshot_from_contents(contents: Mapping[str, bytes]) -> ObservationSnapshot:
+    """用将被交付的同一批字节验证并固定观察内容."""
+    manifest = ObservationManifest.model_validate(parse_json(contents["manifest.json"]))
+    observations = SceneObservations.model_validate({name: parse_json(contents[f"{name}.json"]) for name in LIBRARIES})
+    contents["README.md"].decode("utf-8")
+    _check(manifest, observations, contents[manifest.reference.path])
+    return ObservationSnapshot(
+        manifest=manifest,
+        observations=observations,
+        content_sha256=observation_content_sha256(contents),
+        files=tuple((name, contents[name]) for name in OBSERVATION_FILES),
+    )
+
+
+def read_observation_snapshot(directory: Path, *, allow_internal_links: bool = False) -> ObservationSnapshot:
+    """一次读取固定原图与观察正文, 沿用指定调用方的包内链接约定."""
+    files = {name: package_asset(directory, name, allow_internal_links=allow_internal_links).read_bytes() for name in OBSERVATION_FILES}
+    return observation_snapshot_from_contents(files)
 
 
 def _write_json(path: Path, value: JsonValue) -> None:
@@ -143,6 +198,14 @@ def write_observation_package(directory: Path, observations: SceneObservations, 
         ValueError: 数据、哈希或状态不合法, 或目标已存在.
         OSError: 写入、校验读取或发布失败.
     """
+    publish_observation_package(directory, observations, manifest, reference)
+    return directory
+
+
+def publish_observation_package(
+    directory: Path, observations: SceneObservations, manifest: ObservationManifest, reference: bytes
+) -> ObservationSnapshot:
+    """发布正式观察, 返回同一份经过现场回读校验的观察快照."""
     current = SceneObservations.model_validate(observations.model_dump(mode="json"))
     declaration = ObservationManifest.model_validate(manifest.model_dump(mode="json"))
     _check(declaration, current, reference)
@@ -151,13 +214,13 @@ def write_observation_package(directory: Path, observations: SceneObservations, 
     staging = Path(tempfile.mkdtemp(prefix=f".{directory.name}-", dir=directory.parent))
     try:
         _write_contents(staging, current, declaration, reference)
-        read_observation_package(staging)
+        snapshot = read_observation_snapshot(staging)
         _new_destination(directory)
         staging.rename(directory)
     except BaseException:
         shutil.rmtree(staging, ignore_errors=True)
         raise
-    return directory
+    return snapshot
 
 
 def _new_destination(directory: Path) -> None:
@@ -179,9 +242,5 @@ def read_observation_package(directory: Path) -> tuple[ObservationManifest, Scen
         ValueError: 协议、引用、归属、状态、路径或原图哈希损坏.
         OSError: 必需文件不存在或不可读.
     """
-    manifest = ObservationManifest.model_validate_json(_asset(directory, "manifest.json").read_bytes())
-    payload = {name: json.loads(_asset(directory, f"{name}.json").read_text(encoding="utf-8")) for name in LIBRARIES}
-    observations = SceneObservations.model_validate(payload)
-    _asset(directory, "README.md").read_text(encoding="utf-8")
-    _check(manifest, observations, _asset(directory, manifest.reference.path).read_bytes())
-    return manifest, observations
+    snapshot = read_observation_snapshot(directory, allow_internal_links=True)
+    return snapshot.manifest, snapshot.observations

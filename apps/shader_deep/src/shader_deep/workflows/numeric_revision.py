@@ -9,8 +9,8 @@ from typing import TYPE_CHECKING
 
 from shader_deep.domain.tasks import CandidateRecord
 from shader_deep.infrastructure.storage.artifacts import create_run_directory
+from shader_deep.infrastructure.storage.observation_package import reference_size
 from shader_deep.infrastructure.storage.parameterized_candidate import CandidateParameters, read_candidate_parameters, save_baked_candidate
-from shader_deep.infrastructure.storage.planning_inputs import reference_size
 from shader_deep.infrastructure.storage.snapshots import write_snapshot
 from shader_deep.optimization import optimize_uniforms
 from shader_deep.rendering import WebGL2Renderer

@@ -42,7 +42,7 @@ from shader_deep.imaging.png_chunks import expand_low_depth_gray, is_low_depth_g
 from shader_deep.imaging.png_crop import crop_png
 from shader_deep.imaging.review_comparison import review_difference_window
 from shader_deep.imaging.review_evidence import classify_review_gaps, inherit_workflow_samples, label_review_png, measure_review_evidence
-from shader_deep.infrastructure.storage.planning_inputs import content_sha256, parse_json
+from shader_deep.infrastructure.storage.package_bytes import content_sha256, parse_json
 
 if TYPE_CHECKING:
     from shader_deep.domain.visual_review import CoverageEvidence, ReviewSource

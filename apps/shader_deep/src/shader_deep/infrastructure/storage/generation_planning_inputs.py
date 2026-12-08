@@ -13,8 +13,8 @@ from shader_deep.domain.local_probe import probe_dependency_digest, probe_mechan
 from shader_deep.domain.scene_observations import REFERENCE_MEASUREMENT_LIMIT
 from shader_deep.domain.scene_planning import effective_planning_sketch
 from shader_deep.domain.visual_review import PixelRegion
+from shader_deep.infrastructure.storage.package_bytes import package_asset
 from shader_deep.infrastructure.storage.parameterized_candidate import read_candidate_parameters
-from shader_deep.infrastructure.storage.planning_inputs import GenerationConstraints, package_asset
 from shader_deep.infrastructure.storage.planning_package import PLANNING_FILES, PlanningPackage, read_planning_package
 from shader_deep.infrastructure.storage.snapshots import write_snapshot
 
@@ -24,6 +24,7 @@ if TYPE_CHECKING:
     from shader_deep.domain.local_probe import LocalProbeBinding, VerifiedSnippet
     from shader_deep.domain.scene_planning import EffectivePlanningSketch
     from shader_deep.domain.tasks import CandidateRecord
+    from shader_deep.infrastructure.storage.planning_inputs import GenerationConstraints
 
 
 @dataclass(frozen=True, kw_only=True)
