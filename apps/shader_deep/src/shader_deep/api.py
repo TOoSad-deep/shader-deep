@@ -26,7 +26,16 @@ from shader_deep.workflows.generation import GenerationIncompleteError, generate
 from shader_deep.workflows.generation_comparison import run_generation_comparison, run_planning_generation_comparison
 from shader_deep.workflows.generation_from_planning import run_generation_from_planning
 from shader_deep.workflows.generation_from_report import run_generation_from_report
-from shader_deep.workflows.optimization_workflow import GateADecision, GateBDecision, WorkflowState, advance_workflow, read_workflow, start_workflow
+from shader_deep.workflows.optimization_workflow import (
+    GateADecision,
+    GateBDecision,
+    WorkflowState,
+    advance_workflow,
+    cancel_autonomy,
+    read_workflow,
+    run_autonomy,
+    start_workflow,
+)
 from shader_deep.workflows.options import AnalysisOptions
 from shader_deep.workflows.outcomes import AnalysisOutcome
 from shader_deep.workflows.planning import PlanningOptions, PlanningOutcome, run_planning
@@ -62,6 +71,7 @@ __all__ = [
     "VerifiedSnippet",
     "WorkflowState",
     "advance_workflow",
+    "cancel_autonomy",
     "freeze_workflow_review",
     "generate_shader",
     "generate_task",
@@ -76,6 +86,7 @@ __all__ = [
     "republish_review",
     "run_analysis",
     "run_analysis_task",
+    "run_autonomy",
     "run_generation",
     "run_generation_comparison",
     "run_generation_from_planning",

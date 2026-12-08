@@ -6,10 +6,9 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from shader_deep.domain.local_probe import VerifiedSnippet, probe_observation_dependencies
-from shader_deep.domain.scene_planning import effective_planning_sketch
 from shader_deep.domain.visual_review import BoundReviewCriteria, PixelRegion
 from shader_deep.infrastructure.storage.generation_planning_inputs import bind_probe_dependencies, can_reuse_probe
-from shader_deep.infrastructure.storage.parameterized_candidate import read_candidate_parameters
+from shader_deep.infrastructure.storage.parameterized_candidate import parse_candidate_parameters
 from shader_deep.infrastructure.storage.planning_package import read_planning_package
 from shader_deep.workflows.optimization_workflow.acceptance import probe_review_passes
 from shader_deep.workflows.optimization_workflow.candidates import _material, _require_review
@@ -47,7 +46,7 @@ def _probe(
 
 
 def _planned_probe(index: int | None, package: PlanningPackage, sketch: str, alternative: int | None) -> RiskProbe:
-    active = effective_planning_sketch(package.report, package.source.observations, sketch, alternative_index=alternative)
+    active = package.select(sketch, alternative_index=alternative)
     if index is None or index >= len(active.risk_probes):
         msg = "Select a valid zero-based probe ID and its region"
         raise ValueError(msg)
@@ -69,7 +68,7 @@ def _gate_probes(
         )
     rival = choice.comparison_plan
     if choice.action == "compare_plans" and rival is not None:
-        effective_planning_sketch(package.report, package.source.observations, rival.sketch_id, alternative_index=rival.alternative_index)
+        package.select(rival.sketch_id, alternative_index=rival.alternative_index)
         if choice.probe_id is not None:
             risk = _planned_probe(choice.probe_id, package, sketch, alternative)
             return tuple(
@@ -144,15 +143,22 @@ def _snippet(context: _Context, candidate: WorkflowCandidate, binding: LocalProb
     material = _material(context, candidate)
     _require_probe_frame(context, candidate)
     code, preview = context.asset(candidate.code_path), context.asset(candidate.preview_path)
-    parameters = read_candidate_parameters(Path(material.render_record_path), code, preview) if material.render_record_path else None
+    glsl, png = code.read_bytes(), preview.read_bytes()
+    parameters = (
+        parse_candidate_parameters(
+            Path(material.render_record_path).read_bytes(), code=code, glsl=glsl, preview=preview, png=png, expected_time=candidate.time
+        )
+        if material.render_record_path
+        else None
+    )
     if candidate.review_sha256 is None:
         msg = "Verified probe is missing its review fingerprint"
         raise ValueError(msg)
     return VerifiedSnippet(
         binding=binding,
-        glsl_code=code.read_text(encoding="utf-8"),
+        glsl_code=glsl.decode("utf-8"),
         uniforms=parameters.uniforms if parameters is not None else {},
-        preview_png=preview.read_bytes(),
+        preview_png=png,
         review_criteria_sha256=binding.criteria.criteria_sha256,
         review_report_sha256=candidate.review_sha256,
     )
@@ -190,12 +196,7 @@ def _snippet_choices(
     selections = [(sketch_id, alternative_index)]
     if compared_with is not None:
         selections.append((compared_with.sketch_id, compared_with.alternative))
-    return tuple(
-        effective_planning_sketch(
-            package.report, package.source.observations, sketch, alternative_index=alternative, upstream_gaps=package.source.observation_manifest.gaps
-        )
-        for sketch, alternative in selections
-    )
+    return tuple(package.select(sketch, alternative_index=alternative) for sketch, alternative in selections)
 
 
 def _snippets(context: _Context, time: float, *, compared_with: GenerationPlan | None = None) -> tuple[VerifiedSnippet, ...]:
@@ -203,7 +204,7 @@ def _snippets(context: _Context, time: float, *, compared_with: GenerationPlan |
         return ()
     scene = _read_frozen(context)
     state = context.state
-    package = read_planning_package(context.asset(state.planning_path))
+    package = context.planning()
     observations = package.source.observations
     chosen = _snippet_choices(package, state.sketch_id, state.alternative_index, compared_with)
     canvas = PixelRegion(left=0, top=0, right=state.width, bottom=state.height)
@@ -215,7 +216,7 @@ def _snippets(context: _Context, time: float, *, compared_with: GenerationPlan |
         if probe is None or candidate.time != time or probe_observation_dependencies(observations, probe.target_ids) != record.dependencies:
             continue
         if probe.dependency_sha256 is None:
-            original = read_planning_package(context.asset(candidate.planning_path))
+            original = read_planning_package(context.asset(candidate.planning_path), expected_planning_sha256=candidate.planning_sha256)
             probe = bind_probe_dependencies(probe, original)
         if probe.time != candidate.time:
             # 历史换帧候选可能保留原绑定时刻, 最终注入前按正式评审核对实际帧.

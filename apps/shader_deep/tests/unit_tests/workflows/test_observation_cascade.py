@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 import tempfile
 import unittest
 from pathlib import Path
@@ -15,10 +16,10 @@ from shader_deep.domain.scene_observations import ReferenceMeasurement
 from shader_deep.domain.scene_planning import ObservationRevisionRequest, RiskProbe
 from shader_deep.domain.visual_review import EvidenceGap, PixelRegion, RequiredRegion, ReviewCoverage
 from shader_deep.infrastructure.storage.observation_package import write_observation_package
-from shader_deep.infrastructure.storage.planning_package import read_planning_package
+from shader_deep.infrastructure.storage.planning_package import read_planning_package, write_planning_package
 from shader_deep.infrastructure.storage.review_package import read_review_package
 from shader_deep.workflows.diagnosis import DiagnosisInput
-from shader_deep.workflows.optimization_workflow import GateADecision, GateBDecision, advance_workflow, start_workflow
+from shader_deep.workflows.optimization_workflow import GateADecision, GateBDecision, advance_workflow, read_workflow, start_workflow
 from shader_deep.workflows.optimization_workflow.probes import _local_standard
 from shader_deep.workflows.optimization_workflow.stages import _criteria_retry_available
 from shader_deep.workflows.planning.cascade import PlanningRevision, observation_impact
@@ -42,6 +43,30 @@ if TYPE_CHECKING:
 
 
 class ObservationCascadeTests(unittest.TestCase):
+    def test_gate_a_rejects_republished_plan_with_same_observation_and_request_without_spending_budget(self) -> None:
+        setup = workflow_fixture.OptimizationWorkflowTests()
+        self.addCleanup(setup.doCleanups)
+        setup.setUp()
+        state = start_workflow(setup.reference, workflow_fixture._REQUEST, output_dir=setup.root / "runs")
+        directory = Path(state.directory)
+        path = directory / state.planning_path
+        previous = directory / "previous-plan"
+        shutil.move(path, previous)
+        original = read_planning_package(previous)
+        self.assertEqual(state.planning_sha256, original.content_sha256)
+        body = original.report
+        changed = body.sketches[0].model_copy(update={"name": "未确认的新版本"})
+        write_planning_package(path, original.source, body.model_copy(update={"sketches": (changed, *body.sketches[1:])}))
+        replacement = read_planning_package(path)
+        self.assertEqual(original.source.observation_sha256, replacement.source.observation_sha256)
+        self.assertEqual(original.source.request, replacement.source.request)
+        self.assertNotEqual(original.content_sha256, replacement.content_sha256)
+        runner = "shader_deep.workflows.optimization_workflow.entry.run_generation_from_planning"
+        with patch(runner) as generate, self.assertRaisesRegex(ValueError, "规划包版本已改变"):
+            advance_workflow(directory, GateADecision(action="generate_scene", sketch_id="S1"))
+        generate.assert_not_called()
+        self.assertEqual(read_workflow(directory), state)
+
     def test_feature_change_keeps_other_elements_choices_and_human_checks(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             package = read_planning_package(planning_report(Path(directory)))
@@ -88,6 +113,10 @@ class ObservationCascadeTests(unittest.TestCase):
         notes = impact(context_notes=("不同全图上下文",))
         self.assertEqual(set(notes.planning), scene.identities)
         self.assertEqual(set(notes.criteria), scene.identities | {"user_requirement"})
+        reference = impact(reference=manifest.reference.model_copy(update={"sha256": "f" * 64}))
+        self.assertEqual(set(reference.planning), scene.identities)
+        self.assertEqual(set(reference.criteria), scene.identities | {"user_requirement"})
+        self.assertEqual(reference.changed_metadata, ("reference",))
         elevated = impact(gaps=manifest.open_questions, open_questions=())
         self.assertEqual((elevated.planning, elevated.criteria), (("R9",), ()))
         area = ImageRegion(left=3, top=3, right=7, bottom=7)
@@ -152,7 +181,7 @@ class ObservationCascadeTests(unittest.TestCase):
             ),
         ):
             failed = advance_workflow(directory, GateBDecision(action="reroute", route="observation_error", reason="核实后圆", disputed_ids=("F8",)))
-            self.assertEqual((failed.phase, failed.round, failed.criteria_path), ("gate_a", 2, None))
+            self.assertEqual((failed.phase, failed.round, failed.criteria_path), ("gate_a", 2, None), failed.reason)
             self.assertIn("必查区域须位于固定参考 PNG 内", failed.reason or "")
             self.assertTrue(_criteria_retry_available(failed))
             with self.assertRaisesRegex(ValueError, "no artifact"):

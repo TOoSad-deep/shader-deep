@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Annotated, Literal, Self
+from typing import TYPE_CHECKING, Annotated, Literal, Self
 
 from pydantic import Field, JsonValue, model_validator
 
@@ -12,6 +12,9 @@ from shader_deep.domain.scene_planning import ObservationRevisionRequest, RiskPr
 from shader_deep.domain.visual_review import Digest, EvidenceGapKind, FiniteTime, PixelRegion, ReviewModel, ReviewRequest, ReviewVerdict, Text
 from shader_deep.infrastructure.llm.budget import DEFAULT_OUTPUT_BUDGET
 from shader_deep.workflows.diagnosis import RevisionRoute  # noqa: TC001  # 反序列化门禁动作需要路由枚举.
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping
 
 _Index = Annotated[int, Field(strict=True, ge=0)]
 _Channel = Annotated[float, Field(strict=True, ge=0, le=1)]
@@ -133,6 +136,12 @@ class GateBDecision(_ProbeDecision):
         return self
 
 
+def decode_gate_decision(phase: str, payload: Mapping[str, object] | str | bytes) -> GateADecision | GateBDecision:
+    """按阶段检查请求字段, 此步骤不校验运行身份或决定是否可执行."""
+    schema = GateBDecision if phase == "gate_b" else GateADecision
+    return schema.model_validate_json(payload) if isinstance(payload, (str, bytes)) else schema.model_validate(payload)
+
+
 class WorkflowCandidate(ReviewModel):
     """实际候选与评审制品的不可变相对索引."""
 
@@ -141,6 +150,8 @@ class WorkflowCandidate(ReviewModel):
     task_id: Text
     planning_path: Text
     observation_path: Text
+    planning_sha256: Digest | None = Field(default=None, exclude_if=lambda value: value is None)
+    observation_sha256: Digest | None = Field(default=None, exclude_if=lambda value: value is None)
     scene_criteria_path: Text
     scene_draft_path: Text | None = None
     scene_criteria_sha256: Digest
@@ -205,6 +216,7 @@ class ObservationCascade(ReviewModel):
 
     observation_path: Text
     previous_planning_path: Text
+    previous_planning_sha256: Digest | None = Field(default=None, exclude_if=lambda value: value is None)
     previous_criteria_path: Text | None = None
     frozen_criteria_sha256: Digest | None = None
     affected_sources: tuple[Text, ...]
@@ -212,6 +224,11 @@ class ObservationCascade(ReviewModel):
     affected_planning_targets: dict[str, tuple[Text, ...]] = Field(default_factory=dict)
     affected_criteria_sources: tuple[Text, ...] = ()
     changed_metadata: tuple[Text, ...] = ()
+
+
+WorkflowStage = Literal[
+    "observe_reference", "plan_scene", "draft_review_criteria", "gate_a", "generate_shader", "review_candidate", "diagnose_candidate", "gate_b"
+]
 
 
 class WorkflowState(ReviewModel):
@@ -230,6 +247,13 @@ class WorkflowState(ReviewModel):
     height: Annotated[int, Field(strict=True, gt=0)]
     time: FiniteTime = 0.0
     visual_memory: bool = False
+    strict_adoption: bool = Field(default=False, strict=True, exclude_if=lambda value: not value)
+    autonomous: bool = Field(default=False, strict=True, exclude_if=lambda value: not value)
+    autonomy_status: Literal["running", "stopped", "cancelled"] | None = Field(default=None, exclude_if=lambda value: value is None)
+    autonomy_reason: Text | None = Field(default=None, exclude_if=lambda value: value is None)
+    autonomy_run_id: Digest | None = Field(default=None, exclude_if=lambda value: value is None)
+    autonomy_started_revision: _Index | None = Field(default=None, exclude_if=lambda value: value is None)
+    autonomy_steps: tuple[Digest, ...] = Field(default=(), exclude_if=lambda value: not value)
     observation_retry_available: bool = False
     round: _Index = 0
     max_rounds: Annotated[int, Field(strict=True, ge=1, le=5)] = 4
@@ -247,10 +271,12 @@ class WorkflowState(ReviewModel):
     unconfirmed_requests: _Index = 0
     budget_stop: Text | None = None
     observation_path: Text | None = None
+    observation_sha256: Digest | None = Field(default=None, exclude_if=lambda value: value is None)
     observation_versions: tuple[Text, ...] = ()
     changed_observation_ids: tuple[Text, ...] = ()
     observation_cascades: tuple[ObservationCascade, ...] = ()
     planning_path: Text | None = None
+    planning_sha256: Digest | None = Field(default=None, exclude_if=lambda value: value is None)
     criteria_path: Text | None = None
     frozen_criteria_path: Text | None = None
     frozen_criteria_sha256: Digest | None = None
@@ -278,9 +304,21 @@ class WorkflowState(ReviewModel):
     pending_stage: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @property
+    def model_budget_available(self) -> bool:
+        """剩余额度是否允许至少一个逻辑调用和请求预留."""
+        return (
+            not self.budget_stop
+            and self.remaining_model_calls > 0
+            and self.remaining_output_tokens > 0
+            and (
+                self.remaining_total_tokens is None
+                or (self.model_context_tokens is not None and self.remaining_total_tokens >= self.model_context_tokens)
+            )
+        )
+
+    @property
     def _settled_without_budget(self) -> bool:
-        exhausted = self.budget_stop or not self.remaining_model_calls or not self.remaining_output_tokens or self.remaining_total_tokens == 0
-        return bool(exhausted and not self.inflight and not self.pending_stage and self.pending_probe is None)
+        return not self.model_budget_available and not self.inflight and not self.pending_stage and self.pending_probe is None
 
     def _reviewed_scene(self, candidate: WorkflowCandidate | None) -> bool:
         return bool(
@@ -290,8 +328,13 @@ class WorkflowState(ReviewModel):
             and candidate.review_path
             and candidate.review_sha256
             and candidate.verdict
+            and candidate.scene_criteria_path == self.frozen_criteria_path
             and candidate.scene_criteria_sha256 == self.frozen_criteria_sha256
             and candidate.planning_path == self.planning_path
+            and candidate.planning_sha256 == self.planning_sha256
+            and candidate.observation_path == self.observation_path
+            and candidate.observation_sha256 == self.observation_sha256
+            and (candidate.planning_sha256 is None or self.planning_sha256 is None or candidate.planning_sha256 == self.planning_sha256)
         )
 
     @property

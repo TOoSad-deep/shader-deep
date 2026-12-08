@@ -17,10 +17,9 @@ from shader_deep.domain.visual_review import DIMENSION_IDS, BoundReviewCriteria,
 from shader_deep.infrastructure.llm.budget import RequestBudget, TokenBalance, meter_requests, workflow_model
 from shader_deep.infrastructure.llm.client import workflow_role_output_limit
 from shader_deep.infrastructure.storage.artifacts import create_run_directory
-from shader_deep.infrastructure.storage.observation_package import OBSERVATION_CONTENT_FILES, read_observation_package
-from shader_deep.infrastructure.storage.package_bytes import content_sha256, package_asset
+from shader_deep.infrastructure.storage.observation_package import read_observation_snapshot
 from shader_deep.infrastructure.storage.planning_inputs import capture_planning_source
-from shader_deep.infrastructure.storage.planning_package import read_planning_package, write_planning_package
+from shader_deep.infrastructure.storage.planning_package import publish_planning_package, read_planning_package
 from shader_deep.infrastructure.storage.snapshots import write_snapshot
 from shader_deep.workflows.analysis.contracts import AnalysisRevision
 from shader_deep.workflows.analysis.entry import run_analysis
@@ -41,9 +40,9 @@ if TYPE_CHECKING:
 
     from shader_deep.domain.scene_observations import SceneObservations
     from shader_deep.domain.scene_planning import ObservationRevisionRequest
-    from shader_deep.infrastructure.storage.observation_package import ObservationManifest
+    from shader_deep.infrastructure.storage.observation_package import ObservationManifest, ObservationSnapshot
     from shader_deep.infrastructure.storage.planning_package import PlanningPackage
-    from shader_deep.workflows.optimization_workflow.contracts import WorkflowState
+    from shader_deep.workflows.optimization_workflow.contracts import WorkflowStage, WorkflowState
     from shader_deep.workflows.outcomes import AnalysisOutcome
 
 _T = TypeVar("_T")
@@ -76,6 +75,7 @@ class _StageError(RuntimeError):
 class _Context:
     state: WorkflowState
     model: BaseChatModel | None = None
+    stage_claim: WorkflowStage | None = None
 
     def __post_init__(self) -> None:
         self.model = workflow_model(self.model)
@@ -107,8 +107,22 @@ class _Context:
             raise ValueError(msg)
         return path
 
+    def observation_snapshot(self) -> ObservationSnapshot:
+        snapshot = read_observation_snapshot(self.asset(self.state.observation_path))
+        snapshot.require_content(self.state.observation_sha256)
+        if snapshot.manifest.reference.sha256 != self.state.reference_sha256:
+            msg = "Observation package does not match the fixed workflow reference"
+            raise ValueError(msg)
+        return snapshot
+
     def observation(self) -> tuple[ObservationManifest, SceneObservations]:
-        return read_observation_package(self.asset(self.state.observation_path))
+        snapshot = self.observation_snapshot()
+        return snapshot.manifest, snapshot.observations
+
+    def planning(self) -> PlanningPackage:
+        package = read_planning_package(self.asset(self.state.planning_path), expected_planning_sha256=self.state.planning_sha256)
+        package.require_source(self.observation_snapshot(), self.state.request)
+        return package
 
     def generation_options(self, *, calls: int, attempts: int = 3, time: float | None = None) -> GenerationOptions:
         state = self.state
@@ -159,6 +173,10 @@ class _Context:
         if reserved == 0:
             msg = f"Global model-call budget exhausted before {label}"
             raise _BudgetExhaustedError(msg)
+        if not self.state.model_budget_available:
+            msg = "Global token budget cannot fund another model request"
+            self.update(budget_stop=msg)
+            raise _BudgetExhaustedError(msg)
         # 执行前预留, 进程异常退出后也不会重复使用可能已消耗的额度.
         self.update(remaining_model_calls=available - reserved, inflight=label)
         meter = self.budget()
@@ -171,7 +189,6 @@ class _Context:
                 result = stage_context.run(operation, reserved)
             spent = count(result, reserved)
         except Exception as exc:  # 模型及制品阶段都必须保留预算预留和失败事实.
-            self.update(inflight=None)
             _trace(
                 self.state,
                 "stage_error",
@@ -188,7 +205,7 @@ class _Context:
                 raise _BudgetExhaustedError(meter.exhausted) from exc
             msg = f"{label}: {exc}"
             raise _StageError(msg) from exc
-        self.update(remaining_model_calls=available - min(max(0, spent), reserved), inflight=None)
+        self.update(remaining_model_calls=available - min(max(0, spent), reserved), inflight=self.stage_claim or label)
         directory = getattr(result, "run_dir", None) or getattr(result, "directory", None)
         _trace(self.state, "stage_end", stage=label, model_calls=spent, artifact=str(directory) if directory else None)
         if meter.exhausted:
@@ -217,19 +234,15 @@ def _observation_records(observations: SceneObservations) -> dict[str, str]:
     return {item.id: item.model_dump_json() for group in (observations.elements, observations.features, observations.relations) for item in group}
 
 
-def _has_remaining_budget(state: WorkflowState) -> bool:
-    return (
-        not state.budget_stop
-        and state.remaining_model_calls > 0
-        and state.remaining_output_tokens > 0
-        and (state.remaining_total_tokens is None or state.remaining_total_tokens >= (state.model_context_tokens or 1))
-    )
-
-
 def _observe(context: _Context, revision: ObservationRevisionRequest | None) -> bool:
     options = load_analysis_options()
     prior_path = context.state.observation_path
-    previous = None if revision is None else AnalysisRevision(observation_dir=context.asset(prior_path), request=revision)
+    prior = context.observation_snapshot() if prior_path is not None else None
+    previous = None
+    if revision is not None:
+        previous = AnalysisRevision(
+            observation_dir=context.asset(prior_path), request=revision, observation_sha256=prior.content_sha256 if prior is not None else None
+        )
     outcome = context.invoke(
         "analysis",
         options.max_model_calls,
@@ -257,29 +270,35 @@ def _observe(context: _Context, revision: ObservationRevisionRequest | None) -> 
         chain = (result.get("execution") or {}).get("transport_failure_chain") or []
         connection_failed = bool(chain) or error_type in {"APIConnectionError", "OpenAIConnectionError", "APITimeoutError", "OpenAITimeoutError"}
         retryable = (
-            connection_failed and prior_path is None and revision is None and context.state.round == 0 and _has_remaining_budget(context.state)
+            connection_failed and prior_path is None and revision is None and context.state.round == 0 and context.state.model_budget_available
         )
         if connection_failed:
             detail = " → ".join(chain) if chain else error_type
             reason = f"观察阶段的模型请求未成功 ({detail})。运行记录 {location}"
             if retryable:
                 reason += "。请检查连接或服务状态后重试观察。"
-            elif not _has_remaining_budget(context.state):
+            elif not context.state.model_budget_available:
                 reason += "。剩余预算不足以再次请求模型。"
         context.update(phase="gate_a" if retryable else "blocked", reason=reason, observation_retry_available=retryable)
         return False
     location = _relative(context.directory, outcome.report_dir)
-    _, observations = read_observation_package(outcome.report_dir)
-    before = _observation_records(context.observation()[1]) if prior_path is not None else {}
-    after = _observation_records(observations)
+    observation = read_observation_snapshot(outcome.report_dir)
+    observation.require_content(outcome.observation_sha256)
+    if observation.manifest.reference.sha256 != context.state.reference_sha256:
+        msg = "New observation package does not match the fixed workflow reference"
+        raise ValueError(msg)
+    before = _observation_records(prior.observations) if prior is not None else {}
+    after = _observation_records(observation.observations)
     changed = tuple(sorted(ref for ref in before.keys() | after.keys() if before.get(ref) != after.get(ref)))
     context.update(
         observation_retry_available=False,
         observation_path=location,
+        observation_sha256=observation.content_sha256,
         observation_versions=(*context.state.observation_versions, location),
         changed_observation_ids=changed,
         criteria_path=None,
         planning_path=None,
+        planning_sha256=None,
         frozen_criteria_path=None,
         frozen_criteria_sha256=None,
         sketch_id=None,
@@ -298,7 +317,9 @@ class _Previous:
     criteria_digest: str | None
 
 
-def _prior_material(context: _Context, plan_path: str | None, criteria_path: str | None, digest: str | None) -> _Previous | None:
+def _prior_material(
+    context: _Context, plan_path: str | None, criteria_path: str | None, digest: str | None, planning_digest: str | None
+) -> _Previous | None:
     if not plan_path:
         return None
     criteria = None
@@ -312,19 +333,22 @@ def _prior_material(context: _Context, plan_path: str | None, criteria_path: str
             criteria = frozen.request
         else:
             criteria = ReviewRequest.model_validate_json(data)
-    return _Previous(read_planning_package(context.asset(plan_path)), criteria, criteria_path, digest)
+    package = read_planning_package(context.asset(plan_path), expected_planning_sha256=planning_digest)
+    return _Previous(package, criteria, criteria_path, digest)
 
 
 def _cascade(context: _Context, previous: _Previous | None, revision: ObservationRevisionRequest | None) -> PlanningRevision | None:
     if previous is None:
         return None
     source = previous.package.source
-    impact = observation_impact((source.observation_manifest, source.observations), context.observation(), revision)
+    observation = context.observation_snapshot()
+    impact = observation_impact((source.observation_manifest, source.observations), (observation.manifest, observation.observations), revision)
     checks = freeze_workflow_review(previous.criteria).checks if previous.criteria is not None else ()
     targets = tuple(ref for ref in impact.planning if ref.startswith(("F", "R")))
     record = ObservationCascade(
         observation_path=str(context.state.observation_path),
         previous_planning_path=_relative(context.directory, previous.package.directory),
+        previous_planning_sha256=previous.package.content_sha256,
         previous_criteria_path=previous.criteria_path,
         frozen_criteria_sha256=previous.criteria_digest,
         affected_sources=impact.planning,
@@ -334,19 +358,31 @@ def _cascade(context: _Context, previous: _Previous | None, revision: Observatio
         affected_planning_targets={sketch.id: targets for sketch in previous.package.report.sketches if targets},
     )
     context.update(observation_cascades=(*context.state.observation_cascades, record))
-    return PlanningRevision(previous.package.report, impact.planning, impact.changed_metadata)
+    return PlanningRevision(previous.package.report, impact.planning, impact.changed_metadata, observation.content_sha256)
 
 
 def _reuse_plan(context: _Context, revision: PlanningRevision) -> None:
     directory = create_run_directory(context.directory / "planning")
     source = capture_planning_source(
-        context.asset(context.state.observation_path), directory, context.state.request, generation_options=context.generation_options(calls=1)
+        context.asset(context.state.observation_path),
+        directory,
+        context.state.request,
+        generation_options=context.generation_options(calls=1),
+        expected_observation_sha256=context.state.observation_sha256,
     )
-    path = write_planning_package(directory / "report", source, revision.previous)
-    context.update(phase="gate_a", planning_path=_relative(context.directory, path), observation_revision_request=None, reason=None)
+    revision.require_observation(source.observation_sha256)
+    package = publish_planning_package(directory / "report", source, revision.previous)
+    context.update(
+        phase="gate_a",
+        planning_path=_relative(context.directory, package.directory),
+        planning_sha256=package.content_sha256,
+        observation_revision_request=None,
+        reason=None,
+    )
 
 
 def _plan(context: _Context, feedback: tuple[str, ...] = (), revision: PlanningRevision | None = None, *, confirm_dispute: bool = False) -> None:
+    observation = context.observation_snapshot()
     if revision is not None and not revision.affected and not revision.changed_metadata and not feedback and not confirm_dispute:
         _reuse_plan(context, revision)
         return
@@ -362,17 +398,27 @@ def _plan(context: _Context, feedback: tuple[str, ...] = (), revision: PlanningR
                 model=context.model,
                 revision_feedback=feedback,
                 revision=revision,
+                expected_observation_sha256=observation.content_sha256,
             ),
             lambda outcome, reserv: _calls(outcome.execution.get("model_calls"), reserv),
         )
     except _StageError as exc:
-        context.update(phase="blocked", planning_path=None, observation_revision_request=None, reason=str(exc))
+        context.update(phase="blocked", planning_path=None, planning_sha256=None, observation_revision_request=None, reason=str(exc))
         return
     stopped = outcome.report_dir is None and outcome.observation_revision_request is None
     reason = outcome.error
-    truncated = reason == "ValueError: Planning response reached output limit; no tools executed"
+    cause = outcome.stop_cause
+    if cause is None:
+        # 旧规划结果仅能用这两条固定诊断恢复. 新结果使用执行事实, 不解释模型的停止文案.
+        cause = {
+            "ValueError: Planning response reached output limit; no tools executed": "output_limit",
+            "model_call_limit": "model_call_limit",
+        }.get(reason)
+    truncated = cause == "output_limit"
     state = context.state
-    retryable = stopped and (truncated or reason == "model_call_limit") and state.round == 0 and state.max_rounds > 1 and _has_remaining_budget(state)
+    retryable = (
+        stopped and cause in {"output_limit", "model_call_limit"} and state.round == 0 and state.max_rounds > 1 and state.model_budget_available
+    )
     if stopped and truncated:
         remaining = context.state.remaining_output_tokens
         location = _relative(context.directory, outcome.run_dir)
@@ -381,9 +427,13 @@ def _plan(context: _Context, feedback: tuple[str, ...] = (), revision: PlanningR
         reason = f"Planning ended {outcome.stop_reason}; see {_relative(context.directory, outcome.run_dir)}"
     if retryable:
         reason = f"规划未发布方案 ({reason})。可在本轮观察包上重新规划, 使用原任务剩余额度。"
+    report_digest = outcome.report_sha256
+    if outcome.report_dir is not None and report_digest is None:
+        report_digest = read_planning_package(outcome.report_dir).content_sha256
     context.update(
         phase="blocked" if stopped and not retryable else "gate_a",
         planning_path=_relative(context.directory, outcome.report_dir) if outcome.report_dir is not None else None,
+        planning_sha256=report_digest,
         observation_revision_request=outcome.observation_revision_request,
         reason=reason,
     )
@@ -399,6 +449,7 @@ def _prepare_criteria(
     prior_path = context.state.criteria_path
     if prior_path is not None and redraft_reason is None:
         return
+    source = context.planning().source
     draft = (
         previous
         if previous is not None and not affected and redraft_reason is None
@@ -406,8 +457,8 @@ def _prepare_criteria(
             "criteria",
             1,
             lambda _: draft_scene_review_criteria(
-                context.asset(context.state.observation_path),
-                context.state.request,
+                source.observation,
+                source.request,
                 model=context.model,
                 previous=previous,
                 affected_sources=affected,
@@ -485,10 +536,8 @@ def _criteria_retry_ready(state: WorkflowState) -> bool:
         or state.observation_revision_request
         or state.frozen_criteria_path
         or state.frozen_criteria_sha256
-        or state.budget_stop
-        or not state.remaining_model_calls
-        or not state.remaining_output_tokens
-        or (state.remaining_total_tokens is not None and state.remaining_total_tokens < (state.model_context_tokens or 1))
+        or state.pending_stage
+        or not state.model_budget_available
         or not state.observation_path
         or not state.planning_path
     )
@@ -503,25 +552,30 @@ def _criteria_retry_available(state: WorkflowState) -> bool:
     return _criteria_failed(state)
 
 
+def _validate_criteria_retry(state: WorkflowState, reason: str | None) -> None:
+    if not _criteria_retry_available(state):
+        msg = "Only unfrozen criteria blocked by invalid model output can be retried with remaining budget (当前任务无法重试标准草拟)"
+        raise ValueError(msg)
+    if (state.criteria_path is not None) != (reason is not None):
+        msg = (
+            "Redrafting at Gate A requires a published unfrozen draft and an explicit reason (重新草拟评审标准需要填写原因)"
+            if state.criteria_path
+            else "重试失败的标准草拟时无需填写原因"
+        )
+        raise ValueError(msg)
+
+
 def _require_criteria_retry(context: _Context, reason: str | None = None) -> None:
     state = context.state
-    redraft = state.criteria_path is not None
-    if redraft and state.phase == "gate_a" and _criteria_retry_ready(state) and reason is None:
-        msg = "Redrafting at Gate A requires a published unfrozen draft and an explicit reason"
-        raise ValueError(msg)
-    if not _criteria_retry_available(state) or (not redraft and reason is not None):
-        msg = "Only unfrozen criteria blocked by invalid model output can be retried with remaining budget"
-        raise ValueError(msg)
-    if redraft and ((draft := _read_draft(context)).scope != "scene" or draft.requirements != state.request):
+    _validate_criteria_retry(state, reason)
+    if state.criteria_path is not None and ((draft := _read_draft(context)).scope != "scene" or draft.requirements != state.request):
         msg = "Redrafting requires the current unfrozen scene draft for this request"
         raise ValueError(msg)
-    observation = context.asset(state.observation_path)
-    manifest, _ = context.observation()
-    package = read_planning_package(context.asset(state.planning_path))
-    digest = content_sha256({name: package_asset(observation, name).read_bytes() for name in OBSERVATION_CONTENT_FILES})
-    if manifest.reference.sha256 != state.reference_sha256 or digest != package.source.observation_sha256 or package.source.request != state.request:
+    try:
+        context.planning()
+    except ValueError as error:
         msg = "Criteria retry requires the original reference, observation and planning package for this request"
-        raise ValueError(msg)
+        raise ValueError(msg) from error
 
 
 def _resume_criteria(context: _Context, reason: str | None) -> None:
@@ -533,48 +587,65 @@ def _resume_criteria(context: _Context, reason: str | None) -> None:
     if state.criteria_path is not None:
         previous = _read_draft(context)
     else:
-        prior = _prior_material(context, cascade.previous_planning_path, cascade.previous_criteria_path, cascade.frozen_criteria_sha256)
+        prior = _prior_material(
+            context, cascade.previous_planning_path, cascade.previous_criteria_path, cascade.frozen_criteria_sha256, cascade.previous_planning_sha256
+        )
         previous = prior.criteria if prior is not None else None
     _prepare_criteria(context, previous, cascade.affected_criteria_sources, redraft_reason=reason)
 
 
-def _upstream(
-    context: _Context,
-    *,
-    observe: bool = False,
-    revision: ObservationRevisionRequest | None = None,
-    feedback: tuple[str, ...] = (),
-    manual_replan: bool = False,
-) -> WorkflowState:
-    state = context.state
-    if state.queued_probes or state.probe_batch_time is not None or state.comparison_candidate_ids or state.comparison_path is not None:
-        context.update(queued_probes=(), probe_batch_time=None, comparison_candidate_ids=(), comparison_path=None)
-    plan_path, criteria_path, digest = state.planning_path, state.frozen_criteria_path or state.criteria_path, state.frozen_criteria_sha256
-    if plan_path is None and state.observation_revision_request and state.observation_cascades:
-        prior = state.observation_cascades[-1]
-        plan_path, criteria_path, digest = prior.previous_planning_path, prior.previous_criteria_path, prior.frozen_criteria_sha256
-    previous = None
-    scope = None
-    if observe:
-        previous = _prior_material(context, plan_path, criteria_path, digest)
-        if not _observe(context, revision):
-            return context.state
-        scope = _cascade(context, previous, revision)
-    _plan(context, feedback, scope, confirm_dispute=bool(state.observation_revision_request))
-    request = context.state.observation_revision_request
-    if request is not None and not context.state.observation_rechecks:
-        previous = previous or _prior_material(context, plan_path, criteria_path, digest)
-        context.update(observation_rechecks=1)
-        if not _observe(context, request):
-            return context.state
-        scope = _cascade(context, previous, request)
-        # 人工重规划的范围由其选择决定, 观察级联仍用于限定标准的更新范围.
-        _plan(context, feedback, None if manual_replan else scope, confirm_dispute=True)
-    if context.state.planning_path is not None:
-        _prepare_criteria(
-            context, previous.criteria if previous else None, context.state.observation_cascades[-1].affected_criteria_sources if scope else ()
+@dataclass
+class _Upstream:
+    """在持锁重做上游时保留旧方案和标准, 供定向复核后的两个阶段使用."""
+
+    initial: WorkflowState
+    feedback: tuple[str, ...] = ()
+    revision: ObservationRevisionRequest | None = None
+    manual_replan: bool = False
+    confirm_dispute: bool = False
+    previous: _Previous | None = None
+    scope: PlanningRevision | None = None
+
+    def _previous(self, context: _Context) -> _Previous | None:
+        state = self.initial
+        if self.previous is not None:
+            return self.previous
+        if state.planning_path is None and state.observation_revision_request and state.observation_cascades:
+            prior = state.observation_cascades[-1]
+            return _prior_material(
+                context, prior.previous_planning_path, prior.previous_criteria_path, prior.frozen_criteria_sha256, prior.previous_planning_sha256
+            )
+        return _prior_material(
+            context, state.planning_path, state.frozen_criteria_path or state.criteria_path, state.frozen_criteria_sha256, state.planning_sha256
         )
-    return context.state
+
+    def observe(self, context: _Context) -> WorkflowStage | None:
+        revision = self.revision
+        if revision is None and (revision := context.state.observation_revision_request) is not None:
+            context.update(observation_rechecks=1)
+            self.confirm_dispute = True
+        self.previous = self._previous(context)
+        if not _observe(context, revision):
+            return None
+        self.scope = _cascade(context, self.previous, revision)
+        return "plan_scene"
+
+    def plan(self, context: _Context) -> WorkflowStage | None:
+        # 人工重规划保留完整范围, 但标准仍按本次观察级联局部更新.
+        scope = None if self.manual_replan and self.confirm_dispute else self.scope
+        _plan(context, self.feedback, scope, confirm_dispute=self.confirm_dispute)
+        state = context.state
+        if state.phase == "blocked":
+            return None
+        if state.observation_revision_request is not None and not state.observation_rechecks:
+            self.revision = None
+            return "observe_reference"
+        return "draft_review_criteria" if state.planning_path is not None else "gate_a"
+
+    def draft(self, context: _Context) -> WorkflowStage:
+        affected = context.state.observation_cascades[-1].affected_criteria_sources if self.scope else ()
+        _prepare_criteria(context, self.previous.criteria if self.previous else None, affected)
+        return "gate_a"
 
 
 def _read_draft(context: _Context) -> ReviewRequest:

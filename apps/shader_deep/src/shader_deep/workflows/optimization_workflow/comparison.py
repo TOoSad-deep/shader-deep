@@ -76,6 +76,7 @@ def _compare(
     criteria: BoundReviewCriteria,
     probes: tuple[LocalProbeBinding, ...],
 ) -> WorkflowState:
+    package = context.planning()
     context.check_round()
     attempts = probes[0].max_attempts if probes else context.state.max_scene_attempts
     time = probes[0].time if probes else context.state.time
@@ -89,7 +90,7 @@ def _compare(
         generation_calls = generation_call_limit(attempts, per_side)
         review_calls = per_side - generation_calls
         return run_planning_generation_comparison(
-            context.asset(context.state.planning_path),
+            package.directory,
             plans,
             options=context.generation_options(calls=generation_calls, attempts=attempts, time=time),
             criteria=probes[0].criteria if probes else criteria,
@@ -97,6 +98,7 @@ def _compare(
             review_options=context.review_options(calls=review_calls),
             verified_snippets=snippets,
             model=context.model,
+            expected_planning_sha256=package.content_sha256,
         )
 
     record = context.invoke(

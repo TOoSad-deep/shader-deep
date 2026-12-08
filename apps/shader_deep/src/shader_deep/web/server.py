@@ -285,15 +285,8 @@ class Handler(BaseHTTPRequestHandler):
             case ["api", "advance", identity]:
                 self.server.jobs.advance(identity, body)
                 self._json(202, {"ok": True})
-            case ["api", "canvas", "runs"]:
-                self._json(201, self.server.canvas.start(body))
-            case ["api", "canvas", "runs", identity, "stop"]:
-                self._json(200, self.server.canvas.stop(identity))
-            case ["api", "canvas", "runs", identity, "nodes", node, "import"]:
-                request = _CanvasImport.model_validate_json(body)
-                package = self.server.canvas.package(identity, node, request.port)
-                job = self.server.jobs.import_directory(package, name=f"{identity}/{node}", client_request_id=request.client_request_id)
-                self._json(201, {"id": job.identity})
+            case ["api", "canvas", *resource]:
+                self._canvas_post(resource, body)
             case ["api", "bench", "batches"]:
                 self._json(201, self.server.bench.start(body))
             case ["api", "bench", "batches", identity, "grade"]:
@@ -303,5 +296,19 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(200, {"ok": True})
             case ["api", "bench", "batches", identity, "stop"]:
                 self._json(200, self.server.bench.stop(identity))
+            case _:
+                self._json(404, {"error": "操作不存在"})
+
+    def _canvas_post(self, resource: list[str], body: bytes) -> None:
+        match resource:
+            case ["runs"]:
+                self._json(201, self.server.canvas.start(body))
+            case ["runs", identity, "stop"]:
+                self._json(200, self.server.canvas.stop(identity))
+            case ["runs", identity, "nodes", node, "import"]:
+                request = _CanvasImport.model_validate_json(body)
+                package = self.server.canvas.package(identity, node, request.port)
+                job = self.server.jobs.import_directory(package, name=f"{identity}/{node}", client_request_id=request.client_request_id)
+                self._json(201, {"id": job.identity})
             case _:
                 self._json(404, {"error": "操作不存在"})

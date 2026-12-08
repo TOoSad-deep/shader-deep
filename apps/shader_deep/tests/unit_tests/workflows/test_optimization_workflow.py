@@ -6,6 +6,7 @@ import json
 import shutil
 import tempfile
 import unittest
+from contextlib import nullcontext
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -28,6 +29,7 @@ from shader_deep.domain.visual_review import DimensionCriteria, PixelRegion, Rev
 from shader_deep.infrastructure.llm.budget import workflow_model
 from shader_deep.infrastructure.storage.artifacts import create_run_directory
 from shader_deep.infrastructure.storage.parameterized_candidate import CandidateParameters, save_baked_candidate
+from shader_deep.infrastructure.storage.planning_inputs import capture_planning_source
 from shader_deep.infrastructure.storage.planning_package import read_planning_package, write_planning_package
 from shader_deep.infrastructure.storage.review_package import read_review_package
 from shader_deep.infrastructure.storage.snapshots import write_snapshot
@@ -47,11 +49,15 @@ from tests.unit_tests.fixtures._planning_fixture import planning_report
 from tests.unit_tests.workflows.test_upstream_review_criteria import scene_task
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+
     from langchain_core.language_models import BaseChatModel
 
     from shader_deep.agents.generation.options import GenerationOptions
     from shader_deep.infrastructure.storage.generation_planning_inputs import CapturedPlanningInputs
+    from shader_deep.optimization.objective import RegionBox
     from shader_deep.workflows.analysis.contracts import AnalysisRevision
+    from shader_deep.workflows.diagnosis import PreparedDiagnosis
     from shader_deep.workflows.optimization_workflow import WorkflowState
     from shader_deep.workflows.options import AnalysisOptions
     from shader_deep.workflows.planning.cascade import PlanningRevision
@@ -220,7 +226,15 @@ class OptimizationWorkflowTests(unittest.TestCase):
             state=new_blackboard(), task_id="A1", summary_result=None, run_dir=directory, stop_reason="completed", report_dir=package
         )
 
-    def plan(self, _observation: Path, _request: str, *, options: PlanningOptions, **_kwargs: object) -> PlanningOutcome:
+    def plan(
+        self,
+        observation: Path,
+        request: str,
+        *,
+        options: PlanningOptions,
+        generation_options: GenerationOptions | None = None,
+        **_kwargs: object,
+    ) -> PlanningOutcome:
         directory = create_run_directory(options.output_dir)
         if self.block_planning:
             dispute = ObservationRevisionRequest(
@@ -236,7 +250,8 @@ class OptimizationWorkflowTests(unittest.TestCase):
                 execution={"model_calls": 1},
                 observation_revision_request=dispute,
             )
-        package = shutil.copytree(self.fixture, directory / "planning")
+        source = capture_planning_source(observation, directory, request, generation_options=generation_options)
+        package = write_planning_package(directory / "planning", source, read_planning_package(self.fixture).report)
         return PlanningOutcome(run_dir=directory, report_dir=package, status="completed", execution={"model_calls": 1})
 
     def generate(self, _plan: Path, *, options: GenerationOptions, **_kwargs: object) -> GenerationOutcome:
@@ -568,7 +583,7 @@ class OptimizationWorkflowTests(unittest.TestCase):
         self.enterContext(patch("shader_deep.workflows.review.entry._invoke", side_effect=mismatch))
         ready = start_workflow(self.reference, _REQUEST, output_dir=self.root / "runs")
         root = Path(ready.directory)
-        target = "shader_deep.workflows.optimization_workflow.candidates.run_diagnosis"
+        target = "shader_deep.workflows.optimization_workflow.candidates.run_prepared_diagnosis"
         with patch(target, side_effect=ValueError("归因未覆盖问题")):
             failed = advance_workflow(root, GateADecision(action="generate_scene", sketch_id="S1"))
         candidate = failed.current_candidate
@@ -578,6 +593,22 @@ class OptimizationWorkflowTests(unittest.TestCase):
         item = FindingDiagnosis(issue_id=issue.id, source_ref="F8", route="code_structure", evidence=("同区域差异",), target="核对圆盘颜色")
         proposal = RevisionProposal(review_sha256=package.content_sha256, items=(item,), protected_regions=(), model_calls=1)
         decision = GateBDecision(action="retry_diagnosis", candidate_id=candidate.id, expected_revision=failed.revision)
+        plan_path = root / candidate.planning_path
+        original_path = root / "original-planning"
+        shutil.move(plan_path, original_path)
+        original = read_planning_package(original_path)
+        report = original.report
+        replacement = report.sketches[0].model_copy(update={"name": "同一观察上的不同方案"})
+        write_planning_package(plan_path, original.source, report.model_copy(update={"sketches": (replacement, *report.sketches[1:])}))
+        with patch("shader_deep.workflows.diagnosis._request") as model, self.assertRaisesRegex(ValueError, "规划包版本已改变"):
+            advance_workflow(root, decision)
+        model.assert_not_called()
+        unchanged = read_workflow(root)
+        self.assertEqual(unchanged.remaining_model_calls, failed.remaining_model_calls)
+        self.assertEqual(unchanged.request_attempts, failed.request_attempts)
+        self.assertEqual(unchanged, failed)
+        shutil.rmtree(plan_path)
+        shutil.move(original_path, plan_path)
         with patch(target, return_value=proposal):
             repaired = advance_workflow(root, decision)
         self.assertEqual((repaired.round, repaired.remaining_model_calls), (failed.round, failed.remaining_model_calls - 1))
@@ -625,6 +656,37 @@ class OptimizationWorkflowTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "候选未声明参数: u_missing"):
             advance_workflow(root, decision)
         self.assertEqual(read_workflow(root), ready)
+
+    def test_gate_b_numeric_reroute_ignores_replacement_reference_and_baseline_files_after_capture(self) -> None:
+        ready = self.generate_one()
+        root, candidate = Path(ready.directory), ready.current_candidate
+        self.assertIsNotNone(candidate)
+        replacement = self.root / "matching-baseline.png"
+        pixel = bytes((191, 191, 191, 255))
+        with Image.new("RGBA", (32, 24), tuple(pixel)) as image:
+            image.save(replacement)
+        png = replacement.read_bytes()
+
+        def read_regions(_uniforms: object, regions: Sequence[RegionBox], **_kwargs: object) -> tuple[bytes, ...]:
+            return tuple(pixel * (right - left) * (bottom - top) for left, top, right, bottom in regions)
+
+        def optimization_session(glsl: str, width: int, height: int, time: float, *, uniforms: object) -> object:
+            self.assertEqual((glsl, width, height, time, uniforms), (_CODE, 32, 24, candidate.time, {"u_gain": 0.75}))
+            return nullcontext(SimpleNamespace(read_regions=read_regions, render=lambda _uniforms: png))
+
+        def replace_inputs() -> object:
+            (root / ready.reference_path).write_bytes(png)
+            (root / candidate.preview_path).write_bytes(png)
+            (root / candidate.code_path).write_bytes(b"replaced")
+            (root / candidate.render_record_path).write_bytes(b"replaced")
+            return nullcontext(SimpleNamespace(optimization_session=optimization_session))
+
+        decision = GateBDecision(action="reroute", route="numeric_tuning", reason="检查后圆亮度", parameter_names=("u_gain",))
+        with patch("shader_deep.workflows.numeric_revision.WebGL2Renderer", side_effect=replace_inputs):
+            result = advance_workflow(root, decision)
+        self.assertEqual(result.optimization["status"], "structure_bottleneck")
+        self.assertGreater(result.optimization["start_error"], 0.01)
+        self.assertEqual(result.current_candidate, candidate)
 
     def test_observation_reroute_requests_existing_observation_ids(self) -> None:
         ready = self.generate_one()
@@ -1159,8 +1221,8 @@ class OptimizationWorkflowTests(unittest.TestCase):
             answer = CheckAnswer(check_id=session.checks[0].check_id, rationale="同一区域有可见差异", findings=(finding,))
             session.finish("候选需要修订", answers=(answer,))
 
-        def diagnose(report_dir: Path, _plan_dir: Path, **_kwargs: object) -> RevisionProposal:
-            package = read_review_package(report_dir)
+        def diagnose(material: PreparedDiagnosis, **_kwargs: object) -> RevisionProposal:
+            package = material.review
             issue = package.report.action_summary.major_issues[0]
             item = FindingDiagnosis(
                 issue_id=issue.id, source_ref="F8", route="numeric_tuning", target="核对后圆亮度", evidence=("区域对照",), parameter_names=("u_gain",)
@@ -1168,7 +1230,7 @@ class OptimizationWorkflowTests(unittest.TestCase):
             return RevisionProposal(items=(item,), review_sha256=package.content_sha256, model_calls=1)
 
         self.enterContext(patch("shader_deep.workflows.review.entry._invoke", side_effect=mismatch))
-        self.enterContext(patch("shader_deep.workflows.optimization_workflow.candidates.run_diagnosis", side_effect=diagnose))
+        self.enterContext(patch("shader_deep.workflows.optimization_workflow.candidates.run_prepared_diagnosis", side_effect=diagnose))
         failed = NumericRevision(run_dir=self.root, candidate=None, baked_code_path=None, diagnostics={"status": "structure_bottleneck"})
         numeric = self.enterContext(patch("shader_deep.workflows.optimization_workflow.revisions.run_numeric_revision", return_value=failed))
         started = start_workflow(self.reference, _REQUEST, output_dir=self.root / "runs")
