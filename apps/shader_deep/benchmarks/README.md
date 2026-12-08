@@ -8,9 +8,9 @@
 
 - 可直接通过 Python 加载、校验清单、核对全量素材 SHA-256 与跨文件引用;
 - 可按套件 (`smoke` / `core`) 或题目 ID 取出脱敏后的 `AgentBenchmarkInput` (包含参考图路径、关键帧、尺寸、评测时刻、`generation_prompt` 和 `uniform_specs`), 直接喂给现有的 `shader-deep-analyze` / `shader-deep-plan` / `shader-deep` / `shader-deep-review` 或对应 Python API;
-- 使用 `make web` 打开 [Studio V2](../README.md), 在「评测中心」选择单题、Smoke 或 Core 并启动批次。工作台根据实际进程状态逐题派发, 最多保留 3 道等待门禁的题。每次任务使用当前模型配置。
+- 使用 `make web` 打开 [Studio V2](../README.md), 在「评测中心」选择单题、Smoke 或 Core 并启动批次。研发评测服务根据实际工作流状态逐题派发, 最多保留 3 道等待人工门禁的题。每道题使用该次派发时的模型配置。
 - 工作流接收题目的主参考 PNG 和生成要求。动效题按预览 PNG 对应的关键帧时间启动, 并向生成侧提供采样时刻列表。人工判分时可查看各关键帧、变参对照图、题目标准和运行证据。变参探针、评分标准与真值 GLSL 均独立于生成输入。
-- 工作流交付或记录受阻后, 在「批次进度」按题目标准保存通过或未通过及理由。能力矩阵按人工已判分题统计通过率, 同时显示未判分数量。流程修订会使旧证据上的判分失效, 历史对比按相同题库指纹进行。
+- 工作流交付或记录受阻后, 在「批次进度」按题目标准保存通过或未通过及理由。成绩绑定题库指纹、工作流状态和修订号, 并发复核还会核对评分版本。流程修订后保留旧评分记录供追溯, 但读出的成绩和矩阵只统计仍匹配当前证据的评分。能力矩阵显示已评分通过率和待评数量, 跨批次对比只统计同一题库版本、两批都已有效评分的同一题目。
 
 ## 目录结构与代码入口
 
@@ -30,9 +30,19 @@ apps/shader_deep/benchmarks/
 
 | 模块 | 路径 | 职责 |
 | --- | --- | --- |
-| 领域合同 | [domain/benchmark.py](../src/shader_deep/domain/benchmark.py) | 不可变 Pydantic 模型、跨文件引用与防误配校验、脱敏视图 `AgentBenchmarkInput` |
+| 领域合同 | [题库](../src/shader_deep/domain/benchmark.py)、[批次与成绩](../src/shader_deep/domain/benchmark_batch.py) | 固定题库身份、跨文件引用、防误配、脱敏输入、批次及有效成绩 |
+| 评测用例 | [批次服务](../src/shader_deep/workflows/benchmark/service.py)、[题目材料](../src/shader_deep/workflows/benchmark/materials.py)、[成绩投影](../src/shader_deep/workflows/benchmark/reports.py) | 唯一评分和队列写入、工作流派发、历史恢复与报告, 可独立于 Web 使用 |
 | 存储与校验 | [benchmark_dataset.py](../src/shader_deep/infrastructure/storage/benchmark_dataset.py) | `read_benchmark_dataset` 读盘/路径越界拦截/SHA-256 校验, `build_agent_input` 脱敏构造 |
-| 单元测试 | [test_benchmark.py](../tests/unit_tests/domain/test_benchmark.py)、[test_benchmark_dataset.py](../tests/unit_tests/infrastructure/test_benchmark_dataset.py) | 领域校验规则、防泄漏拦截与 `shader_effects_v0` 完整性校验 |
+| 批次文件 | [benchmark_batches.py](../src/shader_deep/infrastructure/storage/benchmark_batches.py) | 原样读取和写入运行根目录的 `bench-batches/<id>.json`, 延续原批次身份和字段 |
+| 单元测试 | [题库模型](../tests/unit_tests/domain/test_benchmark.py)、[加载与防泄漏](../tests/unit_tests/infrastructure/test_benchmark_dataset.py)、[独立评测服务](../tests/unit_tests/workflows/test_benchmark_service.py)、[Web 适配](../tests/unit_tests/test_web_bench.py) | 覆盖题目边界、并发评分、证据更新、历史报告、失败恢复与实际 Jobs 提交 |
+
+Web 调用评测服务, 并通过 Jobs 提交工作流及读取状态。批次写盘未收到派发回执时, 服务按固定派发标识从 Jobs 查回原工作流。停止批次先保存查回的任务和待取消记录, 再停止执行。服务重启后继续处理待取消记录及未停止批次的排队题。若任务仍由原服务派出的进程执行且当前服务无法控制它, 批次保持「正在停止」直至进程结束或取消完成。
+
+新批次在创建时按所选题目保存主参考 PNG、关键帧和探针图的实际 SHA-256, 包括清单中省略摘要的图片。派发使用已核对的主参考字节。人工查看本批次的图像时按实际响应字节校验, 正式判分前再核对本题全部素材。缺少题库或素材时仍可查看已有批次, 等对应素材恢复后再判分。批次进度轮询读取题库清单和工作流状态。
+
+批次列表响应的 `report` 字段包含有效成绩汇总和能力矩阵。工作台调用 `GET /api/bench/batches/<id>/compare/<baseline>` 对比同题库版本的批次。新批次只对比两个有效成绩均使用相同实际媒体的题目, 并列出共同题中素材有差异的题号。旧批次保留已有成绩和旧批次之间的题库指纹、工作流修订对比, 记录缺失的媒体摘要保持为空。旧批次与已固定素材的新批次没有共同的素材验证依据, 工作台会说明两者无法比较。
+
+[生成优化器成对基准](../scripts/benchmark_generation_optimizer.py)是另一个研发入口, 使用同一规划包、选中方案、参考图、尺寸、时刻和预算, 分别调用真实生成工作流并记录实际采用候选的 ROI 误差、耗时与已返回的模型用量。该脚本的输出独立于工作台的人工成绩。
 
 ## 核心设计约定与程序级护栏
 

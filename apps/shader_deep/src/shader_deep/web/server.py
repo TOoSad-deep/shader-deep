@@ -227,6 +227,14 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(200, self.server.bench.catalog())
             case ["batches"]:
                 self._json(200, self.server.bench.batches())
+            case ["batches", identity, "compare", baseline]:
+                self._json(200, self.server.bench.compare(identity, baseline))
+            case ["batches", identity, "reference", task]:
+                self._send(200, self.server.bench.batch_reference(identity, task), "image/png")
+            case ["batches", identity, "reference", task, index] if index.isdecimal():
+                self._send(200, self.server.bench.batch_reference(identity, task, int(index)), "image/png")
+            case ["batches", identity, "reference", task, "probe", index] if index.isdecimal():
+                self._send(200, self.server.bench.batch_probe(identity, task, int(index)), "image/png")
             case ["reference", task]:
                 self._send(200, self.server.bench.reference(task), "image/png")
             case ["reference", task, index] if index.isdecimal():

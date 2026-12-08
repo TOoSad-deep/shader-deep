@@ -250,6 +250,13 @@ class Job:
         self.save_exit(code)
         return self._status(code, self.details() if code is not None and not self.cancelled else {})
 
+    def status_details(self) -> tuple[str, dict[str, JsonValue]]:
+        """从一次制品读取返回任务状态和版本, 供工作台和评测登记."""
+        code = self.process.poll()
+        self.save_exit(code)
+        details = self.details()
+        return self._status(code, details), details
+
     def _status(self, code: int | None, details: dict[str, JsonValue]) -> str:
         if self.cancelled:
             return "cancelled"

@@ -2,10 +2,13 @@ from __future__ import annotations
 
 import hashlib
 import json
+import signal
 import tempfile
 import threading
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
+from typing import TYPE_CHECKING
 from unittest.mock import Mock, patch
 from uuid import uuid4
 
@@ -13,7 +16,11 @@ from PIL import Image
 
 from shader_deep.web.bench import Bench
 from shader_deep.web.jobs import ArchivedProcess, Job, Jobs, Submission
+from shader_deep.web.server import Handler
 from tests.unit_tests.infrastructure.test_benchmark_dataset import _build_temp_dataset
+
+if TYPE_CHECKING:
+    from shader_deep.domain.benchmark_batch import BenchmarkBatch
 
 
 class WebBenchTests(unittest.TestCase):
@@ -98,6 +105,41 @@ class WebBenchTests(unittest.TestCase):
             self.bench.close()
             launch.assert_not_called()
 
+    def test_stop_finds_running_job_after_batch_dispatch_receipt_fails_to_save(self) -> None:
+        interrupted = threading.Event()
+        store = self.bench._service.store
+        original_save = store.save
+        process = Mock(pid=1234)
+        process.poll.return_value = None
+
+        def save(batch: BenchmarkBatch) -> None:
+            if batch.items[0].status == "submitted" and not batch.stopped:
+                interrupted.set()
+                msg = "派发回执写盘失败"
+                raise OSError(msg)
+            original_save(batch)
+
+        def terminate(_pid: int, _signal: int) -> None:
+            process.poll.return_value = -int(signal.SIGTERM)
+
+        with (
+            patch.object(store, "save", side_effect=save),
+            patch("shader_deep.web.jobs._launch", return_value=process) as launch,
+            patch("shader_deep.web.jobs.os.killpg", side_effect=terminate) as kill,
+            self.assertLogs("shader_deep.workflows.benchmark.service", "ERROR"),
+        ):
+            queued = self.bench.start(json.dumps(self.request).encode())
+            self.assertTrue(interrupted.wait(5))
+            before = self.bench.batches()[0]["items"][0]
+            self.assertEqual((before["status"], before["job_id"]), ("queued", None))
+            [identity] = self.jobs.items
+            stopped = self.bench.stop(queued["id"])
+            stored = json.loads((store.directory / f"{queued['id']}.json").read_bytes())
+            self.assertEqual((stopped["items"][0]["status"], stored["items"][0]["job_id"]), ("cancelled", identity))
+            self.assertTrue(self.jobs.items[identity].cancelled)
+            launch.assert_called_once()
+            kill.assert_called_once_with(process.pid, signal.SIGTERM)
+
     def test_queue_leaves_room_for_review_then_starts_next_task_after_gate(self) -> None:
         ids = ["T-C1-01", "T-02", "T-03", "T-04"]
         ready, fourth = threading.Event(), threading.Event()
@@ -133,9 +175,31 @@ class WebBenchTests(unittest.TestCase):
         tasks = json.loads(task_file.read_bytes())
         tasks["tasks"][0]["acceptance"]["focus"] = "改变了评分标准"
         task_file.write_text(json.dumps(tasks))
+        self.assertFalse(self.bench.batches()[0]["items"][0]["can_grade"])
         grade = {"task_id": "T-C1-01", "verdict": "pass", "note": "与原版本的要求比对"}
         with self.assertRaisesRegex(ValueError, "评分标准已变化"):
             self.bench.grade(batch["id"], json.dumps(grade).encode())
+
+    def test_batch_reports_expose_live_comparison_via_get_route(self) -> None:
+        outcomes = []
+        with patch("shader_deep.web.jobs._launch", side_effect=self.launch):
+            for verdict in ("fail", "pass"):
+                self.submitted.clear()
+                request = {**self.request, "request_id": str(uuid4())}
+                batch = self.bench.start(json.dumps(request).encode())
+                self.assertTrue(self.submitted.wait(5))
+                grade = {"task_id": "T-C1-01", "verdict": verdict, "note": "核对当前受阻记录"}
+                outcomes.append(self.bench.grade(batch["id"], json.dumps(grade).encode()))
+        previous, current = outcomes
+        handler = Handler.__new__(Handler)
+        handler.server = SimpleNamespace(bench=self.bench)
+        with patch.object(handler, "_json") as send:
+            handler._bench_get(["batches", current["id"], "compare", previous["id"]])
+        send.assert_called_once_with(200, {"total": 1, "improved": 1, "regressed": 0})
+        with patch.object(handler, "_send") as send_media:
+            handler._bench_get(["batches", current["id"], "reference", "T-C1-01"])
+        send_media.assert_called_once_with(200, self.bench.reference("T-C1-01"), "image/png")
+        self.assertEqual(current["report"]["matrix"]["C1:S1"], {"passed": 1, "graded": 1, "stale": 0, "ungraded": 0, "total": 1})
 
     def test_gallery_and_media_validate_only_known_reference_bytes(self) -> None:
         catalog = self.bench.catalog()
