@@ -125,14 +125,15 @@ class RenderSession:
 
     def _pin_reference(self) -> None:
         target = self.state["targets"][self.state["tasks"][self.task_id].target_version]
-        if self.memory is not None:
+        if isinstance(self.inputs, CapturedPlanningInputs):
+            content = self.inputs.reference_bytes
+            self.reference_anchors = self.inputs.reference_anchors
+        elif self.memory is not None:
             content = self.memory.read_default(self.memory.reference).data
         else:
             content = (self.asset_root / target.reference_path).read_bytes()
         if self.options.optimize_parameters or self.scoped_choices:
             self.reference_png = content
-        if isinstance(self.inputs, CapturedPlanningInputs):
-            self.reference_anchors = self.inputs.reference_anchors
         if self.inputs is None:
             self.reference_copy = self.run_dir / "inputs" / "reference.png"
             self.reference_copy.parent.mkdir(parents=True, exist_ok=True)
@@ -145,6 +146,8 @@ class RenderSession:
             return comparison_frame(self.reference_png)
         if self.reference_copy is not None:
             return comparison_frame(self.reference_copy.read_bytes())
+        if isinstance(self.inputs, CapturedPlanningInputs):
+            return comparison_frame(self.inputs.reference_bytes)
         if self.inputs is not None:
             return comparison_frame(base64.b64decode(self.inputs.reference_url.partition(",")[2]))
         return None

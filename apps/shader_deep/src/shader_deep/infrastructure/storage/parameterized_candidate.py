@@ -67,7 +67,8 @@ def parse_candidate_parameters(
             raise ValueError(msg)
     specs = tuple(ParameterSpec.model_validate(spec) for spec in payload["parameter_specs"])
     render = payload["render"]
-    if expected_time is not None and render.get("time") != expected_time:
+    time = render.get("time")
+    if expected_time is not None and (type(time) not in (int, float) or time != expected_time):
         msg = "候选参数记录的实际时刻与指定帧不一致"
         raise ValueError(msg)
     values = render["uniforms"]
@@ -77,18 +78,21 @@ def parse_candidate_parameters(
     return CandidateParameters(specs=specs, uniforms=resolve_uniforms(specs, values))
 
 
-def read_candidate_parameters(record: Path, code: Path, preview: Path) -> CandidateParameters:
+def read_candidate_parameters(record: Path, code: Path, preview: Path, *, expected_time: float | None = None) -> CandidateParameters:
     """校验参数记录的制品身份后恢复生效参数."""
-    return parse_candidate_parameters(record.read_bytes(), code=code, glsl=code.read_bytes(), preview=preview, png=preview.read_bytes())
+    return parse_candidate_parameters(
+        record.read_bytes(), code=code, glsl=code.read_bytes(), preview=preview, png=preview.read_bytes(), expected_time=expected_time
+    )
 
 
-def read_baked_candidate(record: Path, code: Path, preview: Path) -> tuple[str, bytes]:
+def read_baked_candidate(record: Path, code: Path, preview: Path, *, expected_time: float | None = None) -> tuple[str, bytes]:
     """从同一对已校验的源码与预览字节恢复实际渲染的单文件版本.
 
     Args:
         record: 候选的外置参数记录.
         code: 本次渲染使用的参数化 GLSL.
         preview: 本次渲染导出的 PNG.
+        expected_time: 调用方已固定的实际帧时刻.
 
     Returns:
         以实际生效值烘焙的代码及其对应预览.
@@ -97,14 +101,14 @@ def read_baked_candidate(record: Path, code: Path, preview: Path) -> tuple[str, 
         ValueError: 制品名称、哈希、参数规格或赋值与渲染记录不符.
     """
     glsl, png = code.read_bytes(), preview.read_bytes()
-    params = parse_candidate_parameters(record.read_bytes(), code=code, glsl=glsl, preview=preview, png=png)
+    params = parse_candidate_parameters(record.read_bytes(), code=code, glsl=glsl, preview=preview, png=png, expected_time=expected_time)
     text = glsl.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
     return bake_uniforms(text, params.specs, params.uniforms), png
 
 
-def save_baked_candidate(record: Path, code: Path, preview: Path) -> Path:
+def save_baked_candidate(record: Path, code: Path, preview: Path, *, expected_time: float | None = None) -> Path:
     """从实际渲染记录生成单文件, 并保留参数化代码及记录."""
-    baked, _ = read_baked_candidate(record, code, preview)
+    baked, _ = read_baked_candidate(record, code, preview, expected_time=expected_time)
     path = record.with_name(f"{preview.stem}.baked.glsl")
     path.write_text(baked, encoding="utf-8")
     return path

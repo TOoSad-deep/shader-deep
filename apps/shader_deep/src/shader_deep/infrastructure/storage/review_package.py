@@ -501,7 +501,7 @@ def _effective_request(
 
 
 def capture_workflow_review_source(
-    reference_path: Path,
+    reference_path: Path | bytes,
     rendered_path: Path,
     directory: Path,
     criteria: BoundReviewCriteria,
@@ -512,7 +512,7 @@ def capture_workflow_review_source(
     """保留实际审批版本, 仅溯源、扩大视图或从同坐标画布补采.
 
     Args:
-        reference_path: 固定参考 PNG 文件.
+        reference_path: 固定参考 PNG 文件或已捕获字节.
         rendered_path: 实际候选 PNG 文件.
         directory: 新运行目录.
         criteria: 门禁 A 审批后的冻结标准.
@@ -543,14 +543,19 @@ def _save_capture(directory: Path, contents: dict[str, bytes]) -> CapturedReview
     return source
 
 
-def _capture_contents(reference: Path, rendered: Path, criteria: BoundReviewCriteria, rule: str, profile: str) -> dict[str, bytes]:
+def _capture_contents(reference: Path | bytes, rendered: Path, criteria: BoundReviewCriteria, rule: str, profile: str) -> dict[str, bytes]:
     try:
-        images = {"reference.png": _read_file(reference, MAX_IMAGE_BYTES), "rendered.png": _read_file(rendered, MAX_IMAGE_BYTES)}
+        reference_png = reference if isinstance(reference, bytes) else _read_file(reference, MAX_IMAGE_BYTES)
+        rendered_png = _read_file(rendered, MAX_IMAGE_BYTES)
     except OSError as error:
         msg = f"无法读取评审输入 PNG: {error}"
         raise ValueError(msg) from error
+    if len(reference_png) > MAX_IMAGE_BYTES:
+        msg = "评审文件超过容量限制: reference.png"
+        raise ValueError(msg)
     return {
-        **images,
+        "reference.png": reference_png,
+        "rendered.png": rendered_png,
         **_criteria_contents(criteria),
         "rules/SKILL.md": rule.encode("utf-8"),
         "rules/profile.md": profile.encode("utf-8"),

@@ -180,7 +180,7 @@ def run_review(
 
 
 def run_workflow_review(
-    reference_path: Path,
+    reference_path: Path | bytes,
     rendered_path: Path,
     criteria: BoundReviewCriteria,
     *,
@@ -196,7 +196,7 @@ def run_workflow_review(
     """执行门禁 A 已冻结的工作流 V2 盲评, 按需装配采样与角色栏.
 
     Args:
-        reference_path: 本轮相同坐标系中的固定参考 PNG.
+        reference_path: 本轮相同坐标系中的固定参考 PNG 路径或已捕获字节.
         rendered_path: 候选的渲染 PNG.
         criteria: 人工批准并冻结的 V2 标准.
         options: 评审运行预算、传输配置和输出父目录.

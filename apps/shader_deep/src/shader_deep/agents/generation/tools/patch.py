@@ -38,7 +38,11 @@ def _baseline(session: RenderSession, baseline_id: str) -> tuple[str, Path, Cand
         raise ValueError(msg)
     base_code, base_png = Path(baseline.code_path), Path(baseline.preview_path)
     source = session.memory.verified_code(baseline_id) if session.memory else base_code.read_text(encoding="utf-8")
-    params = read_candidate_parameters(Path(baseline.render_record_path), base_code, base_png) if baseline.render_record_path else None
+    params = (
+        read_candidate_parameters(Path(baseline.render_record_path), base_code, base_png, expected_time=session.options.time)
+        if baseline.render_record_path
+        else None
+    )
     return source, base_png, params
 
 

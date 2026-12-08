@@ -207,9 +207,7 @@ def _preview_bytes(path: str | None, root: Path) -> bytes | None:
     return source.read_bytes()
 
 
-def _capture_baseline(baseline: CandidateRecord | None, directory: Path, root: Path) -> CapturedBaseline | None:
-    if baseline is None:
-        return None
+def _capture_baseline(baseline: CandidateRecord, directory: Path, root: Path, *, preview_name: str = "baseline.png") -> CapturedBaseline:
     code_path = root / baseline.code_path
     code = code_path.read_bytes()
     preview = _preview_bytes(baseline.preview_path, root)
@@ -222,15 +220,17 @@ def _capture_baseline(baseline: CandidateRecord | None, directory: Path, root: P
         record = (root / baseline.render_record_path).read_bytes()
         parse_candidate_parameters(record, code=code_path, glsl=code, preview=root / baseline.preview_path, png=preview)
         settings = record.decode("utf-8")
-    return _write_baseline(baseline.id, code, preview, directory, settings=settings)
+    return _write_baseline(baseline.id, code, preview, directory, settings=settings, preview_name=preview_name)
 
 
-def _write_baseline(candidate_id: str, code: bytes, preview: bytes | None, directory: Path, *, settings: str | None = None) -> CapturedBaseline:
+def _write_baseline(
+    candidate_id: str, code: bytes, preview: bytes | None, directory: Path, *, settings: str | None = None, preview_name: str = "baseline.png"
+) -> CapturedBaseline:
     text = code.decode("utf-8")
     directory.mkdir(parents=True)
     code_path = directory / "baseline.glsl"
     code_path.write_bytes(code)
-    preview_path = directory / "baseline.png" if preview is not None else None
+    preview_path = directory / preview_name if preview is not None else None
     if preview_path is not None and preview is not None:
         preview_path.write_bytes(preview)
     record_path, record = _write_baseline_render(directory, code_path, preview_path, settings)
@@ -325,7 +325,7 @@ def capture_generation_inputs(
     reference = contents["reference.png"]
     width, height = _reference_size(reference)
     root = (asset_root if asset_root is not None else Path.cwd()).resolve()
-    captured = _capture_baseline(baseline, (run_dir / "inputs" / "baseline").resolve(), root)
+    captured = _capture_baseline(baseline, (run_dir / "inputs" / "baseline").resolve(), root) if baseline is not None else None
     files = [str(report_path / name) for name in contents]
     if captured is not None:
         files.extend(path for path in (captured.code_path, captured.preview_path, captured.render_record_path) if path is not None)

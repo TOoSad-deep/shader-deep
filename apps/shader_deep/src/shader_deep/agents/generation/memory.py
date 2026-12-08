@@ -412,8 +412,10 @@ class GenerationMemory:
         self.read_count = 0
 
     def verified_code(self, candidate_id: str) -> str:
-        """交付前按材料身份校验所选源码与完整预览."""
+        """使用前按材料身份校验所选源码、完整预览与实际参数."""
         material = self.candidates[candidate_id]
         if material.preview is not None:
             self.read_default(material.preview)
+        if material.render_record is not None:
+            self.read_default(material.render_record)
         return self.read_default(material.code).text or ""

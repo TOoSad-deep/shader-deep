@@ -51,7 +51,9 @@ def select_candidate(session: RenderSession, candidate_id: str, assessment: str,
         session.memory.verified_code(candidate_id)
     candidate = session.state["candidates"][candidate_id]
     if candidate.render_record_path is not None and candidate.preview_path is not None:
-        session.baked_code_path = save_baked_candidate(Path(candidate.render_record_path), Path(candidate.code_path), Path(candidate.preview_path))
+        session.baked_code_path = save_baked_candidate(
+            Path(candidate.render_record_path), Path(candidate.code_path), Path(candidate.preview_path), expected_time=session.options.time
+        )
     limitations = session.inherited_limitations
     if remaining_targets:
         limitations = (*limitations, "生成自检仍待改善: " + ", ".join(remaining_targets))

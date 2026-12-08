@@ -124,6 +124,7 @@ def _metadata(
             settings = inputs.revision.parameterized_render
             payload["approved_revision"] = {
                 "guidance": inputs.revision.guidance,
+                "baseline_candidate_id": inputs.revision.candidate_id,
                 "baseline_glsl": inputs.revision.code,
                 "parameterized_render": json.loads(settings) if settings is not None else None,
             }
