@@ -19,6 +19,7 @@ from PIL import Image, UnidentifiedImageError
 from pydantic import Field, JsonValue
 
 from shader_deep.domain.review_actions import ReviewActionSummary, summarize_review_actions
+from shader_deep.domain.review_assessment import ReviewAssessment, summarize_assessment
 from shader_deep.domain.review_coverage import validate_coverage
 from shader_deep.domain.review_items import CheckAnswer, summarize_checks, validate_check_revisions
 from shader_deep.domain.visual_review import (
@@ -146,6 +147,11 @@ class ReviewPackage:
     manifest: ReviewManifest
     source: CapturedReviewSource
     report: ReviewReport
+
+    @property
+    def assessment_summary(self) -> ReviewAssessment:
+        """从已验证必查项和覆盖证据派生视觉判断, 不写入正式包."""
+        return summarize_assessment(self.source.criteria, self.report.submission, self.report.check_answers, self.source.coverage)
 
     @property
     def evidence_gaps(self) -> dict[str, EvidenceGap]:

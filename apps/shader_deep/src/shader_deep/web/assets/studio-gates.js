@@ -105,7 +105,7 @@
     const panel = host.querySelector("#workflow-panel");
     const $ = id => host.querySelector("#" + id);
     let shownGate = "", gateSubmitting = false, recommendedEvidence = false, needsObservationIds = false, numericReroute = false;
-    let shownEvidence = "", shownGateView = "", currentDiagnosis;
+    let evidenceRequest = 0, shownGateView = "", currentDiagnosis;
     function option(value, text) { const node = document.createElement("option"); node.value = value; node.textContent = text; return node; }
     function syncOptions(id, entries) {
       const element = $(id), previous = element.value;
@@ -284,19 +284,46 @@
     function syncReasonRequirement(job) {
       const action = $("gate-action").value;
       const redraft = job?.status === "gate_a" && action === "retry_criteria" && Boolean(job.details.criteria_path);
-      const current = job?.details.current_candidate;
-      const override = action === "accept" && current?.verdict && current.id === options.getViewedId() &&
-        (current.verdict !== "no_major_issue_observed" || current.regressions?.length);
+      const acceptance = job?.workflow?.acceptance;
+      const override = action === "accept" && acceptance?.reason_required && acceptance.candidate_id === options.getViewedId();
       $("gate-reason").required = Boolean(redraft || override);
       $("gate-reason-label").textContent = redraft ? "重拟原因（必填）" : override ? "保留评审问题仍决定接受的原因（必填）" : "备注";
     }
     function element(tag,text) { const node = document.createElement(tag); node.textContent = text; return node; }
     function regionText(r) { return r ? `(${r.left}, ${r.top})–(${r.right}, ${r.bottom})` : ""; }
+    async function candidateAssessment(job,candidate) {
+      if (!candidate?.id) return null;
+      try {
+        const response = await fetch(`/api/jobs/${encodeURIComponent(job.id)}/candidates/${encodeURIComponent(candidate.id)}/assessment`);
+        return response.ok ? await response.json() : null;
+      } catch { return null; }
+    }
+    function renderAssessment(assessment,hadCandidate) {
+      const box = document.createElement("div");
+      box.id = "gate-assessment";
+      const status = {
+        all_checks_match: "冻结检查项全部匹配",
+        differences_observed: "评审发现差异",
+        unassessed: "有冻结检查项尚未评估",
+        unknown: "评审依据未知",
+      };
+      box.append(element("h3",status[assessment?.status] || status.unknown));
+      if (!assessment && hadCandidate) box.append(element("p","评审依据读取失败，刷新页面后可重试。"));
+      for (const [severity,label] of [["major","重大问题"],["minor","轻微差异"]]) {
+        const issues = (assessment?.differences || []).filter(row => row.severity === severity);
+        if (issues.length) box.append(element("h4",label),...issues.map(row => element("p",
+          [row.source_ref || row.dimension, row.check, row.region, `${row.reference_observation} → ${row.rendered_observation}`, row.impact].filter(Boolean).join(" · "))));
+      }
+      const unassessed = assessment?.unassessed || [];
+      if (unassessed.length) box.append(element("h4","待补证项"),...unassessed.map(row => element("p",
+        `${row.dimension} · ${row.subject} · ${row.reason}`)));
+      const unknown = assessment?.unknown_checks || [];
+      if (unknown.length) box.append(element("h4","缺少逐项记录"),...unknown.map(row => element("p",`${row.dimension} · ${row.check}`)));
+      return box;
+    }
     async function gateEvidence(job,candidate,key) {
       const box = $("gate-evidence");
-      const identity = `${key}-${candidate?.id || ""}`;
-      if (shownEvidence === identity) return;
-      shownEvidence = identity;
+      const request = ++evidenceRequest;
       box.replaceChildren();
       const folder = job.details.observation_path;
       const load = async (path) => {
@@ -315,15 +342,10 @@
           const anchors = manifest?.reference_measurements || [];
           if (anchors.length) nodes.push(element("h3","参考图测量"), ...anchors.map(row => element("p",
             `${row.id} · ${row.question} · ${regionText(row.region)}${row.mean_rgb ? ` · RGB ${row.mean_rgb.map(n => n.toFixed(1)).join(", ")} · 亮度 ${row.mean_luma.toFixed(1)}` : " · 裁图"}`)));
-        } else if (candidate?.review_path) {
-          const report = await load(`${candidate.review_path}/review.json`);
-          const major = (report?.submission?.issues || []).filter(row => row.severity === "major");
-          if (major.length) nodes.push(element("h3","重大问题"),...major.map(row => element("p",
-            `${row.source_ref || row.dimension} · ${row.region} · ${row.reference_observation} → ${row.rendered_observation} · ${row.impact}`)));
-          const unassessed = report?.submission?.unassessed || [];
-          if (unassessed.length) nodes.push(element("h3","待补证项"),...unassessed.map(row => element("p",
-            `${row.dimension} · ${row.subject} · ${row.reason}`)));
-          const samples = report?.evidence?.samples || [];
+        } else if (job.status === "gate_b") {
+          const assessment = await candidateAssessment(job,candidate);
+          nodes.push(renderAssessment(assessment,Boolean(candidate?.id)));
+          const samples = assessment?.samples || [];
           if (samples.length) nodes.push(element("h3","参考 → 候选像素测量"),...samples.map(row => {
             const a = row.reference, b = row.rendered;
             const delta = b.mean_luma - a.mean_luma;
@@ -331,7 +353,7 @@
           }));
         }
       } catch { nodes.push(element("p","材料读取失败，请查看本轮制品。")); }
-      if (shownGate === key && shownEvidence === identity) box.replaceChildren(...nodes);
+      if (shownGate === key && request === evidenceRequest) box.replaceChildren(...nodes);
     }
     async function showComparison(job,key) {
       const box = $("gate-comparison"); box.replaceChildren();
@@ -421,7 +443,7 @@
       const blockedDraft = phase === "blocked" && criteriaRetry;
       $("workflow-panel").hidden = job.mode !== "workflow" || (!["gate_a","gate_b"].includes(phase) && !blockedDraft);
       if ($("workflow-panel").hidden) { if (job.mode !== "workflow" || phase !== "running") shownGate = shownGateView = ""; return; }
-      const state = job.details, current = state.current_candidate;
+      const state = job.details, current = state.current_candidate, acceptance = job.workflow?.acceptance;
       updateSubmit(job);
       const budgetOnly = phase === "gate_b" ? job.workflow.review_only_gate : job.workflow.comparison_only_gate;
       const key = `${job.id}-${phase}-${state.revision}-${current?.id || ""}-${Boolean(criteriaRetry)}-${budgetOnly}`;
@@ -450,7 +472,7 @@
           ["archive","归档"],
         ]
         : [
-          ...(current?.verdict ? [["accept",current.scope === "local" ? "晋升局部片段" : "验收并交付"]] : []),
+          ...(acceptance ? [["accept",acceptance.effect === "promote_probe" ? "晋升局部片段" : "验收并交付"]] : []),
           ...(current && !current.review_path && !current.verdict ? [["retry_review","重新评审本轮候选（同一帧）"]] : []),
           ...(current?.review_path && !current.diagnosis_path && (current.major_issues?.length || current.remaining_issues?.length)
             ? [["retry_diagnosis","重试本轮归因（沿用已有评审）"]] : []),
@@ -490,12 +512,16 @@
     function workflowDecision(job) {
       const action = $("gate-action").value, decision = {action,expected_revision:job.details.revision};
       const candidate = job.details.current_candidate;
+      const acceptance = action === "accept" ? job.workflow?.acceptance : null;
+      if (action === "accept" && !acceptance) throw new Error("本轮候选无法接受，请刷新后核对评审。");
       if (["accept","revise","reroute","retry_review","retry_diagnosis"].includes(action)) {
-        if ((candidate?.id || "") !== options.getViewedId()) throw new Error("请切回本轮候选，或先回滚到正在查看的历史候选。");
-        if (candidate) decision.candidate_id = candidate.id;
+        const id = acceptance?.candidate_id ?? candidate?.id ?? "";
+        if (id !== options.getViewedId()) throw new Error("请切回本轮候选，或先回滚到正在查看的历史候选。");
+        if (id) decision.candidate_id = id;
       }
       const reason = $("gate-reason-field").hidden ? "" : $("gate-reason").value.trim();
       if (reason) decision.reason = reason;
+      if (acceptance?.reason_required && !reason) throw new Error("请填写保留评审问题仍决定接受的原因。");
       if (action === "retry_criteria" && job.details.criteria_path && !reason) throw new Error("请填写重新草拟的原因");
       if (job.status === "gate_a" && ["generate_scene","run_probe","compare_plans"].includes(action)) {
         decision.sketch_id = $("gate-sketch").value;
@@ -546,7 +572,7 @@
       }
       if (action === "accept") {
         if (!options.isShowing("reference",workflowFile(job,job.details.reference_path))) throw new Error("请等待所选任务的归档参考图加载完成。");
-        if (!candidate || !options.isShowing("preview",workflowFile(job,candidate.preview_path))) {
+        if (candidate?.id !== acceptance?.candidate_id || !options.isShowing("preview",workflowFile(job,candidate?.preview_path))) {
           throw new Error("请切回本轮候选并等待预览加载完成。");
         }
       }

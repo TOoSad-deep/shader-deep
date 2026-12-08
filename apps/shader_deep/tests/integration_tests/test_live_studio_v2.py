@@ -7,6 +7,7 @@ import subprocess
 import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from functools import partial
 from io import BytesIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -26,11 +27,12 @@ from tests.unit_tests.test_web import png_bytes
 WAIT_FOR_CLI = 60_000
 
 
-def _local_workflow(root: Path, args: list[str]) -> subprocess.Popen[bytes]:
+def _local_workflow(root: Path, args: list[str], *, variant: str | None = None) -> subprocess.Popen[bytes]:
     if args[3] not in {"shader_deep.cli.generation", "shader_deep.cli.planning", "shader_deep.cli.workflow", "shader_deep.cli.review"}:
         msg = f"未配置本地模型替身的命令: {args[3]}"
         raise ValueError(msg)
-    return _launch(root, [sys.executable, "-u", "-m", "tests.integration_tests._studio_model", *args[3:]])
+    model_args = [variant] if variant else []
+    return _launch(root, [sys.executable, "-u", "-m", "tests.integration_tests._studio_model", *model_args, *args[3:]])
 
 
 def _rerender(code: str, size: tuple[int, int], time: float) -> bytes:
@@ -75,10 +77,7 @@ class LiveStudioTests(TestCase):
         return sent.value.request.post_data_json
 
     def branch_workflow(self, variant: str, *, scene_attempts: int | None = None) -> str:
-        def launch(root: Path, args: list[str]) -> subprocess.Popen[bytes]:
-            return _launch(root, [sys.executable, "-u", "-m", "tests.integration_tests._studio_model", variant, *args[3:]])
-
-        self.enterContext(patch("shader_deep.web.jobs._launch", side_effect=launch))
+        self.enterContext(patch("shader_deep.web.jobs._launch", side_effect=partial(_local_workflow, variant=variant)))
         self.open_workflow("从网页核验候选交付")
         if scene_attempts is not None:
             self.page.locator("#nr-fields details summary").click()
@@ -257,7 +256,20 @@ class LiveStudioTests(TestCase):
                     self.assertEqual(job.request.prompt, expected)
                     self.assertEqual((job.root / "reference.png").read_bytes(), png_bytes())
 
+    def assert_minor_review_allows_acceptance_without_reason(self, identity: str, candidate_id: str) -> None:
+        response = self.page.request.get(f"{self.server.origin}/api/jobs/{identity}/candidates/{candidate_id}/assessment")
+        self.assertTrue(response.ok, response.text())
+        assessment = response.json()
+        self.assertEqual(assessment["status"], "differences_observed")
+        self.assertEqual([row["severity"] for row in assessment["differences"]], ["minor"])
+        panel = self.page.locator("#gate-assessment")
+        expect(panel).to_contain_text("轻微色相差异")
+        expect(panel).to_be_visible()
+        expect(panel).not_to_contain_text("全部匹配")
+        expect(self.page.locator("#gate-reason")).not_to_have_attribute("required", "")
+
     def test_upload_retry_then_approve_and_download(self) -> None:
+        self.enterContext(patch("shader_deep.web.jobs._launch", side_effect=partial(_local_workflow, variant="--minor-review")))
         self.open_workflow("验证上传的紫色参考图")
         with (
             patch("shader_deep.web.jobs._launch", side_effect=OSError("fixture")),
@@ -284,7 +296,9 @@ class LiveStudioTests(TestCase):
         job.process.wait(timeout=60)
         self.assertEqual(job.status(), "gate_b", job.snapshot()["log"])
         expect(self.page.locator("#gate-action option[value=accept]")).to_be_attached(timeout=WAIT_FOR_CLI)
+        self.assert_minor_review_allows_acceptance_without_reason(identity, job.details()["current_candidate"]["id"])
         accepted = self.submit_decision("accept", identity)
+        self.assertNotIn("reason", accepted)
         self.assertGreater(accepted["expected_revision"], approved["expected_revision"])
         expect(self.page.locator("#studio-run-status")).to_contain_text("完成", timeout=WAIT_FOR_CLI)
         self.page.reload()
@@ -297,7 +311,10 @@ class LiveStudioTests(TestCase):
         delivery = run / state["delivery_path"] / "preview.png"
         with self.page.expect_download() as downloaded:
             self.page.locator(f'#studio-delivery a[download][href="{job.url(delivery)}"]').click()
-        self.assertEqual(downloaded.value.path().read_bytes(), (run / candidates[-1]["preview_path"]).read_bytes())
+        preview = downloaded.value.path()
+        self.assertEqual(preview.read_bytes(), (run / candidates[-1]["preview_path"]).read_bytes())
+        with Image.open(preview) as image:
+            self.assertEqual(image.convert("RGB").getpixel((4, 4)), (128, 0, 134))
 
     def test_import_continue_from_observation_and_restore_selected_job(self) -> None:
         material = Path(self.enterContext(TemporaryDirectory()))

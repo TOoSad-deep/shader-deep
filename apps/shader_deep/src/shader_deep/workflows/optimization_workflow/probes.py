@@ -11,6 +11,7 @@ from shader_deep.domain.visual_review import BoundReviewCriteria, PixelRegion
 from shader_deep.infrastructure.storage.generation_planning_inputs import bind_probe_dependencies, can_reuse_probe
 from shader_deep.infrastructure.storage.parameterized_candidate import read_candidate_parameters
 from shader_deep.infrastructure.storage.planning_package import read_planning_package
+from shader_deep.workflows.optimization_workflow.acceptance import probe_review_passes
 from shader_deep.workflows.optimization_workflow.candidates import _material, _require_review
 from shader_deep.workflows.optimization_workflow.contracts import VerifiedProbe
 from shader_deep.workflows.optimization_workflow.stages import _read_frozen
@@ -129,7 +130,7 @@ def _require_probe_frame(context: _Context, candidate: WorkflowCandidate) -> Non
 
 def _remember_probe(context: _Context, candidate: WorkflowCandidate) -> None:
     probe = candidate.probe
-    if probe is None or candidate.review_sha256 is None or candidate.verdict != "no_major_issue_observed" or candidate.regressions:
+    if probe is None or not probe_review_passes(candidate):
         msg = "Only a passing, reviewed local candidate can be promoted"
         raise ValueError(msg)
     _require_probe_frame(context, candidate)

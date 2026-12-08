@@ -10,7 +10,6 @@ from typing import TYPE_CHECKING
 from shader_deep.agents.generation.options import WORKFLOW_SCENE_ATTEMPTS
 from shader_deep.domain.generation_comparison import GenerationPlan
 from shader_deep.domain.scene_planning import ObservationRevisionRequest, effective_planning_sketch
-from shader_deep.domain.shader_parameters import bake_uniforms
 from shader_deep.domain.visual_review import PixelRegion
 from shader_deep.infrastructure.llm.budget import DEFAULT_OUTPUT_BUDGET
 from shader_deep.infrastructure.storage.artifacts import create_run_directory
@@ -21,6 +20,7 @@ from shader_deep.infrastructure.storage.snapshots import write_snapshot
 from shader_deep.infrastructure.storage.vista import publish_image
 from shader_deep.optimization.records import selected_optimization
 from shader_deep.workflows.generation_from_planning import run_generation_from_planning
+from shader_deep.workflows.optimization_workflow.acceptance import require_acceptance
 from shader_deep.workflows.optimization_workflow.candidates import (
     _candidate,
     _diagnose,
@@ -34,6 +34,7 @@ from shader_deep.workflows.optimization_workflow.candidates import (
 )
 from shader_deep.workflows.optimization_workflow.comparison import _MIN_COMPARISON_CALLS, _compare
 from shader_deep.workflows.optimization_workflow.contracts import GateADecision, GateBDecision, WorkflowState
+from shader_deep.workflows.optimization_workflow.delivery import _delivery_exists, _publish_delivery
 from shader_deep.workflows.optimization_workflow.history import archive_generation
 from shader_deep.workflows.optimization_workflow.probes import _gate_probes, _probe, _remember_probe, _snippets
 from shader_deep.workflows.optimization_workflow.revisions import (
@@ -522,23 +523,28 @@ def _accept(context: _Context, candidate: WorkflowCandidate | None, reason: str 
     if candidate is None:
         msg = "No rendered candidate can be accepted"
         raise ValueError(msg)
-    if candidate.verdict is None or ((candidate.verdict != "no_major_issue_observed" or candidate.regressions) and reason is None):
-        msg = "Acceptance requires a formal review and a written reason if findings or regressions remain"
-        raise ValueError(msg)
-    if candidate.probe is not None:
-        _require_batch_frame(context, candidate.time)
-        _remember_probe(context, candidate)
-        if context.state.queued_probes:
-            following, *remaining = context.state.queued_probes
-            context.update(queued_probes=tuple(remaining), probe_batch_time=candidate.time)
-            _generate(context, following)
-        elif candidate.probe.context_mode == "scene_baseline_patch":
-            _promote_patch(context, candidate)
-        else:
-            _generate(context, time=candidate.time)
-        return context.state
-    _require_review(context, candidate)
-    return _deliver(context, candidate, reason)
+    option = require_acceptance(candidate, reason)
+    if option.effect == "deliver_scene":
+        destination = _publish_delivery(context, candidate, reason)
+        return context.update(
+            phase="completed",
+            current_candidate=candidate,
+            best_candidate=candidate,
+            manual_best_candidate_id=candidate.id,
+            delivery_path=_relative(context.directory, destination),
+            reason=reason,
+        )
+    _require_batch_frame(context, candidate.time)
+    _remember_probe(context, candidate)
+    if context.state.queued_probes:
+        following, *remaining = context.state.queued_probes
+        context.update(queued_probes=tuple(remaining), probe_batch_time=candidate.time)
+        _generate(context, following)
+    elif candidate.probe is not None and candidate.probe.context_mode == "scene_baseline_patch":
+        _promote_patch(context, candidate)
+    else:
+        _generate(context, time=candidate.time)
+    return context.state
 
 
 def _require_batch_frame(context: _Context, time: float) -> None:
@@ -575,49 +581,6 @@ def _promote_patch(context: _Context, candidate: WorkflowCandidate) -> None:
     context.update(pending_probe=None, probe_batch_time=None, optimization=None)
     _save_candidate(context, scene)
     _evaluate(context, scene)
-
-
-def _deliver(context: _Context, candidate: WorkflowCandidate, reason: str | None) -> WorkflowState:
-    record = _material(context, candidate)
-    destination = context.directory / "delivery"
-    code, preview = context.asset(candidate.code_path), context.asset(candidate.preview_path)
-    source = code.read_text(encoding="utf-8")
-    values = {}
-    specs = ()
-    if record.render_record_path is not None:
-        parameter_record = Path(record.render_record_path)
-        parameters = read_candidate_parameters(parameter_record, code, preview)
-        values = parameters.uniforms
-        specs = parameters.specs
-    baked = bake_uniforms(source, specs, values)
-    destination.mkdir(exist_ok=True)
-    (destination / "shader.glsl").write_text(source, encoding="utf-8")
-    (destination / "preview.png").write_bytes(preview.read_bytes())
-    (destination / "shader.baked.glsl").write_text(baked, encoding="utf-8")
-    write_snapshot(destination / "uniforms.json", values)
-    write_snapshot(
-        destination / "acceptance.json",
-        {
-            "candidate_id": candidate.id,
-            "review_sha256": candidate.review_sha256,
-            "reason": reason,
-            "render": {
-                "shader": "shader.glsl",
-                "uniforms": "uniforms.json",
-                "width": context.state.width,
-                "height": context.state.height,
-                "time": candidate.time,
-            },
-        },
-    )
-    return context.update(
-        phase="completed",
-        current_candidate=candidate,
-        best_candidate=candidate,
-        manual_best_candidate_id=candidate.id,
-        delivery_path=_relative(context.directory, destination),
-        reason=reason,
-    )
 
 
 def _observation_request(context: _Context, decision: GateBDecision, proposal: RevisionProposal | None) -> ObservationRevisionRequest:
@@ -807,6 +770,9 @@ def _check_gate_a_budget(state: WorkflowState, decision: GateADecision) -> None:
 
 
 def _gate_context(state: WorkflowState, decision: GateADecision | GateBDecision, model: BaseChatModel | None = None) -> _Context:
+    if state.phase == "gate_b" and decision.action != "accept" and _delivery_exists(Path(state.directory)):
+        msg = "Delivery already exists; retry the original acceptance before making another decision"
+        raise ValueError(msg)
     context = _Context(state, model)
     context.reference()
     _trace(state, "gate_submitted", action=decision.action, decision=decision.model_dump(mode="json", exclude_none=True))

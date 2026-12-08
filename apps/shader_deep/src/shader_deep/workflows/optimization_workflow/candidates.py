@@ -16,7 +16,7 @@ from shader_deep.workflows.diagnosis import RevisionProposal, run_diagnosis
 from shader_deep.workflows.optimization_workflow.contracts import WorkflowCandidate
 from shader_deep.workflows.optimization_workflow.history import archive_render, diagnosis_history, verify_render
 from shader_deep.workflows.optimization_workflow.stages import _calls, _read_frozen
-from shader_deep.workflows.optimization_workflow.storage import _fingerprint, _relative
+from shader_deep.workflows.optimization_workflow.storage import _asset, _fingerprint, _relative
 from shader_deep.workflows.review import run_workflow_review
 from shader_deep.workflows.review.options import DEFAULT_REVIEW_CALLS
 
@@ -112,10 +112,69 @@ def _check_sidecar(context: _Context, relative: str | None, digest: str | None) 
     return path
 
 
+def _recorded_review(state: WorkflowState, candidate: WorkflowCandidate) -> ReviewPackage:
+    if candidate.review_path is None or candidate.review_sha256 is None:
+        msg = "Workflow candidate has no identified formal review"
+        raise ValueError(msg)
+    package = read_review_package(_asset(Path(state.directory), candidate.review_path))
+    if package.content_sha256 != candidate.review_sha256 or package.report.verdict != candidate.verdict:
+        msg = "Formal review no longer matches the candidate and its frozen criteria"
+        raise ValueError(msg)
+    return package
+
+
+def _review_scope_matches(bound: BoundReviewCriteria | None, candidate: WorkflowCandidate) -> bool:
+    return bound is not None and bound.criteria_sha256 == candidate.criteria_sha256 and bound.request.scope == candidate.scope
+
+
+def _review_origin_matches(source: ReviewSource, candidate: WorkflowCandidate) -> bool:
+    run_id = Path(candidate.run_path).name
+    if source.candidate_id == candidate.id:
+        return source.run_id in (None, run_id)
+    return source.candidate_id == candidate.native_id and source.run_id == run_id
+
+
+def _display_image_matches(directory: Path, relative: str, recorded_sha256: str, review_sha256: str) -> bool:
+    path = _asset(directory, relative)
+    return recorded_sha256 == review_sha256 and path.is_file() and _fingerprint(path) == recorded_sha256
+
+
+def read_candidate_review(state: WorkflowState, candidate: WorkflowCandidate) -> ReviewPackage:
+    """只读核对门禁候选与正式评审的冻结身份, 无需构造执行上下文.
+
+    Args:
+        state: 已读取的工作流快照.
+        candidate: 快照中要展示证据的候选.
+
+    Returns:
+        可用于展示观察、差异、未评项及像素测量的正式评审包.
+
+    Raises:
+        OSError: 正式评审文件无法读取.
+        ValueError: 正式评审或候选与快照所记录的身份不一致.
+    """
+    if state.vista_history_record is not None and candidate not in state.candidates:
+        msg = "Workflow candidate differs from its registered history"
+        raise ValueError(msg)
+    package = _recorded_review(state, candidate)
+    bound = package.source.workflow_criteria
+    if bound is None and package.manifest.schema_version == "visual_review_v1":
+        bound = package.source.criteria
+    directory, images = Path(state.directory), package.manifest.files
+    if (
+        not _review_scope_matches(bound, candidate)
+        or not _review_origin_matches(package.source.request.source, candidate)
+        or not _display_image_matches(directory, candidate.preview_path, candidate.preview_sha256, images["rendered.png"])
+        or not _display_image_matches(directory, state.reference_path, state.reference_sha256, images["reference.png"])
+    ):
+        msg = "Formal review no longer matches the candidate and its frozen criteria"
+        raise ValueError(msg)
+    return package
+
+
 def _require_review(context: _Context, candidate: WorkflowCandidate) -> ReviewPackage:
     _material(context, candidate)
-    package = read_review_package(context.asset(candidate.review_path))
-    bound = package.source.workflow_criteria
+    package = _recorded_review(context.state, candidate)
     source = package.source.request.source
     content = dict(package.source.contents)
     if candidate.vista_review_record is not None and read_history_json(context.directory, candidate.vista_review_record) != package.report.model_dump(
@@ -129,11 +188,7 @@ def _require_review(context: _Context, candidate: WorkflowCandidate) -> ReviewPa
         msg = "Formal review differs from its immutable VISTA reference"
         raise ValueError(msg)
     if (
-        package.content_sha256 != candidate.review_sha256
-        or package.report.verdict != candidate.verdict
-        or bound is None
-        or bound.criteria_sha256 != candidate.criteria_sha256
-        or bound.request.scope != candidate.scope
+        not _review_scope_matches(package.source.workflow_criteria, candidate)
         or source is None
         or (source.candidate_id != candidate.id and (source.candidate_id != candidate.native_id or source.run_id != Path(candidate.run_path).name))
         or content.get("rendered.png") != context.asset(candidate.preview_path).read_bytes()

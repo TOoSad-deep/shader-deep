@@ -31,6 +31,7 @@ from shader_deep.infrastructure.storage.report_package import read_report_packag
 from shader_deep.infrastructure.storage.snapshots import write_snapshot
 from shader_deep.web.job_packages import OBSERVATION, PLANNING, PROMPT_LIMIT, import_package, package_summary, read_package_upload
 from shader_deep.workflows.optimization_workflow import GateADecision, GateBDecision, WorkflowState
+from shader_deep.workflows.optimization_workflow.acceptance import project_acceptance
 from shader_deep.workflows.optimization_workflow.stages import _criteria_retry_available
 from shader_deep.workflows.optimization_workflow.storage import WORKFLOW_FILE, _budget_gate_from_history
 
@@ -310,6 +311,8 @@ class Job:
                 details["sketches" if asset is not None else "criteria"] = artifact
         if state.get("phase") == "gate_b":
             details["parameter_names"] = _parameter_names(directory, state)
+            if code is not None and workflow is not None and (acceptance := project_acceptance(workflow.current_candidate)) is not None:
+                details["acceptance"] = acceptance.model_dump(mode="json")
         return details
 
     def report(self) -> Path | None:
@@ -349,10 +352,22 @@ class Job:
                 continue
         return options
 
+    def _downloadable(self, path: Path) -> Path | None:
+        if not path.is_file():
+            return None
+        resolved = path.resolve()
+        if not resolved.is_relative_to(self.root) or resolved.suffix not in SUFFIXES:
+            return None
+        # 交付暂存区可能留有中断时的半包; 列表与直接下载都只呈现发布后的文件.
+        for location in (path, resolved):
+            if not location.is_relative_to(self.root) or any(part.startswith(".delivery-") for part in location.relative_to(self.root).parts[:-1]):
+                return None
+        return resolved
+
     def file(self, relative: str) -> Path:
-        """限制下载范围, 阻止路径穿越及指向任务外的符号链接."""
-        path = (self.root / relative).resolve()
-        if not path.is_relative_to(self.root) or path.suffix not in SUFFIXES or not path.is_file():
+        """只允许下载本任务可见的制品, 并核对符号链接的实际位置."""
+        path = self._downloadable(self.root / relative)
+        if path is None:
             msg = "文件不存在或不属于本次任务"
             raise ValueError(msg)
         return path
@@ -385,7 +400,7 @@ class Job:
         files: list[JsonValue] = [
             {"name": path.relative_to(self.root).as_posix(), "url": self.url(path)}
             for path in sorted(self.root.rglob("*"))
-            if path.is_file() and path.suffix in SUFFIXES and path.resolve().is_relative_to(self.root)
+            if path.suffix in SUFFIXES and self._downloadable(path) is not None
         ]
         details, state = self._read_details(path, for_display=True)
         workflow = self._workflow_details(directory, details, state, code) if directory is not None else {}

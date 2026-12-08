@@ -136,6 +136,16 @@ class StudioFailureEvidenceTests(TestCase):
                 expect(self.page.locator(f'#gate-action option[value="{other}"]')).to_have_count(0 if limited else 1)
                 if limited:
                     self.assertEqual(menu.evaluate_all("items => items.map(item => item.value)"), [action, "archive"])
+                if limited and state.phase == "gate_b":
+                    response = self.page.request.get(self.origin + "/api/jobs/web-dispute/candidates/C1/assessment")
+                    self.assertTrue(response.ok, response.text())
+                    evidence = response.json()
+                    self.assertEqual(evidence["status"], "unknown")
+                    self.assertEqual(evidence["samples"], [])
+                    assessment = self.page.locator("#gate-assessment")
+                    expect(assessment).to_contain_text("评审依据未知")
+                    expect(assessment).to_be_visible()
+                    expect(assessment).not_to_contain_text("全部匹配")
 
     def test_unreadable_gate_remains_visible_without_enabling_submission(self) -> None:
         path = self.waiting / "workflow.json"

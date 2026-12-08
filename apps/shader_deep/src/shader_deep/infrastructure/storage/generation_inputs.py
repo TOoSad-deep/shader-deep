@@ -16,7 +16,7 @@ from pydantic import JsonValue, TypeAdapter
 from shader_deep.domain.five_libraries import object_index, parse_references
 from shader_deep.domain.generation import GenerationBinding
 from shader_deep.infrastructure.storage.observation_package import read_observation_package
-from shader_deep.infrastructure.storage.parameterized_candidate import _read_parameters
+from shader_deep.infrastructure.storage.parameterized_candidate import parse_candidate_parameters
 from shader_deep.infrastructure.storage.report_evidence import read_evidence
 from shader_deep.infrastructure.storage.report_package import (
     LIBRARIES,
@@ -220,7 +220,7 @@ def _capture_baseline(baseline: CandidateRecord | None, directory: Path, root: P
             msg = "参数化基线需要成功渲染的预览"
             raise ValueError(msg)
         record = (root / baseline.render_record_path).read_bytes()
-        _read_parameters(record, code_path, code, root / baseline.preview_path, preview)
+        parse_candidate_parameters(record, code=code_path, glsl=code, preview=root / baseline.preview_path, png=preview)
         settings = record.decode("utf-8")
     return _write_baseline(baseline.id, code, preview, directory, settings=settings)
 

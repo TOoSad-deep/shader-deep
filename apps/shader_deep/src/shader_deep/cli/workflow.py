@@ -5,16 +5,20 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from contextlib import suppress
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from shader_deep.domain.review_assessment import ReviewAssessment
 from shader_deep.infrastructure.storage.observation_package import read_observation_package
-from shader_deep.infrastructure.storage.review_package import read_review_package
 from shader_deep.workflows.optimization_workflow import GateADecision, GateBDecision, advance_workflow, read_workflow, start_workflow
+from shader_deep.workflows.optimization_workflow.acceptance import project_acceptance
+from shader_deep.workflows.optimization_workflow.candidates import read_candidate_review
 from shader_deep.workflows.optimization_workflow.storage import _asset, _budget_gate_from_history
 
 if TYPE_CHECKING:
     from shader_deep.workflows.optimization_workflow import WorkflowState
+    from shader_deep.workflows.optimization_workflow.contracts import WorkflowCandidate
 
 
 def _arguments() -> argparse.Namespace:
@@ -45,6 +49,25 @@ def _arguments() -> argparse.Namespace:
     return parser.parse_args()
 
 
+def _review_evidence(state: WorkflowState, candidate: WorkflowCandidate | None) -> dict[str, object]:
+    if candidate is None or not candidate.review_path:
+        return {"visual_assessment": ReviewAssessment().model_dump(mode="json")}
+    try:
+        package = read_candidate_review(state, candidate)
+    except (OSError, ValueError, TypeError, RuntimeError):
+        return {"visual_assessment": ReviewAssessment().model_dump(mode="json")}
+    report = package.report
+    return {
+        "visual_assessment": package.assessment_summary.model_dump(mode="json"),
+        "review_summary": report.action_summary.model_dump(mode="json"),
+        "pixel_measurements": [
+            {**row.model_dump(mode="json"), "luma_difference": row.rendered.mean_luma - row.reference.mean_luma} for row in report.evidence.samples
+        ]
+        if report.evidence is not None
+        else [],
+    }
+
+
 def _panel(state: WorkflowState) -> dict[str, object]:
     root = Path(state.directory)
     summary = dict(state.model_dump(mode="json", exclude={"candidates", "observation_versions", "attempts"}))
@@ -59,17 +82,14 @@ def _panel(state: WorkflowState) -> dict[str, object]:
             summary["criteria"] = json.loads(_asset(root, state.criteria_path).read_bytes())
         if state.comparison_path:
             summary["comparison"] = json.loads(_asset(root, state.comparison_path).read_bytes())
-    current = state.current_candidate
-    if current is not None and current.review_path and state.phase == "gate_b":
-        review = read_review_package(_asset(root, current.review_path)).report
-        summary["review_summary"] = review.action_summary.model_dump(mode="json")
-        summary["pixel_measurements"] = (
-            [{**row.model_dump(mode="json"), "luma_difference": row.rendered.mean_luma - row.reference.mean_luma} for row in review.evidence.samples]
-            if review.evidence is not None
-            else []
-        )
-        if current.diagnosis_path:
-            summary["diagnosis"] = json.loads(_asset(root, current.diagnosis_path).read_bytes())
+    if state.phase == "gate_b":
+        current = state.current_candidate
+        if (acceptance := project_acceptance(current)) is not None:
+            summary["acceptance"] = acceptance.model_dump(mode="json")
+        summary.update(_review_evidence(state, current))
+        if current is not None and current.review_path and current.diagnosis_path:
+            with suppress(OSError, ValueError, RuntimeError):
+                summary["diagnosis"] = json.loads(_asset(root, current.diagnosis_path).read_bytes())
     return summary
 
 

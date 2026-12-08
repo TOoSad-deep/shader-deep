@@ -84,6 +84,8 @@ Studio V2 工作台与评测队列通过任务子进程复用现有 CLI。自由
 | 规划固定观察、生成约束、计数与接受终态 | 规划工作流的 `PlanningSession` |
 | 评审固定标准、双图、调用计数与接受终态 | 评审工作流的 `ReviewSession` |
 | 评审六维状态一致性与总体结论 | `visual_review` 领域规则 |
+| Gate B 接受候选后的动作与理由要求 | 完整工作流解释当前候选的评审和回归; 工作台、CLI 和图入口使用同一裁定 |
+| 整图交付内容与任务完成 | 发布器核对正式候选并一次发布文件包; 工作流持锁登记采用决定和完成状态 |
 | 可编辑草稿字节、版本与修改前快照 | 文件存储的 JsonDraftStore，由观察和规划适配绑定领域诊断 |
 | 模型消息、skill 文件与摘要 | 各观察或规划角色的 SDK 图 |
 | 观察字段与归属/引用合法性 | scene_observations 领域规则 |
@@ -96,6 +98,7 @@ Studio V2 工作台与评测队列通过任务子进程复用现有 CLI。自由
 
 ## 当前说明与历史记录
 
+- [DDD 首批实施记录](work-items/ddd-baseline-and-acceptance.md)列出应用兼容基线、视觉证据与人工交付的写入边界, 以及本批验证范围。
 - [独立视觉评审设计](work-items/independent-visual-review-design-20261117.md)定义统一合同、三种层级模板与任务标准绑定, [评审指标准则](visual-review-rubric.md)定义视觉判断, [实施方案](work-items/independent-visual-review-implementation-20261117.md)维护开发与验证证据.
 - 模块 README 说明当前职责和修改入口。新五库语义见[轻量五库业务设计](work-items/five-library-planning-contract-20261111.md)，历史完整包见[旧数据设计](analysis-five-libraries.md)。实现状态通过源码与对应验证记录核对。
 - 核心公开分析/生成入口及合法五库读取保持. 旧四库执行、固定五库执行器和回放已删除; 保存着历史文件不代表支持续跑或自动转换.

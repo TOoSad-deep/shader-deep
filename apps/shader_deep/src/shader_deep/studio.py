@@ -14,6 +14,7 @@ from pydantic import Field, JsonValue
 from shader_deep.agents.generation.options import WORKFLOW_SCENE_ATTEMPTS
 from shader_deep.domain.visual_review import ReviewModel, Text
 from shader_deep.workflows.optimization_workflow import GateADecision, GateBDecision, advance_workflow, read_workflow
+from shader_deep.workflows.optimization_workflow.acceptance import project_acceptance
 from shader_deep.workflows.optimization_workflow.candidates import _review
 from shader_deep.workflows.optimization_workflow.entry import (
     _after_review,
@@ -299,7 +300,9 @@ def _decide_b(state: _StepState) -> Command[str]:
     decision = _expect(state.submission.decision(), GateBDecision)
     if decision.action == "accept":
         current = read_workflow(_run_dir(state.submission.run_id)).current_candidate
-        return Command[str](goto="promote_probe" if current is not None and current.probe else "deliver_shader")
+        if (acceptance := project_acceptance(current)) is None:
+            return _apply_decision(state)
+        return Command[str](goto="promote_probe" if acceptance.effect == "promote_probe" else "deliver_shader")
     return Command[str](
         goto={
             "archive": "archive_run",

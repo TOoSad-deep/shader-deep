@@ -9,17 +9,23 @@ import secrets
 from contextlib import ExitStack
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 from urllib.parse import unquote, urlsplit
 
 from langsmith.utils import tracing_is_enabled
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
+from shader_deep.domain.review_assessment import ReviewAssessment
 from shader_deep.domain.visual_review import ReviewValidationError
 from shader_deep.infrastructure.llm.client import model_configuration_status
 from shader_deep.web.bench import Bench
 from shader_deep.web.canvas import CanvasRuns
-from shader_deep.web.jobs import ANALYSIS_PERSPECTIVES_MIGRATION, Jobs, Submission
+from shader_deep.web.jobs import ANALYSIS_PERSPECTIVES_MIGRATION, Job, Jobs, Submission
+from shader_deep.workflows.optimization_workflow import read_workflow
+from shader_deep.workflows.optimization_workflow.candidates import read_candidate_review
+
+if TYPE_CHECKING:
+    from shader_deep.infrastructure.storage.review_package import ReviewPackage
 
 ASSETS = Path(__file__).parent / "assets"
 STATIC_TYPES = {".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8"}
@@ -54,6 +60,20 @@ def _validation_message(error: ValidationError) -> str:
         field = ".".join(map(str, issue["loc"]))[:100] or "请求"
         return f"{field} · {issue['msg'][:240]}"
     return "参数无效, 请检查图片、要求和数值范围"
+
+
+def _candidate_review(job: Job, candidate_id: str) -> ReviewPackage | None:
+    """只按需验证本任务登记的候选正式评审, 不随列表轮询解码图像."""
+    try:
+        directory = job.workflow_directory() if job.request.mode == "workflow" else None
+        if directory is None:
+            return None
+        state = read_workflow(directory)
+        candidates = (*state.candidates, state.current_candidate, state.best_candidate)
+        candidate = next((row for row in candidates if row is not None and row.id == candidate_id), None)
+        return read_candidate_review(state, candidate) if candidate is not None else None
+    except (OSError, ValueError, TypeError, RuntimeError):
+        return None
 
 
 class LocalServer(ThreadingHTTPServer):
@@ -171,10 +191,8 @@ class Handler(BaseHTTPRequestHandler):
         match path.split("/")[1:]:
             case ["api", "environment"]:
                 self._json(200, {"model": model_configuration_status(), "tracing": bool(tracing_is_enabled()), "output": str(self.server.directory)})
-            case ["api", "jobs"]:
-                with self.server.jobs.lock:
-                    records = [job.snapshot() for job in reversed(self.server.jobs.items.values())]
-                self._json(200, records)
+            case ["api", "jobs", *resource]:
+                self._jobs_get(resource)
             case ["files", identity, *parts] if parts:
                 self._artifact(self.server.jobs.items[identity].file("/".join(parts)))
             case ["api", "canvas", "runs"]:
@@ -185,6 +203,21 @@ class Handler(BaseHTTPRequestHandler):
                 self._artifact(self.server.canvas.file(identity, node, port))
             case ["api", "bench", *resource]:
                 self._bench_get(resource)
+            case _:
+                self._json(404, {"error": "页面不存在"})
+
+    def _jobs_get(self, resource: list[str]) -> None:
+        match resource:
+            case []:
+                with self.server.jobs.lock:
+                    records = [job.snapshot() for job in reversed(self.server.jobs.items.values())]
+                self._json(200, records)
+            case [identity, "candidates", candidate_id, "assessment"]:
+                package = _candidate_review(self.server.jobs.items[identity], candidate_id)
+                summary = package.assessment_summary if package is not None else ReviewAssessment()
+                evidence = package.report.evidence if package is not None else None
+                samples = [sample.model_dump(mode="json") for sample in evidence.samples] if evidence is not None else []
+                self._json(200, {**summary.model_dump(mode="json"), "samples": samples})
             case _:
                 self._json(404, {"error": "页面不存在"})
 

@@ -41,6 +41,7 @@ from shader_deep.workflows.optimization_workflow.storage import _save
 from shader_deep.workflows.outcomes import AnalysisOutcome
 from shader_deep.workflows.planning.contracts import PlanningOutcome
 from shader_deep.workflows.planning.review_criteria import SceneCriteriaDraft, draft_scene_review_criteria
+from shader_deep.workflows.review import run_workflow_review
 from tests.unit_tests.agents.test_native_analysis import NativeRoutingModel, call
 from tests.unit_tests.fixtures._planning_fixture import planning_report
 from tests.unit_tests.workflows.test_upstream_review_criteria import scene_task
@@ -59,6 +60,7 @@ if TYPE_CHECKING:
 
 _REQUEST = "复现参考图"
 _CODE = "uniform float u_gain;\nvoid mainImage(out vec4 c, in vec2 p) {c = vec4(vec3(u_gain), 1.0);}"
+_UNPARAMETERIZED_CODE = b"void mainImage(out vec4 c, in vec2 p) {\r\n    c = vec4(1.0);\r\n}\r\n"
 
 
 class OptimizationWorkflowTests(unittest.TestCase):
@@ -862,6 +864,8 @@ class OptimizationWorkflowTests(unittest.TestCase):
         self.assertEqual(accepted.phase, "completed")
         self.assertEqual(accepted.delivery_path, "delivery")
         delivery = root / "delivery"
+        names = {"shader.glsl", "preview.png", "shader.baked.glsl", "uniforms.json", "acceptance.json"}
+        self.assertEqual({path.name for path in delivery.iterdir()}, names)
         self.assertIn("uniform float u_gain", (delivery / "shader.glsl").read_text(encoding="utf-8"))
         self.assertIn("const float u_gain = 0.75", (delivery / "shader.baked.glsl").read_text(encoding="utf-8"))
         self.assertEqual(json.loads((delivery / "uniforms.json").read_bytes()), {"u_gain": 0.75})
@@ -870,13 +874,183 @@ class OptimizationWorkflowTests(unittest.TestCase):
         self.assertEqual(read_history_json(root, history["previous"])["phase"], "gate_b")
         image, shader, render = read_image(root / "vista", accepted.best_candidate.vista_record)
         self.assertEqual((image, shader), ((delivery / "preview.png").read_bytes(), (delivery / "shader.glsl").read_bytes()))
-        replay = json.loads((delivery / "acceptance.json").read_text())["render"]
-        self.assertEqual((replay["width"], replay["height"], replay["time"]), (ready.width, ready.height, render["time"]))
+        acceptance = json.loads((delivery / "acceptance.json").read_text())
+        replay = acceptance["render"]
+        self.assertEqual(
+            acceptance,
+            {
+                "candidate_id": accepted.best_candidate.id,
+                "review_sha256": accepted.best_candidate.review_sha256,
+                "reason": None,
+                "render": {
+                    "shader": "shader.glsl",
+                    "uniforms": "uniforms.json",
+                    "width": ready.width,
+                    "height": ready.height,
+                    "time": render["time"],
+                },
+            },
+        )
         self.assertEqual((delivery / replay["shader"]).read_bytes(), shader)
         self.assertEqual(json.loads((delivery / replay["uniforms"]).read_text()), render["uniforms"])
         self.assertEqual(render, {"time": 0.0, "uniforms": {"u_gain": 0.75}})
         review = read_history_json(root, accepted.best_candidate.vista_review_record)
         self.assertEqual(review["verdict"], "no_major_issue_observed")
+
+    def _generate_unparameterized_scene(self) -> WorkflowState:
+        def generate_unparameterized(_plan: Path, *, options: GenerationOptions, **_kwargs: object) -> GenerationOutcome:
+            directory = create_run_directory(options.output_dir)
+            code, preview = directory / "shader.glsl", directory / "candidate.png"
+            code.write_bytes(_UNPARAMETERIZED_CODE)
+            shutil.copyfile(self.reference, preview)
+            return GenerationOutcome(
+                state=new_blackboard(),
+                run_dir=directory,
+                selected_candidate=CandidateRecord(id="C1", task_id="G1", code_path=str(code), preview_path=str(preview)),
+                stop_reason="completed",
+                attempts=1,
+                model_calls=2,
+            )
+
+        with patch("shader_deep.workflows.optimization_workflow.entry.run_generation_from_planning", side_effect=generate_unparameterized):
+            initial = start_workflow(self.reference, _REQUEST, output_dir=self.root / "runs", time=1.25)
+            return advance_workflow(Path(initial.directory), GateADecision(action="generate_scene", sketch_id="S1"))
+
+    def test_unparameterized_delivery_preserves_original_source_bytes_and_frame(self) -> None:
+        ready = self._generate_unparameterized_scene()
+        root = Path(ready.directory)
+        accepted = advance_workflow(root, GateBDecision(action="accept", expected_revision=ready.revision))
+        self.assertEqual(accepted.phase, "completed")
+        delivery = root / "delivery"
+        self.assertEqual((delivery / "shader.glsl").read_bytes(), _UNPARAMETERIZED_CODE)
+        self.assertEqual(json.loads((delivery / "uniforms.json").read_bytes()), {})
+        self.assertEqual(json.loads((delivery / "acceptance.json").read_bytes())["render"]["time"], 1.25)
+
+    def test_unparameterized_delivery_rejects_a_frame_that_differs_from_the_formal_review(self) -> None:
+        ready = self._generate_unparameterized_scene()
+        root = Path(ready.directory)
+        candidate = ready.current_candidate
+        self.assertIsNone(candidate.render_record_path)
+        review = read_review_package(root / candidate.review_path)
+        self.assertEqual(review.source.request.conditions.rendered_time, 1.25)
+        # 模拟没有 VISTA 帧索引的旧候选, 确保由正式评审独立核对实际帧.
+        changed = candidate.model_copy(update={"time": 3.0, "vista_record": None})
+        mismatched = _save(ready.model_copy(update={"current_candidate": changed, "best_candidate": changed, "candidates": (changed,)}))
+
+        with self.assertRaisesRegex(ValueError, "实际时刻与正式评审不一致"):
+            advance_workflow(root, GateBDecision(action="accept"))
+        self.assertFalse((root / "delivery").exists())
+        self.assertEqual(read_workflow(root), mismatched)
+
+    def test_unparameterized_delivery_accepts_a_legacy_review_without_a_recorded_frame_time(self) -> None:
+        with patch(
+            "shader_deep.workflows.optimization_workflow.candidates.run_workflow_review",
+            side_effect=lambda *args, **kwargs: run_workflow_review(*args, **{**kwargs, "rendered_time": None}),
+        ):
+            ready = self._generate_unparameterized_scene()
+        root = Path(ready.directory)
+        candidate = ready.current_candidate
+        review = read_review_package(root / candidate.review_path)
+        self.assertIsNone(review.source.request.conditions.rendered_time)
+        self.assertEqual(advance_workflow(root, GateBDecision(action="accept")).phase, "completed")
+
+    def test_failed_staging_write_keeps_delivery_invisible_and_can_be_retried(self) -> None:
+        ready = self.generate_one()
+        root = Path(ready.directory)
+        decision = GateBDecision(action="accept", expected_revision=ready.revision)
+        write_bytes = Path.write_bytes
+
+        def fail_bake(path: Path, content: bytes) -> int:
+            if path.parent.name.startswith(".delivery-") and path.name == "shader.baked.glsl":
+                self.assertFalse((root / "delivery").exists())
+                self.assertTrue((path.parent / "shader.glsl").is_file())
+                msg = "中断临时写入"
+                raise OSError(msg)
+            return write_bytes(path, content)
+
+        with patch.object(Path, "write_bytes", autospec=True, side_effect=fail_bake), self.assertRaisesRegex(OSError, "中断临时写入"):
+            advance_workflow(root, decision)
+        self.assertFalse((root / "delivery").exists())
+        self.assertFalse(list(root.glob(".delivery-*")))
+        self.assertEqual(read_workflow(root), ready)
+        self.assertEqual(advance_workflow(root, decision).phase, "completed")
+
+    def test_retry_after_publish_and_failed_state_save_reuses_only_the_same_delivery(self) -> None:
+        first = self.generate_one()
+        root = Path(first.directory)
+        ready = advance_workflow(root, GateBDecision(action="reroute", route="code_structure", reason="再试一次整图结构"))
+        self.assertNotEqual(ready.current_candidate.id, first.current_candidate.id)
+        decision = GateBDecision(action="accept", reason="照当前评审结果交付", expected_revision=ready.revision)
+        with (
+            patch("shader_deep.workflows.optimization_workflow.stages._save", side_effect=OSError("中断状态写入")),
+            self.assertRaisesRegex(OSError, "中断状态写入"),
+        ):
+            advance_workflow(root, decision)
+        self.assertEqual(read_workflow(root), ready)
+
+        delivery = root / "delivery"
+        published = {path: (path.stat(), path.read_bytes()) for path in delivery.iterdir()}
+        self.assertEqual(len(published), 5)
+        with self.assertRaisesRegex(ValueError, "acceptance.json.*冲突"):
+            advance_workflow(root, GateBDecision(action="accept", reason="改写接受理由", expected_revision=ready.revision))
+        with self.assertRaisesRegex(ValueError, "Restore the selected candidate"):
+            advance_workflow(root, GateBDecision(action="accept", candidate_id=first.current_candidate.id, reason=decision.reason))
+        for action in ("archive", "rollback", "revise", "retry_review"):
+            with self.subTest(action=action), self.assertRaisesRegex(ValueError, "retry the original acceptance"):
+                advance_workflow(root, GateBDecision(action=action, expected_revision=ready.revision))
+        self.assertEqual(read_workflow(root), ready)
+
+        completed = advance_workflow(root, decision)
+        self.assertEqual((completed.phase, completed.delivery_path, completed.reason), ("completed", "delivery", decision.reason))
+        for path, (metadata, content) in published.items():
+            self.assertEqual(path.read_bytes(), content)
+            self.assertEqual((path.stat().st_ino, path.stat().st_mtime_ns), (metadata.st_ino, metadata.st_mtime_ns))
+
+    def test_delivery_rejects_existing_partial_or_redirected_destination(self) -> None:
+        ready = self.generate_one()
+        root = Path(ready.directory)
+        delivery = root / "delivery"
+        decision = GateBDecision(action="accept", expected_revision=ready.revision)
+
+        other = self.root / "other-delivery"
+        delivery.symlink_to(other, target_is_directory=True)
+        with self.assertRaisesRegex(ValueError, "交付目录"):
+            advance_workflow(root, decision)
+        self.assertTrue(delivery.is_symlink())
+        self.assertFalse(other.exists())
+        delivery.unlink()
+
+        delivery.mkdir()
+        partial = delivery / "shader.glsl"
+        partial.write_bytes(b"existing shader")
+        with self.assertRaisesRegex(ValueError, "交付目录"):
+            advance_workflow(root, decision)
+        self.assertEqual(partial.read_bytes(), b"existing shader")
+        self.assertEqual(set(delivery.iterdir()), {partial})
+        self.assertEqual(read_workflow(root), ready)
+
+    def test_delivery_retry_rejects_changed_files_and_links_even_with_the_same_contents(self) -> None:
+        ready = self.generate_one()
+        root = Path(ready.directory)
+        decision = GateBDecision(action="accept", expected_revision=ready.revision)
+        with patch("shader_deep.workflows.optimization_workflow.stages._save", side_effect=OSError), self.assertRaises(OSError):
+            advance_workflow(root, decision)
+
+        preview = root / "delivery" / "preview.png"
+        content = preview.read_bytes()
+        preview.write_bytes(content[:-1] + bytes((content[-1] ^ 1,)))
+        with self.assertRaisesRegex(ValueError, "preview.png.*冲突"):
+            advance_workflow(root, decision)
+
+        backup = self.root / "original-preview.png"
+        backup.write_bytes(content)
+        preview.unlink()
+        preview.symlink_to(backup)
+        with self.assertRaisesRegex(ValueError, "preview.png.*冲突"):
+            advance_workflow(root, decision)
+        self.assertTrue(preview.is_symlink())
+        self.assertEqual(backup.read_bytes(), content)
+        self.assertEqual(read_workflow(root), ready)
 
     def test_tampered_parameter_record_cannot_be_accepted(self) -> None:
         ready = self.generate_one()
@@ -891,6 +1065,21 @@ class OptimizationWorkflowTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "candidate sidecar has changed"):
             advance_workflow(root, GateBDecision(action="accept"))
         self.assertIsNone(read_workflow(root).delivery_path)
+
+    def test_delivery_rejects_a_frame_that_differs_from_the_parameter_record(self) -> None:
+        ready = self.generate_one()
+        root = Path(ready.directory)
+        candidate = ready.current_candidate
+        parameters = (root / candidate.render_record_path).read_bytes()
+        self.assertEqual(json.loads(parameters)["render"]["time"], candidate.time)
+        # 保留 sidecar 与其摘要, 用无 VISTA 帧索引的旧候选触发实际时刻比对.
+        changed = candidate.model_copy(update={"time": 3.0, "vista_record": None})
+        mismatched = _save(ready.model_copy(update={"current_candidate": changed, "best_candidate": changed, "candidates": (changed,)}))
+
+        with self.assertRaisesRegex(ValueError, "参数记录的实际时刻与指定帧不一致"):
+            advance_workflow(root, GateBDecision(action="accept"))
+        self.assertFalse((root / "delivery").exists())
+        self.assertEqual(read_workflow(root), mismatched)
 
     def test_planning_automatically_rechecks_an_observation_only_once(self) -> None:
         self.block_planning = True

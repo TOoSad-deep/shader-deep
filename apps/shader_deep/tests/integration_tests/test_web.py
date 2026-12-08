@@ -16,9 +16,10 @@ from unittest.mock import Mock, patch
 from PIL import Image
 from playwright.sync_api import expect, sync_playwright
 
+from shader_deep.domain.review_assessment import ReviewAssessment
 from shader_deep.domain.review_items import CheckAnswer, CheckFinding, summarize_checks
 from shader_deep.domain.visual_review import PixelRegion, ReviewSample
-from shader_deep.infrastructure.storage.review_package import capture_review_source, write_review_package
+from shader_deep.infrastructure.storage.review_package import capture_review_source, read_review_package, write_review_package
 from shader_deep.web.jobs import Job, Submission
 from shader_deep.web.server import LocalServer
 from tests.unit_tests.fixtures._review_fixture import review_request
@@ -52,7 +53,7 @@ class WebHTTPTests(TestCase):
     def headers(self) -> dict[str, str]:
         return {"Content-Type": "application/json", "Origin": self.server.origin, "X-Shader-Token": self.server.token}
 
-    def archived_review_json(self) -> bytes:
+    def archived_review_package(self) -> Path:
         root = Path(self.temporary.name)
         reference, candidate = root / "reference.png", root / "candidate.png"
         for path, value in ((reference, 100), (candidate, 90)):
@@ -74,8 +75,7 @@ class WebHTTPTests(TestCase):
             CheckAnswer(check_id=keys["color"], rationale="稍暗", findings=(minor,)),
         )
         submission = summarize_checks(source.criteria, source.coverage, answers, summary="整图核对")
-        package = write_review_package(root / "review", source, submission, check_answers=answers)
-        return (package / "review.json").read_bytes()
+        return write_review_package(root / "review", source, submission, check_answers=answers)
 
     def test_home_static_assets_and_empty_session(self) -> None:
         status, page = self.request("GET", "/")
@@ -144,6 +144,8 @@ class WebHTTPTests(TestCase):
         self.assert_preview_sources(page, "/files/archived/reference.png", "/files/archived/earlier.png")
         expect(page.locator("#gate-summary")).to_contain_text("inconclusive")
         expect(page.locator("#gate-regressions")).to_contain_text("光照")
+        expect(page.locator("#gate-assessment")).to_contain_text("评审依据未知")
+        expect(page.locator("#gate-assessment")).not_to_contain_text("圆环开口可见")
         expect(page.locator("#gate-diagnosis")).to_be_hidden()
         expect(page.get_by_role("link", name="评审与像素测量")).to_have_attribute("href", "/files/archived/earlier-review/review.json")
         page.locator("#gate-action").select_option("rollback")
@@ -164,21 +166,23 @@ class WebHTTPTests(TestCase):
         )
 
     def assert_archived_acceptance(self, page: Page, png: bytes) -> None:
-        evidence = page.locator("#gate-evidence")
-        expect(evidence).to_contain_text("Δ -10.0")
-        expect(evidence).to_contain_text("圆环开口可见 → 开口被填平")
-        expect(evidence).to_contain_text("当前帧没有完整动作")
-        expect(evidence).not_to_contain_text("只影响亮度")
+        expect(page.locator("#gate-evidence")).to_contain_text("Δ -10.0")
+        assessment = page.locator("#gate-assessment")
+        expect(assessment).to_contain_text("圆环开口可见 → 开口被填平")
+        expect(assessment).to_contain_text("当前帧没有完整动作")
+        expect(assessment).to_contain_text("只影响亮度")
         page.locator("#open-new-run").click()
         page.locator("#nr-file-input").set_input_files({"name": "next-job.png", "mimeType": "image/png", "buffer": png})
         expect(page.locator("#nr-reference-thumb")).to_be_visible()
         page.locator("#nr-reference-thumb").evaluate("(image) => image.decode()")
         self.assert_preview_sources(page, "/files/archived/reference.png", "/files/archived/current.png")
         page.get_by_role("button", name="取消", exact=True).click()
-        with page.expect_response("**/best-review/review.json"):
+        with page.expect_response("**/candidates/best/assessment"):
             page.locator('[data-preview-id="best"]').click()
         self.assert_preview_sources(page, "/files/archived/reference.png", "/files/archived/current.png")
         expect(page.locator("#gate-summary")).to_contain_text("no_major_issue_observed")
+        expect(assessment).to_contain_text("评审依据未知")
+        expect(assessment).not_to_contain_text("全部匹配")
         expect(page.locator("#gate-diagnosis")).to_contain_text("evidence_gap")
         expect(page.get_by_role("link", name="诊断建议")).to_have_attribute("href", "/files/archived/best-card.json")
         submissions = []
@@ -244,7 +248,7 @@ class WebHTTPTests(TestCase):
             "best_candidate": best,
             "candidates": [current, best, earlier],
         }
-        workflow: dict[str, JsonValue] = {}
+        workflow: dict[str, JsonValue] = {"acceptance": {"candidate_id": "current", "effect": "deliver_scene", "reason_required": True}}
         job = {
             "id": job_id,
             "mode": "workflow",
@@ -256,12 +260,21 @@ class WebHTTPTests(TestCase):
             "sketches": [],
         }
         png = png_bytes()
-        review = self.archived_review_json()
+        folder = self.archived_review_package()
+        review = (folder / "review.json").read_bytes()
+        package = read_review_package(folder)
+        evidence = package.report.evidence
+        self.assertIsNotNone(evidence)
+        samples = [sample.model_dump(mode="json") for sample in evidence.samples]
+        assessment = {**package.assessment_summary.model_dump(mode="json"), "samples": samples}
+        unknown = {**ReviewAssessment().model_dump(mode="json"), "samples": []}
         diagnosis: dict[str, JsonValue] = {"items": [{"route": "code_structure", "evidence": []}]}
         self.assertNotIn("action_summary", json.loads(review))
         with sync_playwright() as playwright, playwright.chromium.launch(channel="chromium", headless=True, chromium_sandbox=True) as browser:
             page = browser.new_page()
             page.route("**/api/jobs", lambda route: route.fulfill(json=[job]))
+            page.route("**/api/jobs/archived/candidates/*/assessment", lambda route: route.fulfill(json=unknown))
+            page.route("**/api/jobs/archived/candidates/current/assessment", lambda route: route.fulfill(json=assessment))
             page.route("**/files/archived/*.png", lambda route: route.fulfill(content_type="image/png", body=png))
             page.route("**/files/archived/card.json", lambda route: route.fulfill(json=diagnosis))
             page.route("**/files/archived/best-card.json", lambda route: route.fulfill(json={"items": [{"route": "evidence_gap"}]}))
@@ -290,6 +303,7 @@ class WebHTTPTests(TestCase):
 
     def test_retry_current_frame_and_supply_ids_for_an_older_diagnosis(self) -> None:
         current = {"id": "C1", "preview_path": "candidate.png"}
+        workflow: dict[str, JsonValue] = {}
         state = {
             "directory": "/jobs/fixed",
             "reference_path": "reference.png",
@@ -305,7 +319,7 @@ class WebHTTPTests(TestCase):
             "directory": "/jobs/fixed",
             "details": state,
             "files": [{"name": name, "url": f"/files/fixed/{name}"} for name in ("reference.png", "candidate.png", "card.json")],
-            "workflow": {},
+            "workflow": workflow,
             "sketches": [],
         }
         old_card = {"items": [{"route": "observation_error", "source_ref": "user_requirement"}]}
@@ -322,6 +336,7 @@ class WebHTTPTests(TestCase):
             self.assertEqual(retry.value.post_data_json, {"action": "retry_review", "candidate_id": "C1", "expected_revision": 4})
 
             current.update(review_path="review", verdict="needs_revision", diagnosis_path="card.json")
+            workflow["acceptance"] = {"candidate_id": "C1", "effect": "deliver_scene", "reason_required": True}
             state["revision"] = 5
             expect(page.locator("#gate-action")).to_have_value("accept")
             self.assertEqual(page.locator('#gate-action option[value="retry_review"]').count(), 0)
@@ -332,6 +347,7 @@ class WebHTTPTests(TestCase):
             self.assertEqual(
                 revise.value.post_data_json, {"action": "revise", "candidate_id": "C1", "expected_revision": 5, "disputed_ids": ["F2", "R1"]}
             )
+            workflow.pop("acceptance")
             state.update(revision=6, current_candidate=None, candidates=[current], reason="本轮生成未选定候选")
             self.assert_empty_round_reroute(page)
 

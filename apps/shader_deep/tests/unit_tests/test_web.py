@@ -176,6 +176,26 @@ class WebJobsTests(TestCase):
         self.assertIn("candidate.png", json.dumps(job.snapshot()["files"]))
         job.process.poll.return_value = 0
 
+    def test_pending_delivery_is_hidden_until_its_directory_is_published(self) -> None:
+        job = self.job("workflow", code=None)
+        self.addCleanup(setattr, job.process.poll, "return_value", 0)
+        run = job.root / "output" / "run-example"
+        staging = run / ".delivery-example"
+        staging.mkdir(parents=True)
+        artifact = staging / "shader.glsl"
+        artifact.write_text("shader", encoding="utf-8")
+        alias = run / "preview.glsl"
+        alias.symlink_to(artifact)
+        self.assertEqual(job.snapshot()["files"], [])
+        for path in (artifact, alias):
+            with self.subTest(path=path.name), self.assertRaises(ValueError):
+                job.file(path.relative_to(job.root).as_posix())
+        delivery = run / "delivery"
+        staging.rename(delivery)
+        name = (delivery / artifact.name).relative_to(job.root).as_posix()
+        self.assertEqual([row["name"] for row in job.snapshot()["files"]], [name])
+        self.assertEqual(job.file(name).read_text(encoding="utf-8"), "shader")
+
     def test_download_rejects_traversal_and_external_symlinks(self) -> None:
         job = self.job()
         secret = self.root / "secret.txt"
