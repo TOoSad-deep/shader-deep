@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, cast
 
-from shader_deep.domain.benchmark_batch import BenchmarkEvidence, GradeBenchmark, StartBenchmark
+from shader_deep.domain.benchmark_batch import BenchmarkEvidence, CheckBenchmarkGrade, GradeBenchmark, StartBenchmark
 from shader_deep.web.bench_data import BenchData, job_submission
 from shader_deep.workflows.benchmark.service import BenchmarkService
 
@@ -117,6 +117,10 @@ class Bench:
     def grade(self, identity: str, payload: bytes) -> dict[str, object]:
         """将人工评分交给唯一的评分入口."""
         return self._service.grade(identity, GradeBenchmark.model_validate_json(payload))
+
+    def check_grade(self, identity: str, payload: bytes) -> None:
+        """读取评分表单准备检查的证据版本."""
+        self._service.check_grade(identity, CheckBenchmarkGrade.model_validate_json(payload))
 
     def compare(self, identity: str, baseline: str) -> GradeComparison:
         """读取同一题库两批有效成绩的变化."""

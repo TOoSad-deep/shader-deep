@@ -45,6 +45,15 @@ class GradeBenchmark(_Model):
     expected_grade_version: int | None = None
 
 
+class CheckBenchmarkGrade(_Model):
+    """工作台打开评分表单前读取到的具体评分目标."""
+
+    task_id: str
+    expected_status: str
+    expected_revision: int
+    expected_grade_version: int
+
+
 @dataclass(frozen=True)
 class BenchmarkEvidence:
     """用于评测的工作流状态与同一快照中的修订号."""
@@ -56,6 +65,15 @@ class BenchmarkEvidence:
     def gradable(self) -> bool:
         """只有交付或记录受阻的工作流修订可人工评分."""
         return self.status in _GRADABLE and self.revision is not None
+
+    def check_expected(self, status: str | None, revision: int | None) -> None:
+        """核对工作流可评分且仍在客户端查看的证据版本."""
+        if not self.gradable:
+            msg = "请等待工作流交付或记录受阻证据后再判分"
+            raise ValueError(msg)
+        if revision not in (None, self.revision) or status not in (None, self.status):
+            msg = "工作流状态已改变, 请重新查看证据后再判分"
+            raise ValueError(msg)
 
 
 class BenchmarkMediaIdentity(_Model):
@@ -89,21 +107,20 @@ class BenchmarkBatchItem(_Model):
 
     def record_grade(self, decision: GradeBenchmark, evidence: BenchmarkEvidence) -> bool:
         """核对原证据和评分版本, 返回是否产生新的评分记录."""
-        if not evidence.gradable:
-            msg = "请等待工作流交付或记录受阻证据后再判分"
-            raise ValueError(msg)
-        if decision.expected_revision not in (None, evidence.revision) or decision.expected_status not in (None, evidence.status):
-            msg = "工作流状态已改变, 请重新查看证据后再判分"
-            raise ValueError(msg)
+        evidence.check_expected(decision.expected_status, decision.expected_revision)
         if decision.verdict == self.valid_grade(evidence) and decision.note == self.note:
             return False
-        if decision.expected_grade_version not in (None, self.grade_version):
-            msg = "另一窗口已更新本题评分, 请刷新后复核"
-            raise ValueError(msg)
+        self.check_grade_version(decision.expected_grade_version)
         self.grade_version += 1
         self.grade, self.note = decision.verdict, decision.note
         self.graded_status, self.graded_revision = evidence.status, evidence.revision
         return True
+
+    def check_grade_version(self, version: int | None) -> None:
+        """拒绝以另一窗口已改写的评分打开表单或提交不同决定."""
+        if version not in (None, self.grade_version):
+            msg = "另一窗口已更新本题评分, 请刷新后复核"
+            raise ValueError(msg)
 
     def request_cancel(self, evidence: BenchmarkEvidence) -> None:
         """取消未派发题目, 另记录已派发任务的取消待办."""

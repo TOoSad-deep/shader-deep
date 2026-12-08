@@ -21,7 +21,7 @@ if TYPE_CHECKING:
     from contextlib import AbstractContextManager
     from pathlib import Path
 
-    from shader_deep.domain.benchmark_batch import BenchmarkBatchItem, GradeBenchmark, GradeComparison, StartBenchmark, Verdict
+    from shader_deep.domain.benchmark_batch import BenchmarkBatchItem, CheckBenchmarkGrade, GradeBenchmark, GradeComparison, StartBenchmark, Verdict
     from shader_deep.workflows.benchmark.materials import BenchmarkMaterials, BenchmarkWorkflowInput
 
 _LOG = logging.getLogger(__name__)
@@ -128,15 +128,34 @@ class BenchmarkService:
                     availability[batch.fingerprint] = self._grade_available(batch)
             return [self._view(batch, availability=availability[batch.fingerprint]) for batch in records]
 
+    def _grading_item(self, batch: BenchmarkBatch, task_id: str) -> BenchmarkBatchItem:
+        if not self._grade_available(batch):
+            msg = "题库评分标准已变化或素材缺失, 请恢复该批次的原始数据集后再判分"
+            raise ValueError(msg)
+        return batch.item_for(task_id)
+
+    def _verify_review_media(self, item: BenchmarkBatchItem) -> None:
+        try:
+            self.materials.require_media(item.task_id, item.media)
+        except OSError as exc:
+            msg = "无法读取本题的固定评审图像, 请恢复该批次的素材后再判分"
+            raise ValueError(msg) from exc
+
+    def check_grade(self, identity: str, target: CheckBenchmarkGrade) -> None:
+        """打开表单前只读验证指定题目的评分目标与全部固定评审媒体."""
+        with self._condition, self.scheduler.transaction():
+            batch = self._records[identity]
+            item = self._grading_item(batch, target.task_id)
+            self._state(item).check_expected(target.expected_status, target.expected_revision)
+            item.check_grade_version(target.expected_grade_version)
+            self._verify_review_media(item)
+
     def grade(self, identity: str, decision: GradeBenchmark) -> dict[str, object]:
         """将人工成绩写入已核对题库和工作流修订的批次记录."""
         with self._condition, self.scheduler.transaction():
             batch = self._records[identity].model_copy(deep=True)
-            if not self._grade_available(batch):
-                msg = "题库评分标准已变化, 请恢复该批次的原始数据集后再判分"
-                raise ValueError(msg)
-            item = batch.item_for(decision.task_id)
-            self.materials.require_media(item.task_id, item.media)
+            item = self._grading_item(batch, decision.task_id)
+            self._verify_review_media(item)
             if item.record_grade(decision, self._state(item)):
                 self._save(batch)
             return self._view(batch, availability=True)

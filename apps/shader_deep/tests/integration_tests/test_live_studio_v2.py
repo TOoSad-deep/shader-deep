@@ -451,6 +451,19 @@ class LiveStudioTests(TestCase):
         expect(self.page.locator(f'[data-job-id="{identity}"]')).to_be_visible()
         self.assertEqual(self.server.jobs.items[identity].status(), "gate_a")
 
+    def _assert_changed_reference_blocks_grade(self, grade: Locator) -> None:
+        asset = self.server.bench.data.loaded.asset_root / "media" / "c1.png"
+        saved = asset.read_bytes()
+        try:
+            asset.write_bytes(png_bytes())
+            with self.page.expect_response(lambda res: res.url.endswith("/grade/check")) as check:
+                grade.click()
+            self.assertEqual(check.value.status, 400)
+            expect(self.page.locator("[data-bench-message]")).to_contain_text("摘要不一致")
+            expect(self.page.locator("dialog[open] form[data-grade-form]")).to_have_count(0)
+        finally:
+            asset.write_bytes(saved)
+
     def test_benchmark_grading_rerun_and_comparable_matrix(self) -> None:
         task = "T-C7-R01"
         self.page.locator('[data-nav="bench"]').click()
@@ -467,6 +480,8 @@ class LiveStudioTests(TestCase):
             self.page.locator("[data-queue-exit]").click()
             grade = self.page.locator(f'[data-grade="{task}"]')
             expect(grade).to_be_enabled(timeout=WAIT_FOR_CLI)
+            if verdict == "fail":
+                self._assert_changed_reference_blocks_grade(grade)
             grade.click()
             form = self.page.locator("form[data-grade-form]")
             form.locator("select").select_option(verdict)

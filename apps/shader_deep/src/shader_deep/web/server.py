@@ -298,6 +298,9 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(201, self.server.bench.start(body))
             case ["api", "bench", "batches", identity, "grade"]:
                 self._json(200, self.server.bench.grade(identity, body))
+            case ["api", "bench", "batches", identity, "grade", "check"]:
+                self.server.bench.check_grade(identity, body)
+                self._json(200, {"ok": True})
             case ["api", "bench", "batches", identity, "stop"]:
                 self._json(200, self.server.bench.stop(identity))
             case _:

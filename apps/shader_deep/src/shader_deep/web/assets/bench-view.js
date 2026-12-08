@@ -35,7 +35,7 @@ window.SDBENCH = (() => {
   let catalog = null, batches = [], tasks = new Map();
   let selected = new Set(), preset = "", category = "", level = "", mode = "", paired = false, search = "";
   let currentId = storage("batch"), baselineId = "", reviewId = storage("queue"), drill = "";
-  let container, body, dialog, readError = "", busy = false, fetching = false, lastRead = 0, generation = 0;
+  let container, body, dialog, readError = "", gradeOpenError = "", busy = false, fetching = false, lastRead = 0, generation = 0;
   let refreshingJobs = false, requestKey = "", requestId = "", latestBody = "";
   let comparisonResult, comparisonRequest = "";
   const selectedBatch = () => batches.find(b => b.id === currentId) || batches[0];
@@ -200,8 +200,9 @@ window.SDBENCH = (() => {
     if (!container) return;
     const batch = selectedBatch();
     const msg = container.querySelector("[data-bench-message]");
-    msg.hidden = !readError;
-    msg.querySelector("span").textContent = readError;
+    const error = gradeOpenError || readError;
+    msg.hidden = !error;
+    msg.querySelector("span").textContent = error;
     container.querySelector("[data-bench-description]").textContent = catalog ?
       `${catalog.dataset_id} · ${catalog.version} · ${catalog.tasks.length} 题` : "";
     container.querySelectorAll("[data-bench-tab]").forEach(button => {
@@ -268,8 +269,8 @@ window.SDBENCH = (() => {
     if (catalog && tab === "gallery" && !reviewId && !readError) return;
     if (!container.hidden || reviewId) void read();
   }
-  function useTab(next) { tab = next; storage("tab",tab); draw(); void read(true); void readComparison(); }
-  function useBatch(next) { currentId = next; drill = ""; storage("batch",next); draw(); void readComparison(); }
+  function useTab(next) { tab = next; gradeOpenError = ""; storage("tab",tab); draw(); void read(true); void readComparison(); }
+  function useBatch(next) { currentId = next; drill = ""; gradeOpenError = ""; storage("batch",next); draw(); void readComparison(); }
   function saveBatch(batch) {
     batches = [batch,...batches.filter(b => b.id !== batch.id)];
     if (tab !== "progress") useTab("progress");
@@ -301,6 +302,22 @@ window.SDBENCH = (() => {
       const batch = await live().post(root+"/batches", {task_ids:ids,request_id:requestId});
       requestKey = ""; storage("requestKey",null); storage("requestId",null);
       saveBatch(batch); live().toast(`批次已创建，共 ${batch.items.length} 题`);
+    });
+  }
+  const gradeTarget = item => ({
+    task_id:item.task_id, expected_revision:item.revision, expected_status:item.status, expected_grade_version:item.grade_version
+  });
+  function beginGrade(batch, item) {
+    if (!item?.can_grade || busy) return;
+    gradeOpenError = "";
+    const sameView = () => !container.hidden && tab === "progress" && selectedBatch()?.id === batch.id;
+    void write(async () => {
+      try {
+        await live().post(root+"/batches/"+path(batch.id)+"/grade/check",gradeTarget(item));
+        if (sameView()) openDetails(tasks.get(item.task_id),item);
+      } catch (error) {
+        if (sameView()) gradeOpenError = error.message || "无法验证本题评分证据";
+      }
     });
   }
   function openDetails(task, item) {
@@ -344,8 +361,7 @@ window.SDBENCH = (() => {
       void write(async () => {
         const data = new FormData(form);
         const result = await live().post(root+"/batches/"+path(batch.id)+"/grade",{
-          task_id:item.task_id, verdict:data.get("verdict"), note:data.get("note").trim(),
-          expected_revision:item.revision, expected_status:item.status, expected_grade_version:item.grade_version
+          ...gradeTarget(item), verdict:data.get("verdict"), note:data.get("note").trim()
         });
         dialog.close(); saveBatch(result); live().toast("评分已保存");
       });
@@ -406,10 +422,10 @@ window.SDBENCH = (() => {
     if (!btn || btn.disabled) return;
     const d = btn.dataset, batch = selectedBatch();
     if (d.benchTab) { useTab(d.benchTab); return; }
-    if ("retryBench" in d) { void read(true); return; }
+    if ("retryBench" in d) { gradeOpenError = ""; draw(); void read(true); return; }
     if ("closeDialog" in d) { dialog.close(); return; }
     if (d.inspectTask) { openDetails(tasks.get(d.inspectTask)); return; }
-    if (d.grade) { openDetails(tasks.get(d.grade),batch.items.find(i => i.task_id === d.grade)); return; }
+    if (d.grade) { beginGrade(batch,batch?.items.find(i => i.task_id === d.grade)); return; }
     if ("openBatchRun" in d) { void openRun(d.openBatchRun,false); return; }
     if ("enterQueue" in d) { const row = batch.items.find(i => gates.has(i.status) && i.job_id && !i.cancel_pending); if (row) void openRun(row.job_id,true); return; }
     if ("stopBatch" in d) { void write(async () => saveBatch(await live().post(root+"/batches/"+path(batch.id)+"/stop",{}))); return; }

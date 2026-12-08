@@ -199,6 +199,11 @@ class WebBenchTests(unittest.TestCase):
         with patch.object(handler, "_send") as send_media:
             handler._bench_get(["batches", current["id"], "reference", "T-C1-01"])
         send_media.assert_called_once_with(200, self.bench.reference("T-C1-01"), "image/png")
+        handler.path = f"/api/bench/batches/{current['id']}/grade/check"
+        payload = {"task_id": "T-C1-01", "expected_revision": 3, "expected_status": "blocked", "expected_grade_version": 1}
+        with patch.object(handler, "_json") as send_check:
+            handler._post(json.dumps(payload).encode())
+        send_check.assert_called_once_with(200, {"ok": True})
         self.assertEqual(current["report"]["matrix"]["C1:S1"], {"passed": 1, "graded": 1, "stale": 0, "ungraded": 0, "total": 1})
 
     def test_gallery_and_media_validate_only_known_reference_bytes(self) -> None:

@@ -15,7 +15,7 @@ from uuid import uuid4
 
 from PIL import Image
 
-from shader_deep.domain.benchmark_batch import BenchmarkEvidence, GradeBenchmark, StartBenchmark
+from shader_deep.domain.benchmark_batch import BenchmarkEvidence, CheckBenchmarkGrade, GradeBenchmark, StartBenchmark
 from shader_deep.workflows.benchmark.materials import BenchmarkMaterials
 from shader_deep.workflows.benchmark.service import BenchmarkService
 from tests.unit_tests.infrastructure.test_benchmark_dataset import _build_temp_dataset
@@ -278,12 +278,21 @@ class BenchmarkServiceTests(unittest.TestCase):
         first = service.start(self.request)
         self.assertTrue(self.scheduler.accepted.wait(5))
         fail = GradeBenchmark(task_id="T-C1-01", verdict="fail", note="逐帧核查")
+        review = CheckBenchmarkGrade(task_id="T-C1-01", expected_revision=3, expected_status="blocked", expected_grade_version=0)
         self.assertEqual(self.scheduler.inputs[0].reference_png, primary.read_bytes())
         self.assertEqual(service.reference(first["id"], "T-C1-01", 0), frame.read_bytes())
+        service.check_grade(first["id"], review)
         service.grade(first["id"], fail)
+        with self.assertRaisesRegex(ValueError, "另一窗口"):
+            service.check_grade(first["id"], review)
+        review.expected_grade_version = 1
+        with self.assertRaisesRegex(ValueError, "状态已改变"):
+            service.check_grade(first["id"], review.model_copy(update={"expected_revision": 2}))
 
         with Image.new("RGB", (2, 3), "white") as image:
             image.save(frame)
+        with self.assertRaisesRegex(ValueError, "素材已改变"):
+            service.check_grade(first["id"], review)
         with self.assertRaisesRegex(ValueError, "素材已改变"):
             service.reference(first["id"], "T-C1-01", 0)
         with self.assertRaisesRegex(ValueError, "素材已改变"):
