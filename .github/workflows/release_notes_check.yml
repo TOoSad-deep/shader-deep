@@ -1,8 +1,8 @@
 # Required merge gate for curated release notes on every release-please component.
 # Pull-request runs
 # attach the native required status to the PR commit. Comment/manual runs execute
-# trusted automation from main and explicitly refresh that status on the validated
-# release head.
+# trusted automation from the repository's default branch and explicitly refresh
+# that status on the validated release head.
 
 name: "📝 Curated release notes check"
 
@@ -41,7 +41,7 @@ jobs:
       - name: Checkout trusted validator
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: main
+          ref: refs/heads/${{ github.event.repository.default_branch }}
           path: trusted-source
           persist-credentials: false
 
@@ -54,12 +54,8 @@ jobs:
           BOT_ID: ${{ vars.RELEASE_BOT_ID }}
         with:
           script: |
-            // This workflow's YAML comes from the PR, but the helper is checked out
-            // from main. Renaming or moving the helper therefore breaks this require
-            // for exactly one merge — the new path does not exist on main until the
-            // renaming PR lands, and that PR needs this required check to pass. If
-            // you rename it, temporarily accept the old path here too and drop the
-            // fallback in a follow-up.
+            // The helper comes from the repository's default branch. When moving
+            // it, keep the old path working until the new path lands there.
             const { checkCuratedState, isReleaseBranchPr } = require('./trusted-source/.github/scripts/release/release-notes.js');
             const number = Number(process.env.PR_NUMBER);
             if (!Number.isSafeInteger(number) || number <= 0) {
