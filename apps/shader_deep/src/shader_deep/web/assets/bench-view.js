@@ -5,7 +5,7 @@ window.SDBENCH = (() => {
   const cats = {C1:"弥散色场", C2:"轮廓与边线", C3:"程序噪点场", C4:"多层耦合", C5:"伪 3D 光照", C6:"时序动效", C7:"契约边界"};
   const modes = {appearance:"外观复现", mechanism:"机理变参", boundary:"契约边界"};
   const levels = {S1:"单一主体", S2:"多层结构", S3:"强耦合复合"};
-  const statusText = {queued:"排队中", starting:"启动中", running:"运行中", settling:"等待原进程结束", gate_a:"待确认方案", gate_b:"待审核候选", completed:"已完成", blocked:"受阻", cancelled:"已停止", interrupted:"已中断", error:"执行错误", failed:"运行失败", archived:"已归档"};
+  const statusText = {queued:"排队中", starting:"启动中", running:"运行中", settling:"等待原进程结束", gate_a:"待确认方案", completed:"已完成", blocked:"受阻", cancelled:"已停止", interrupted:"已中断", error:"执行错误", failed:"运行失败", archived:"已归档"};
   const activeStates = new Set(["queued", "starting", "running", "settling", "gate_a", "gate_b"]);
   const gates = new Set(["gate_a", "gate_b"]);
   const technicalFailures = new Set(["failed", "error", "interrupted", "attempt_limit", "model_limit"]);
@@ -31,6 +31,11 @@ window.SDBENCH = (() => {
     return "";
   };
   const tabs = {gallery:"题库画廊", progress:"批次进度", report:"能力矩阵与跨批次对比"};
+  const budgetFields = [
+    {key:"max_model_calls", label:"每题模型调用上限", placeholder:"默认 100", unit:"次调用"},
+    {key:"max_output_tokens", label:"每题输出 token 上限", placeholder:"默认 256000", unit:"输出 token"}
+  ];
+  let budgetDraft = {};
   let tab = Object.hasOwn(tabs, storage("tab")) ? storage("tab") : "gallery";
   let catalog = null, batches = [], tasks = new Map();
   let selected = new Set(), preset = "", category = "", level = "", mode = "", paired = false, search = "";
@@ -57,7 +62,7 @@ window.SDBENCH = (() => {
   // 题单草稿只随当前标签页和题库版本恢复，不触发提交。
   function saveGallery() {
     if (catalog) storage("gallery", JSON.stringify({
-      fingerprint:catalog.fingerprint, ids:[...selected], preset, category, level, mode, paired, search
+      fingerprint:catalog.fingerprint, ids:[...selected], preset, category, level, mode, paired, search, limits:budgetDraft
     }));
   }
   function restoreGallery() {
@@ -71,6 +76,9 @@ window.SDBENCH = (() => {
     mode = Object.hasOwn(modes,draft.mode) ? draft.mode : "";
     paired = draft.paired === true;
     search = typeof draft.search === "string" ? draft.search : "";
+    for (const {key} of budgetFields) {
+      if (typeof draft.limits?.[key] === "string") budgetDraft[key] = draft.limits[key];
+    }
   }
   function option(value, label, selectedValue) {
     return `<option value="${esc(value)}" ${value === selectedValue ? "selected" : ""}>${esc(label)}</option>`;
@@ -80,6 +88,19 @@ window.SDBENCH = (() => {
   }
   function ref(t) {
     return safeUrl(t.input.reference_url, root + "/reference/") || root + "/reference/" + path(t.id);
+  }
+  function budgetControls() {
+    return `<div class="filter-group bench-budget">${budgetFields.map(({key,label,placeholder}) => `<label>${label}
+      <input id="bench-budget-${key}" name="${key}" data-bench-budget type="number" min="1" max="${Number.MAX_SAFE_INTEGER}" step="1"
+        placeholder="${placeholder}" value="${esc(budgetDraft[key] || "")}" ${disabled(busy)}></label>`).join("")}</div>`;
+  }
+  function readBudget() {
+    const limits = {};
+    for (const input of body.querySelectorAll("[data-bench-budget]")) {
+      if (!input.reportValidity()) return null;
+      if (input.value) limits[input.name] = input.valueAsNumber;
+    }
+    return limits;
   }
   function renderCards() {
     return visible().map(t => {
@@ -109,7 +130,7 @@ window.SDBENCH = (() => {
       <select id="bench-mode-filter" aria-label="评测模式">${filters(modes,"全部模式",mode)}</select>
       <button class="chip-filter" data-toggle-paired aria-pressed="${pressed(paired)}">仅看对照组</button>
       <input type="search" id="bench-search" aria-label="搜索题库" placeholder="搜索题号、标题或要求" value="${esc(search)}"></div></div>
-      <div class="bench-tools"><span id="bench-count" class="tiny"></span><div class="filter-group">
+      ${budgetControls()}<div class="bench-tools"><span id="bench-count" class="tiny"></span><div class="filter-group">
       <button class="btn xs secondary" data-select-visible>全选当前结果</button><button class="btn xs secondary" data-clear-selected>清空</button>
       <button class="btn primary sm" data-start-batch ${disabled(busy || !selected.size)}>启动评测批次（${selected.size} 题）</button></div></div>
       <div class="gallery-grid">${renderCards()}</div>`;
@@ -117,13 +138,15 @@ window.SDBENCH = (() => {
   function batchLabel(b) {
     const date = new Date(b.created_at);
     const time = Number.isNaN(date.valueOf()) ? String(b.created_at || "") : date.toLocaleString();
-    return [time, b.items.length + " 题", b.id].filter(Boolean).join(" · ");
+    const limits = budgetFields.filter(({key}) => b[key] != null).map(({key,unit}) => b[key].toLocaleString() + " " + unit);
+    return [time, b.items.length + " 题", limits.length ? "每题 " + limits.join(" / ") : "", b.id].filter(Boolean).join(" · ");
   }
   function chooser(b) {
     return `<label>当前批次 <select id="bench-batch">${batches.map(e => option(e.id,batchLabel(e),b.id)).join("")}</select></label>`;
   }
   function rowStatus(item) {
-    return `<span class="pill tone-${activeStates.has(item.status) ? "wait" : item.status === "completed" ? "done" : "plain"}">${esc(statusText[item.status] || item.status)}</span>`;
+    const label = item.status === "gate_b" ? "门禁 B · " + window.SDGates.gateBLabel(item.gate_b_status) : statusText[item.status] || item.status;
+    return `<span class="pill tone-${activeStates.has(item.status) ? "wait" : item.status === "completed" ? "done" : "plain"}">${esc(label)}</span>`;
   }
   function progress(b) {
     const pending = b.items.filter(i => gates.has(i.status) && i.job_id && !i.cancel_pending);
@@ -191,6 +214,7 @@ window.SDBENCH = (() => {
       ${metric("从通过到未通过",delta ? delta.regressed+" 题" : "—",compared)}</div>
       ${!sameVersion(b,catalog) ? '<p class="tiny">当前题库与批次版本不匹配。分类矩阵和重跑需要此批次使用的题库。</p>' : `<section class="bench-panel"><div class="bench-tools"><h2>视觉能力 × 结构复杂度</h2>
       <button class="btn sm primary" data-rerun-failed ${disabled(!failed.length || busy)}>重跑未通过或执行失败题（${failed.length}）</button></div>
+      ${budgetControls()}
       <div class="bench-table-wrap"><table class="heatmap-table"><thead><tr><th>能力</th>
       ${Object.entries(levels).map(([k,v]) => `<th>${k} · ${v}</th>`).join("")}</tr></thead><tbody>
       ${Object.entries(cats).map(([k,v]) => `<tr><th>${k} · ${v}</th>${Object.keys(levels).map(s => heatCell(b,k,s)).join("")}</tr>`).join("")}</tbody></table></div>
@@ -291,16 +315,19 @@ window.SDBENCH = (() => {
   }
   async function start(ids) {
     if (!ids.length) return;
+    const limits = readBudget();
+    if (!limits) return;
     await write(async () => {
-      const key = JSON.stringify([catalog.dataset_id,catalog.version,...ids]);
+      const key = JSON.stringify([catalog.dataset_id,catalog.version,catalog.fingerprint,ids,limits]);
       if (requestKey !== key) {
         requestKey = key;
         requestId = storage("requestKey") === key ? storage("requestId") : "";
         requestId ||= crypto.randomUUID();
         storage("requestKey",key); storage("requestId",requestId);
       }
-      const batch = await live().post(root+"/batches", {task_ids:ids,request_id:requestId});
+      const batch = await live().post(root+"/batches", {task_ids:ids,request_id:requestId,...limits});
       requestKey = ""; storage("requestKey",null); storage("requestId",null);
+      budgetDraft = {}; saveGallery();
       saveBatch(batch); live().toast(`批次已创建，共 ${batch.items.length} 题`);
     });
   }
@@ -456,6 +483,11 @@ window.SDBENCH = (() => {
     body = el.querySelector(".bench-content"); dialog = el.querySelector("dialog");
     container.addEventListener("click",handleClick);
     container.addEventListener("input",e => {
+      if (e.target.matches("[data-bench-budget]")) {
+        budgetDraft[e.target.name] = e.target.value;
+        saveGallery();
+        return;
+      }
       if (e.target.id !== "bench-search" || e.isComposing) return;
       search = e.target.value;
       saveGallery();

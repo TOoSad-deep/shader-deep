@@ -311,7 +311,7 @@ class WebHTTPTests(TestCase):
 
     def test_retry_current_frame_and_supply_ids_for_an_older_diagnosis(self) -> None:
         current = {"id": "C1", "preview_path": "candidate.png"}
-        workflow: dict[str, JsonValue] = {"allowed_actions": ["archive", "reroute", "retry_review"]}
+        workflow: dict[str, JsonValue] = {"allowed_actions": ["archive", "reroute", "retry_review"], "gate_b_status": "review"}
         state = {
             "directory": "/jobs/fixed",
             "reference_path": "reference.png",
@@ -338,6 +338,7 @@ class WebHTTPTests(TestCase):
             page.route("**/files/fixed/*.png", lambda route: route.fulfill(content_type="image/png", body=png_bytes()))
             page.route("**/api/advance/fixed", lambda route: route.fulfill(json={"ok": True}))
             page.goto(self.server.origin)
+            self.assert_gate_b_status(page, "候选待评审")
             expect(page.locator("#gate-action")).to_have_value("retry_review")
             with page.expect_request("**/api/advance/fixed") as retry:
                 page.locator("#gate-submit").click()
@@ -346,7 +347,9 @@ class WebHTTPTests(TestCase):
             current.update(review_path="review", verdict="needs_revision", diagnosis_path="card.json")
             workflow["acceptance"] = {"candidate_id": "C1", "effect": "deliver_scene", "reason_required": True}
             workflow["allowed_actions"] = ["accept", "archive", "reroute", "revise"]
+            workflow["gate_b_status"] = "acceptance"
             state["revision"] = 5
+            self.assert_gate_b_status(page, "待验收")
             expect(page.locator("#gate-action")).to_have_value("accept")
             self.assertEqual(page.locator('#gate-action option[value="retry_review"]').count(), 0)
             page.locator("#gate-action").select_option("revise")
@@ -358,8 +361,43 @@ class WebHTTPTests(TestCase):
             )
             workflow.pop("acceptance")
             workflow["allowed_actions"] = ["archive", "reroute"]
+            workflow["gate_b_status"] = "no_candidate"
             state.update(revision=6, current_candidate=None, candidates=[current], reason="本轮生成未选定候选")
+            self.assert_gate_b_status(page, "本轮未选定候选")
             self.assert_empty_round_reroute(page)
+            workflow.pop("gate_b_status")
+            self.assert_gate_b_status(page, "待处理")
+
+    @staticmethod
+    def assert_gate_b_status(page: Page, label: str) -> None:
+        expect(page.locator("#gate-title")).to_have_text(label)
+        expect(page.locator("#studio-run-status")).to_have_text(f"门禁 B · {label}")
+        expect(page.locator('[data-job-id="fixed"] .run-item-meta')).to_contain_text(f"门禁 B · {label}")
+
+    def test_benchmark_rows_distinguish_an_empty_round_from_candidates_awaiting_acceptance(self) -> None:
+        items = [
+            {"task_id": "T-C1-01", "status": "gate_b", "gate_b_status": "acceptance"},
+            {"task_id": "T-C5-13", "status": "gate_b", "gate_b_status": "no_candidate"},
+            {"task_id": "T-C7-R01", "status": "gate_b", "gate_b_status": "acceptance"},
+            {"task_id": "历史运行", "status": "gate_b"},
+        ]
+        identity = {"dataset_id": "test", "version": "v1", "fingerprint": "fixture"}
+        catalog = {**identity, "tasks": [], "suites": []}
+        batch = {**identity, "id": "local-fixture", "items": items}
+        with sync_playwright() as playwright, playwright.chromium.launch(channel="chromium", headless=True, chromium_sandbox=True) as browser:
+            page = browser.new_page()
+            page.route("**/api/bench/catalog", lambda route: route.fulfill(json=catalog))
+            page.route("**/api/bench/batches", lambda route: route.fulfill(json=[batch]))
+            page.goto(self.server.origin + "/?view=bench")
+            page.locator('[data-bench-tab="progress"]').click()
+            for task, label in (
+                ("T-C1-01", "待验收"),
+                ("T-C5-13", "本轮未选定候选"),
+                ("T-C7-R01", "待验收"),
+                ("历史运行", "待处理"),
+            ):
+                row = page.get_by_role("row").filter(has_text=task)
+                expect(row.locator(".pill")).to_have_text(f"门禁 B · {label}")
 
     def assert_empty_round_reroute(self, page: Page) -> None:
         empty = page.get_by_role("button", name="本轮暂无候选", exact=True)

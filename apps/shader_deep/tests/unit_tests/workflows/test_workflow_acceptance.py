@@ -25,6 +25,7 @@ from shader_deep.infrastructure.storage.review_package import (
     write_review_package,
 )
 from shader_deep.studio import graph
+from shader_deep.web.jobs import ArchivedProcess, Job, Submission
 from shader_deep.workflows.optimization_workflow import GateBDecision, advance_workflow, read_workflow
 from shader_deep.workflows.optimization_workflow.contracts import WorkflowCandidate, WorkflowState
 from tests.unit_tests.fixtures._review_fixture import review_request
@@ -114,6 +115,7 @@ class WorkflowAcceptanceTests(TestCase):
     def test_minor_difference_remains_in_the_formal_report_after_acceptance_without_reason(self) -> None:
         state = self._save_workflow(self.candidate)
         panel = _panel(state)
+        self.assertEqual(panel["gate_b_status"], "acceptance")
         self.assertEqual(panel["acceptance"], {"candidate_id": self.candidate.id, "effect": "deliver_scene", "reason_required": False})
         assessment = panel["visual_assessment"]
         self.assertEqual(assessment["status"], "differences_observed")
@@ -146,10 +148,40 @@ class WorkflowAcceptanceTests(TestCase):
     def test_strict_reason_cannot_substitute_for_a_verified_formal_report(self) -> None:
         state = self._save_workflow(self.candidate, strict_adoption=True)
         (self.root / "formal-review" / "review.json").write_text("{}", encoding="utf-8")
-        self.assertNotIn("acceptance", _panel(state))
+        panel = _panel(state)
+        self.assertNotIn("acceptance", panel)
+        self.assertEqual(panel["gate_b_status"], "needs_decision")
         with self.assertRaises(ValueError):
             advance_workflow(self.root, GateBDecision(action="accept", expected_revision=state.revision, reason="已人工确认"))
         self.assertFalse((self.root / "delivery").exists())
+
+    def test_workbench_and_benchmark_refresh_gate_b_when_only_evidence_changes(self) -> None:
+        output = self.root.parent.rename(self.studio / "output")
+        self.root = output / self.root.name
+        self.reference = self.root / self.reference.name
+        self._save_workflow(self.candidate, strict_adoption=True)
+        job = Job("web-tests", self.studio, Submission(mode="workflow", prompt="复刻圆弧"), ArchivedProcess(0))
+        snapshot = self.root / "workflow.json"
+        original = snapshot.read_bytes()
+        manifest = self.root / "formal-review" / "manifest.json"
+        workflow = job.snapshot()["workflow"]
+        self.assertEqual(workflow["gate_b_status"], "acceptance")
+        self.assertIn("archive", workflow["allowed_actions"])
+        with patch.object(Path, "rglob", side_effect=AssertionError("stable file lists need not be rebuilt")):
+            hidden = manifest.rename(manifest.with_suffix(".hidden"))
+            workflow = job.snapshot()["workflow"]
+            self.assertEqual(workflow["gate_b_status"], "needs_decision")
+            self.assertEqual(job.status_details()[1]["gate_b_status"], workflow["gate_b_status"])
+            self.assertNotIn("accept", workflow["allowed_actions"])
+            self.assertNotIn("acceptance", workflow)
+
+            hidden.rename(manifest)
+            workflow = job.snapshot()["workflow"]
+            self.assertEqual(workflow["gate_b_status"], "acceptance")
+            self.assertEqual(job.status_details()[1]["gate_b_status"], workflow["gate_b_status"])
+            (self.root / "delivery").mkdir()
+            self.assertEqual(job.snapshot()["workflow"]["allowed_actions"], ["accept"])
+        self.assertEqual(snapshot.read_bytes(), original)
 
     def test_no_candidate_and_missing_review_conclusion_cannot_be_accepted(self) -> None:
         for candidate, error in (
@@ -166,6 +198,13 @@ class WorkflowAcceptanceTests(TestCase):
                 with self.assertRaisesRegex(ValueError, error):
                     advance_workflow(self.root, GateBDecision(action="accept", reason="人工确认"))
                 self.assertFalse((self.root / "delivery").exists())
+
+    def test_gate_b_status_describes_the_current_available_step(self) -> None:
+        empty = _panel(self._save_workflow(None))
+        self.assertEqual(empty["gate_b_status"], "no_candidate")
+        self.assertEqual(empty["allowed_actions"], ["archive", "reroute"])
+        unreviewed = self.candidate.model_copy(update={"review_path": None, "verdict": None})
+        self.assertEqual(_panel(self._save_workflow(unreviewed))["gate_b_status"], "review")
 
     def test_scene_regression_requires_an_explicit_reason_and_studio_output_stays_a_workflow_state(self) -> None:
         state = self._save_workflow(self.candidate.model_copy(update={"regressions": ("shape-check",)}))

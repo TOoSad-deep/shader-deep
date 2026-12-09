@@ -13,7 +13,8 @@ from types import SimpleNamespace
 from typing import TYPE_CHECKING
 from unittest.mock import patch
 
-from langchain_core.language_models.fake_chat_models import FakeListChatModel
+from langchain_core.language_models.fake_chat_models import FakeListChatModel, GenericFakeChatModel
+from langchain_core.messages import AIMessage
 from langgraph.checkpoint.memory import InMemorySaver
 from langsmith import tracing_context
 from PIL import Image
@@ -106,8 +107,9 @@ class OptimizationWorkflowTests(unittest.TestCase):
     def test_truncated_plan_reports_remaining_workflow_budget(self) -> None:
         def truncated(_observation: Path, _request: str, *, options: PlanningOptions, **_kwargs: object) -> PlanningOutcome:
             directory = create_run_directory(options.output_dir)
-            model = workflow_model(FakeListChatModel(responses=["无完整用量回执"]))
-            model.invoke("规划请求")
+            receipt = AIMessage(content="规划回复被截断", usage_metadata={"input_tokens": 23, "output_tokens": 58, "total_tokens": 81})
+            model = workflow_model(GenericFakeChatModel(messages=iter((receipt,))))
+            model.invoke("规划请求", max_tokens=58)
             return PlanningOutcome(
                 run_dir=directory,
                 report_dir=None,
@@ -125,6 +127,7 @@ class OptimizationWorkflowTests(unittest.TestCase):
                     self.assertIn("规划模型的单次回复", result.reason)
                     self.assertIn(f"全局剩余可分配输出额度 {result.remaining_output_tokens} token", result.reason)
                     self.assertEqual(result.remaining_output_tokens == 0, exhausted)
+                    self.assertEqual((result.reported_output_tokens, result.unconfirmed_requests), (58, 0))
 
     def test_first_planning_call_limit_can_replan_from_published_observations(self) -> None:
         def stop_plan(_observation: Path, _request: str, *, options: PlanningOptions, **_kwargs: object) -> PlanningOutcome:
@@ -782,6 +785,31 @@ class OptimizationWorkflowTests(unittest.TestCase):
                 if reason == "blocked":
                     self.assertIn("缺少必需的背景", state.reason)
                     self.assertIn("provide_input", state.reason)
+
+    def test_technical_generation_stop_waits_for_manual_action_without_selecting_a_trial(self) -> None:
+        start = start_workflow(self.reference, _REQUEST, output_dir=self.root / "runs")
+        directory = create_run_directory(Path(start.directory) / "generation")
+        board = new_blackboard()
+        result = ResultRecord(id=f"{directory.name}-blocked", task_id="G1", status="blocked", summary="生成回复被截断")
+        board["results"][result.id] = result
+        outcome = GenerationOutcome(
+            state=board,
+            run_dir=directory,
+            selected_candidate=None,
+            stop_reason="blocked",
+            technical_stop_cause="output_limit",
+            attempts=0,
+            model_calls=1,
+        )
+        with patch("shader_deep.workflows.optimization_workflow.entry.run_generation_from_planning", return_value=outcome) as generate:
+            state = advance_workflow(Path(start.directory), GateADecision(action="generate_scene", sketch_id="S1"))
+        generate.assert_called_once()
+        self.assertEqual(state.phase, "gate_b")
+        self.assertIsNone(state.current_candidate)
+        self.assertIn(str(directory.relative_to(start.directory) / "run.json"), state.reason)
+        self.assertIn("被截断", state.reason)
+        self.assertNotIn("try_another_scheme", state.reason)
+        self.assertEqual(state.remaining_model_calls, start.remaining_model_calls - 1)
 
     def test_retry_criteria_reuses_only_valid_unfrozen_packages_and_remaining_budget(self) -> None:
         request = read_planning_package(self.fixture).source.request

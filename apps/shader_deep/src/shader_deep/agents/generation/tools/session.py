@@ -18,7 +18,7 @@ from pydantic import Field, StrictInt
 
 from shader_deep.agents.generation.contracts import GenerationOutcome
 from shader_deep.agents.generation.memory import GenerationMemory, ReadMaterialRequest, WorkflowRecall
-from shader_deep.agents.generation.tools.finish import select_candidate, stop_generation
+from shader_deep.agents.generation.tools.finish import select_candidate, stop_for_technical_cause, stop_generation
 from shader_deep.agents.generation.tools.optimize import optimize_candidate
 from shader_deep.agents.generation.tools.patch import patch_candidate
 from shader_deep.agents.generation.tools.render import render_candidate
@@ -36,7 +36,9 @@ if TYPE_CHECKING:
     from types import TracebackType
     from typing import Self
 
+    from shader_deep.agents.generation.contracts import GenerationStopCause
     from shader_deep.agents.generation.options import GenerationOptions
+    from shader_deep.agents.generation.tools.render import CompileFingerprint, FailedCompilation
     from shader_deep.domain.local_probe import LocalProbeBinding
     from shader_deep.domain.tasks import BlackboardState, CandidateRecord
     from shader_deep.infrastructure.storage.generation_inputs import CapturedGenerationInputs
@@ -78,6 +80,7 @@ class RenderSession:
         self.model_calls = 0
         self.token_usage: dict[str, int] | None = None
         self.stop_reason = "running"
+        self.technical_stop_cause: GenerationStopCause | None = None
         self.error: str | None = None
         self.selected: CandidateRecord | None = None
         self.baked_code_path: Path | None = None
@@ -90,6 +93,12 @@ class RenderSession:
         self.successful: set[str] = set()
         self.pixel_comparisons: dict[str, dict[str, object]] = {}
         self.patch_history: dict[str, dict[str, object]] = {}
+        self.compile_failures: dict[CompileFingerprint, FailedCompilation] = {}
+        self.compile_diagnostics: dict[str, dict[str, object]] = {}
+        self.compile_failure_reuses: dict[str, int] = {}
+        self._compile_replay_candidate: str | None = None
+        self._compile_round_has_other_tools = False
+        self._compile_replay_streak = 0
         self.selection_check: dict[str, object] | None = None
         self._worker: ThreadPoolExecutor | None = None
         self.renderer: WebGL2Renderer | None = None
@@ -173,6 +182,8 @@ class RenderSession:
                 "phase": "generation",
                 "candidate_pixel_comparisons": self.pixel_comparisons,
                 "patch_history": self.patch_history,
+                "compile_diagnostics": self.compile_diagnostics,
+                "compile_failure_reuses": self.compile_failure_reuses,
                 "selection_check": self.selection_check,
                 **self._input_details(),
                 "render": {"width": self.options.width, "height": self.options.height, "time": self.options.time},
@@ -184,6 +195,7 @@ class RenderSession:
                 "model_calls": self.model_calls,
                 "token_usage": self.token_usage,
                 "stop_reason": self.stop_reason,
+                **({"technical_stop_cause": self.technical_stop_cause} if self.technical_stop_cause else {}),
                 "error": self.error,
                 "selected_candidate_id": self.selected.id if self.selected is not None else None,
                 "baked_code_path": str(self.baked_code_path) if self.baked_code_path is not None else None,
@@ -265,17 +277,44 @@ class RenderSession:
             raise RuntimeError(msg)
         return self._worker.submit(self.memory.read_materials, items, tool_call_id).result()
 
+    def finished_receipt(self) -> str | None:
+        """终态之后仅提供已登记的结果."""
+        if not self.is_finished:
+            return None
+        return json.dumps(
+            {"status": "already_finished", "stop_reason": self.stop_reason, "candidate_id": self.selected.id if self.selected else None}
+        )
+
     def begin_attempt(self) -> str | None:
-        """在串行线程检查终态和预算, 失败的尝试也计数."""
-        if self.is_finished:
-            return json.dumps(
-                {"status": "already_finished", "stop_reason": self.stop_reason, "candidate_id": self.selected.id if self.selected else None}
-            )
+        """在串行线程领取一次实际尝试, 包括会失败的输入."""
+        if (rejection := self.finished_receipt()) is not None:
+            return rejection
         if self.attempts >= self.options.max_attempts:
             self.save()
             return json.dumps({"status": "attempt_limit", "message": "渲染尝试预算已用完"})
         self.attempts += 1
+        self.note_other_generation_tool()
         return None
+
+    def note_compile_replay(self, candidate_id: str) -> None:
+        """记录复用的失败诊断. 一轮的后续工具仍可提交真实修复."""
+        self.compile_failure_reuses[candidate_id] = self.compile_failure_reuses.get(candidate_id, 0) + 1
+        self._compile_replay_candidate = candidate_id
+
+    def note_other_generation_tool(self) -> None:
+        """将当前响应中的其他工具活动计入本轮."""
+        self._compile_round_has_other_tools = True
+
+    def finish_compile_round(self) -> str | None:
+        """在整批工具运行完毕后, 识别连续只收到编译复用回执的逻辑轮."""
+        candidate = self._compile_replay_candidate
+        if candidate is not None and not self._compile_round_has_other_tools:
+            self._compile_replay_streak += 1
+        else:
+            self._compile_replay_streak = 0
+        self._compile_replay_candidate = None
+        self._compile_round_has_other_tools = False
+        return candidate if self._compile_replay_streak >= 2 else None  # noqa: PLR2004  # 给模型一轮收到复用诊断后的修正机会.
 
     @property
     def local_probe(self) -> LocalProbeBinding | None:
@@ -316,7 +355,7 @@ class RenderSession:
             parameter_specs: 参数模式可为连续量声明同名 GLSL uniform 与类型、默认值、上下界; 无参代码省略.
 
         Returns:
-            候选 ID、执行状态和剩余尝试次数, 成功预览由 Context Builder 加载.
+            候选 ID、执行状态和剩余尝试次数. 同一源码的已确认编译失败返回原诊断. 成功预览由 Context Builder 加载.
         """
         if self._worker is None:
             msg = "Render session is not open"
@@ -395,6 +434,13 @@ class RenderSession:
             raise RuntimeError(msg)
         return self._worker.submit(stop_generation, self, reason, next_action, candidate_ids).result()
 
+    def interrupt_response(self, cause: GenerationStopCause, *, failure_candidate_id: str | None = None) -> str:
+        """通过工具所在的串行线程保存程序停止原因和已渲染试作."""
+        if self._worker is None:
+            msg = "Render session is not open"
+            raise RuntimeError(msg)
+        return self._worker.submit(stop_for_technical_cause, self, cause, failure_candidate_id=failure_candidate_id).result()
+
     def outcome(self) -> GenerationOutcome:
         """提取运行结果.
 
@@ -409,6 +455,7 @@ class RenderSession:
             attempts=self.attempts,
             model_calls=self.model_calls,
             baked_code_path=self.baked_code_path,
+            technical_stop_cause=self.technical_stop_cause,
         )
 
     def _close_renderer(self) -> None:

@@ -10,7 +10,7 @@ from shader_deep.agents.generation.options import WORKFLOW_SCENE_ATTEMPTS
 from shader_deep.domain.local_probe import LocalProbeBinding  # noqa: TC001  # 持久状态需校验局部试验绑定.
 from shader_deep.domain.scene_planning import ObservationRevisionRequest, RiskProbe  # noqa: TC001  # 持久争议和人工试验.
 from shader_deep.domain.visual_review import Digest, EvidenceGapKind, FiniteTime, PixelRegion, ReviewModel, ReviewRequest, ReviewVerdict, Text
-from shader_deep.infrastructure.llm.budget import DEFAULT_OUTPUT_BUDGET
+from shader_deep.infrastructure.llm.budget import DEFAULT_OUTPUT_BUDGET, UnconfirmedRequest
 from shader_deep.workflows.diagnosis import RevisionRoute  # noqa: TC001  # 反序列化门禁动作需要路由枚举.
 
 if TYPE_CHECKING:
@@ -269,6 +269,7 @@ class WorkflowState(ReviewModel):
     reported_output_tokens: _Index = 0
     request_attempts: _Index = 0
     unconfirmed_requests: _Index = 0
+    unconfirmed_request_details: tuple[UnconfirmedRequest, ...] = Field(default=(), exclude_if=lambda value: not value)
     budget_stop: Text | None = None
     observation_path: Text | None = None
     observation_sha256: Digest | None = Field(default=None, exclude_if=lambda value: value is None)

@@ -269,7 +269,14 @@ class BenchmarkService:
         changed = batch.model_copy(deep=True)
         item = changed.items[index]
         try:
-            request = self.materials.workflow_input(item.task_id, self._request_id(batch, index), changed.fingerprint, media=item.media)
+            request = self.materials.workflow_input(
+                item.task_id,
+                self._request_id(batch, index),
+                changed.fingerprint,
+                media=item.media,
+                max_model_calls=changed.max_model_calls,
+                max_output_tokens=changed.max_output_tokens,
+            )
             item.job_id = self.scheduler.start(request)
             item.status = "submitted"
         except (ValueError, OSError, KeyError) as exc:

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, TypedDict
+from typing import TYPE_CHECKING, NotRequired, TypedDict
 
 from shader_deep.domain.benchmark_batch import count_grades
 
@@ -27,6 +27,7 @@ class BenchmarkRow(TypedDict):
     error: str
     grade_version: int
     cancel_pending: bool
+    gate_b_status: NotRequired[str]
 
 
 def progress(batch: BenchmarkBatch, evidence: Mapping[str, BenchmarkEvidence], *, grading_available: bool) -> list[BenchmarkRow]:
@@ -35,21 +36,22 @@ def progress(batch: BenchmarkBatch, evidence: Mapping[str, BenchmarkEvidence], *
     for entry in batch.items:
         current = evidence[entry.task_id]
         grade = entry.valid_grade(current)
-        rows.append(
-            BenchmarkRow(
-                task_id=entry.task_id,
-                job_id=entry.job_id,
-                status=current.status,
-                revision=current.revision if current.gradable else None,
-                can_grade=grading_available and current.gradable,
-                grade=grade,
-                grade_state=grade or ("stale" if entry.grade is not None else "ungraded"),
-                note=entry.note if grade is not None else "",
-                error=entry.error,
-                grade_version=entry.grade_version,
-                cancel_pending=entry.cancel_requested,
-            )
+        row = BenchmarkRow(
+            task_id=entry.task_id,
+            job_id=entry.job_id,
+            status=current.status,
+            revision=current.revision if current.gradable else None,
+            can_grade=grading_available and current.gradable,
+            grade=grade,
+            grade_state=grade or ("stale" if entry.grade is not None else "ungraded"),
+            note=entry.note if grade is not None else "",
+            error=entry.error,
+            grade_version=entry.grade_version,
+            cancel_pending=entry.cancel_requested,
         )
+        if current.gate_b_status is not None:
+            row["gate_b_status"] = current.gate_b_status
+        rows.append(row)
     return rows
 
 

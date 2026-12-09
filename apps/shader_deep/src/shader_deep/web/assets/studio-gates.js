@@ -2,6 +2,17 @@
 
 // Studio 门禁表单、证据读取和提交合同。
 (() => {
+  const gateBLabels = {
+    no_candidate: "本轮未选定候选",
+    acceptance: "待验收",
+    promotion: "待晋升局部片段",
+    review: "候选待评审",
+    diagnosis: "候选待归因",
+    read_only: "历史快照 · 仅供查看",
+  };
+  function gateBLabel(status) {
+    return Object.hasOwn(gateBLabels,status) ? gateBLabels[status] : "待处理";
+  }
   function workflowFile(job, path) {
     if (!path) return null;
     const absolute = path.startsWith("/") ? path : `${job.details.directory}/${path}`;
@@ -229,15 +240,15 @@
       const action = $("gate-action").value;
       const chooser = $("gate-sketch");
       for (const choice of chooser.options) {
-        const plan = job?.workflow.sketches?.find(item => item.id === choice.value);
+        const plan = job?.workflow?.sketches?.find(item => item.id === choice.value);
         choice.disabled = Boolean(plan && action === "run_probe" && !plan.risk_probes?.length);
       }
       if (chooser.selectedOptions[0]?.disabled) chooser.value = "";
       const sketchId = job?.status === "gate_b" ? job.details.sketch_id : chooser.value;
-      const sketch = job?.workflow.sketches?.find(item => item.id === sketchId);
+      const sketch = job?.workflow?.sketches?.find(item => item.id === sketchId);
       syncOptions("gate-alternative", [["","默认方案"], ...(sketch?.alternatives || []).map((item,index) => [String(index), `备选 ${index + 1} · ${item.reason}`])]);
       const compare = action === "compare_plans";
-      const planChoices = (job?.workflow.sketches || []).flatMap(plan =>
+      const planChoices = (job?.workflow?.sketches || []).flatMap(plan =>
         [[null,"默认"],...(plan.alternatives || []).map((alt,i) => [i,alt.reason])].map(([alternative_index,label]) =>
           [JSON.stringify({sketch_id:plan.id,alternative_index}),`${plan.id} · ${label}`]));
       const firstPlan = JSON.stringify({sketch_id:sketchId,alternative_index:$("gate-alternative").value === "" ? null : Number($("gate-alternative").value)});
@@ -439,16 +450,17 @@
     }
     function renderGate(job,viewedCandidate) {
       const phase = job.status;
-      const criteriaRetry = job.workflow?.criteria_retry_available;
+      const workflow = job.workflow || {};
+      const criteriaRetry = workflow.criteria_retry_available;
       const blockedDraft = phase === "blocked" && criteriaRetry;
       $("workflow-panel").hidden = job.mode !== "workflow" || (!["gate_a","gate_b"].includes(phase) && !blockedDraft);
       if ($("workflow-panel").hidden) { if (job.mode !== "workflow" || phase !== "running") shownGate = shownGateView = ""; return; }
-      const state = job.details, current = state.current_candidate, acceptance = job.workflow?.acceptance;
+      const state = job.details, current = state.current_candidate, acceptance = workflow.acceptance;
       updateSubmit(job);
-      const allowed = job.workflow.allowed_actions || [], unavailable = job.workflow.unavailable_actions || {};
-      const key = JSON.stringify([job.id,phase,state.revision,current?.id,allowed,unavailable,job.workflow.rollback_candidate_ids]);
+      const allowed = workflow.allowed_actions || [], unavailable = workflow.unavailable_actions || {};
+      const key = JSON.stringify([job.id,phase,state.revision,current?.id,allowed,unavailable,workflow.rollback_candidate_ids,workflow.gate_b_status]);
       const viewed = viewedCandidate || current;
-      const failure = job.workflow.decision_error;
+      const failure = workflow.decision_error;
       if (failure) { $("gate-error").textContent = failure; $("gate-error").hidden = false; }
       if (shownGate === key) { renderGateView(job,viewed,key); syncReasonRequirement(job); return; }
       shownGate = key;
@@ -456,11 +468,11 @@
       currentDiagnosis = loadDiagnosis(workflowFile(job,current?.diagnosis_path));
       loadCurrentDiagnosis(key,currentDiagnosis);
       renderGateView(job,viewed,key); showComparison(job,key);
-      $("gate-title").textContent = phase === "gate_a" ? (state.observation_retry_available ? "等待重试观察" : state.observation_path && !state.planning_path && !state.observation_revision_request ? "等待重新规划" : "确认方案与评审标准") : blockedDraft ? "标准草拟受阻" : "验收或修订";
+      $("gate-title").textContent = phase === "gate_a" ? (state.observation_retry_available ? "等待重试观察" : state.observation_path && !state.planning_path && !state.observation_revision_request ? "等待重新规划" : "确认方案与评审标准") : blockedDraft ? "标准草拟受阻" : gateBLabel(workflow.gate_b_status);
       renderBudget($("gate-budget"), state);
-      const rollbackIds = job.workflow.rollback_candidate_ids || [];
+      const rollbackIds = workflow.rollback_candidate_ids || [];
       const rollback = reviewedCandidates(state).filter(candidate => rollbackIds.includes(candidate.id));
-      const redraft = job.workflow.criteria_retry_requires_reason;
+      const redraft = workflow.criteria_retry_requires_reason;
       const actions = phase !== "gate_b"
         ? [
           ["retry_observation","重试观察（沿用原图和剩余额度）"],
@@ -489,13 +501,13 @@
       }));
       syncOptions("gate-rollback", [["","请选择已评审候选"], ...rollback.map(row => [row.id,`${candidateLabel(state,row)} · ${row.verdict}`])]);
       $("gate-rollback").value = rollback.some(row => row.id === state.best_candidate?.id) ? state.best_candidate.id : "";
-      syncOptions("gate-sketch", [["","请选择方案"], ...(job.workflow.sketches || []).map(item => [item.id,`${item.id} · ${item.name}`])]);
-      syncOptions("gate-selection",[["","请选择要继续的对照候选"], ...(job.workflow.comparison_candidate_ids || []).map(id => {
+      syncOptions("gate-sketch", [["","请选择方案"], ...(workflow.sketches || []).map(item => [item.id,`${item.id} · ${item.name}`])]);
+      syncOptions("gate-selection",[["","请选择要继续的对照候选"], ...(workflow.comparison_candidate_ids || []).map(id => {
         const row = (state.candidates || []).find(item => item.id === id);
         if (!row) return [id,id];
         return [id,`${row.sketch_id} · ${row.alternative_index == null ? "默认" : "备选 " + (row.alternative_index + 1)} · ${row.verdict}`];
       })]);
-      $("gate-criteria").value = job.workflow.criteria ? JSON.stringify(job.workflow.criteria,null,2) : "";
+      $("gate-criteria").value = workflow.criteria ? JSON.stringify(workflow.criteria,null,2) : "";
       buildChecklist();
       for (const id of ["gate-reason","gate-time","gate-route","gate-disputed","gate-probe-context","gate-second-context","gate-parameters"]) $(id).value = "";
       $("gate-error").hidden = !failure;
@@ -596,5 +608,5 @@
     };
     return {render: renderGate};
   }
-  window.SDGates = {mount, workflowFile, candidateLabel, reviewedCandidates, renderBudget};
+  window.SDGates = {mount, workflowFile, candidateLabel, reviewedCandidates, renderBudget, gateBLabel};
 })();

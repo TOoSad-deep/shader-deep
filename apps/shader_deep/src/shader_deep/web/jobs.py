@@ -40,7 +40,7 @@ from shader_deep.workflows.optimization_workflow import (
     read_workflow_view,
     workflow_artifact,
 )
-from shader_deep.workflows.optimization_workflow.query import gate_asset, workflow_gate_options
+from shader_deep.workflows.optimization_workflow.query import gate_asset, gate_b_status, workflow_gate_options
 
 if TYPE_CHECKING:
     from shader_deep.domain.exploration import ExplorationClassification
@@ -250,11 +250,14 @@ class Job:
         return self._status(code, self.details() if code is not None and not self.cancelled else {})
 
     def status_details(self) -> tuple[str, dict[str, JsonValue]]:
-        """从一次制品读取返回任务状态和版本, 供工作台和评测登记."""
+        """从同一快照提供任务状态、版本及门禁 B 显示状态."""
         code = self.process.poll()
         self.save_exit(code)
-        details = self.details()
-        return self._status(code, details), details
+        details, state = self._read_details(self._details_path())
+        status = self._status(code, details)
+        if status == "gate_b":
+            details["gate_b_status"] = gate_b_status(state)
+        return status, details
 
     def _status(self, code: int | None, details: dict[str, JsonValue]) -> str:
         if self.cancelled:
@@ -319,6 +322,8 @@ class Job:
             if state.get("phase") in ("gate_a", "gate_b"):
                 # null 表示快照无法校验, 工作台仍可读取已有材料.
                 details.update(review_only_gate=None, comparison_only_gate=None)
+                if state["phase"] == "gate_b":
+                    details["gate_b_status"] = gate_b_status(None)
         if workflow is not None:
             details.update(self._control_details(directory, workflow, code))
         if code == WORKFLOW_DECISION_ERROR and self.decision_log_offset is not None:
@@ -408,6 +413,9 @@ class Job:
         log = self.root / "stderr.log"
         key = self._snapshot_key(code, path, directory, log) if code is not None else None
         if key is not None and key == self._cached_key:
+            # 正式评审和交付可在原修订号下变化, 每次读取都重新核对门禁 B.
+            if directory is not None and self._cached_snapshot["status"] == "gate_b":
+                return {**self._cached_snapshot, **self._snapshot_state(code, path, directory)}
             return self._cached_snapshot
         snapshot = self._read_snapshot(code, path, directory, log)
         self._cached_key = key
@@ -426,8 +434,6 @@ class Job:
             for path in sorted(self.root.rglob("*"))
             if path.suffix in SUFFIXES and self._downloadable(path) is not None
         ]
-        details, state = self._read_details(path, for_display=True)
-        workflow = self._workflow_details(directory, details, state, code) if directory is not None else {}
         return {
             "id": self.identity,
             "mode": self.request.mode,
@@ -436,14 +442,17 @@ class Job:
             "source_package": self.request.source_package,
             "packages": self.package_options(),
             "prompt": self.request.prompt,
-            "status": self._status(code, details),
             "directory": str(self.root),
             "files": files,
             "log": _tail(log),
-            "details": details,
-            "workflow": workflow,
+            **self._snapshot_state(code, path, directory),
             **_report_details(self.report() if self.request.mode == "analyze" else None),
         }
+
+    def _snapshot_state(self, code: int | None, path: Path | None, directory: Path | None) -> dict[str, JsonValue]:
+        details, state = self._read_details(path, for_display=True)
+        workflow = self._workflow_details(directory, details, state, code) if directory is not None else {}
+        return {"status": self._status(code, details), "details": details, "workflow": workflow}
 
     def stop(self) -> None:
         """终止本任务及其浏览器子进程, 保留已有文件并回收进程."""

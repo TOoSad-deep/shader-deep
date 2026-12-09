@@ -9,6 +9,7 @@ from uuid import UUID  # noqa: TC003  # Pydantic 在运行时解析批次标识.
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from shader_deep.domain.benchmark import PositiveInt  # noqa: TC001  # Pydantic 在运行时读取正整数约束.
 from shader_deep.domain.visual_review import Digest  # noqa: TC001  # Pydantic 在运行时读取摘要约束.
 
 if TYPE_CHECKING:
@@ -27,7 +28,13 @@ class _Model(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
 
-class StartBenchmark(_Model):
+class _WorkflowLimits(_Model):
+    # 缺省保留正常工作流默认值, 旧批次文件无需迁移.
+    max_model_calls: PositiveInt | None = Field(default=None, exclude_if=lambda value: value is None)
+    max_output_tokens: PositiveInt | None = Field(default=None, exclude_if=lambda value: value is None)
+
+
+class StartBenchmark(_WorkflowLimits):
     """从固定题库创建评测批次的请求."""
 
     request_id: UUID
@@ -56,10 +63,11 @@ class CheckBenchmarkGrade(_Model):
 
 @dataclass(frozen=True)
 class BenchmarkEvidence:
-    """用于评测的工作流状态与同一快照中的修订号."""
+    """以同一快照读取评测工作流状态、修订号及门禁显示信息."""
 
     status: str
     revision: int | None = None
+    gate_b_status: str | None = None
 
     @property
     def gradable(self) -> bool:
@@ -136,7 +144,7 @@ class BenchmarkBatchItem(_Model):
         self.cancel_requested = False
 
 
-class BenchmarkBatch(_Model):
+class BenchmarkBatch(_WorkflowLimits):
     """将有序题单固定到创建批次时使用的数据集."""
 
     id: UUID
@@ -163,12 +171,17 @@ class BenchmarkBatch(_Model):
             fingerprint=dataset.fingerprint,
             created_at=created_at,
             items=[BenchmarkBatchItem(task_id=task_id) for task_id in request.task_ids],
+            max_model_calls=request.max_model_calls,
+            max_output_tokens=request.max_output_tokens,
         )
 
     def check_retry(self, request: StartBenchmark) -> None:
-        """相同请求标识必须携带原有题单和顺序."""
+        """相同请求标识必须携带原有题单、顺序和每题预算."""
         if [item.task_id for item in self.items] != request.task_ids:
             msg = "请求标识已用于其他题单"
+            raise ValueError(msg)
+        if (self.max_model_calls, self.max_output_tokens) != (request.max_model_calls, request.max_output_tokens):
+            msg = "请求标识已用于其他评测预算"
             raise ValueError(msg)
 
     def item_for(self, task_id: str) -> BenchmarkBatchItem:

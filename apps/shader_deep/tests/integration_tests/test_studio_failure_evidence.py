@@ -155,6 +155,8 @@ class StudioFailureEvidenceTests(TestCase):
         path.write_text(json.dumps(state))
         self.page.goto(self.origin + "/?run=web-dispute")
         expect(self.page.locator("#studio-run-status")).to_be_visible()
+        expect(self.page.locator("#studio-run-status")).to_have_text("门禁 B · 历史快照 · 仅供查看")
+        expect(self.page.locator("#gate-title")).to_have_text("历史快照 · 仅供查看")
         expect(self.page.locator("#gate-submit")).to_be_visible()
         expect(self.page.locator("#gate-submit")).to_be_disabled()
 

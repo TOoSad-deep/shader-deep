@@ -505,11 +505,14 @@ class LiveStudioTests(TestCase):
 
     def test_benchmark_single_task_opens_its_actual_job(self) -> None:
         self.page.locator('[data-nav="bench"]').click()
+        self.page.get_by_label("每题模型调用上限").fill("40")
+        self.page.get_by_label("每题输出 token 上限").fill("100000")
         with self.page.expect_response(lambda res: res.url.endswith("/api/bench/batches") and res.request.method == "POST") as started:
             self.page.locator("[data-quick-single]").first.click()
         self.assertTrue(started.value.ok, started.value.text())
         request = started.value.request.post_data_json
         self.assertEqual(len(request["task_ids"]), 1)
+        self.assertEqual((request["max_model_calls"], request["max_output_tokens"]), (40, 100_000))
         queue = self.page.locator("[data-enter-queue]")
         expect(queue).to_be_enabled(timeout=WAIT_FOR_CLI)
         queue.click()
@@ -517,6 +520,9 @@ class LiveStudioTests(TestCase):
         identity = next(iter(self.server.jobs.items))
         expect(self.page.locator(f'[data-job-id="{identity}"]')).to_be_visible()
         self.assertEqual(self.server.jobs.items[identity].status(), "gate_a")
+        state = self.server.jobs.items[identity].workflow_state()
+        self.assertIsNotNone(state)
+        self.assertEqual((state.max_model_calls, state.max_output_tokens), (40, 100_000))
 
     def _assert_changed_reference_blocks_grade(self, grade: Locator) -> None:
         asset = self.server.bench.data.loaded.asset_root / "media" / "c1.png"

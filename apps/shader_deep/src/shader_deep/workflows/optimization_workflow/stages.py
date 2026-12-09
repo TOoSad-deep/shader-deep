@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import re
 from collections import deque
+from contextlib import closing
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, TypeVar
@@ -141,9 +142,12 @@ class _Context:
 
     def review_options(self, *, calls: int, output_dir: Path | None = None) -> ReviewOptions:
         options = ReviewOptions(max_model_calls=calls, output_dir=output_dir)
-        return replace(options, max_output_tokens=workflow_role_output_limit(options.max_output_tokens, self.model))
+        return replace(options, max_output_tokens=self.role_output_limit(options.max_output_tokens))
 
-    def budget(self) -> RequestBudget:
+    def role_output_limit(self, default: int, *, explicit: bool = False) -> int:
+        return workflow_role_output_limit(default, self.model, workflow_output_total=self.state.max_output_tokens, explicit_role_limit=explicit)
+
+    def budget(self, label: str) -> RequestBudget:
         s = self.state
         balance = TokenBalance(
             s.remaining_output_tokens,
@@ -152,8 +156,9 @@ class _Context:
             s.reported_output_tokens,
             s.request_attempts,
             s.unconfirmed_requests,
+            s.unconfirmed_request_details,
         )
-        return RequestBudget(balance, s.model_context_tokens, self._save_balance)
+        return RequestBudget(balance, s.model_context_tokens, self._save_balance, stage=label, workflow_output_total=s.max_output_tokens)
 
     def _save_balance(self, balance: TokenBalance) -> None:
         self.update(
@@ -163,6 +168,7 @@ class _Context:
             reported_output_tokens=balance.output_used,
             request_attempts=balance.attempts,
             unconfirmed_requests=balance.unconfirmed,
+            unconfirmed_request_details=balance.unconfirmed_details,
         )
 
     def invoke(self, label: str, limit: int, operation: Callable[[int], _T], count: Callable[[_T, int], int]) -> _T:
@@ -179,13 +185,13 @@ class _Context:
             raise _BudgetExhaustedError(msg)
         # 执行前预留, 进程异常退出后也不会重复使用可能已消耗的额度.
         self.update(remaining_model_calls=available - reserved, inflight=label)
-        meter = self.budget()
+        meter = self.budget(label)
         _trace(self.state, "stage_start", stage=label, calls_reserved=reserved)
         config = merge_configs(
             ensure_config(), {"metadata": {"shader_workflow": self.directory.name, "workflow_round": self.state.round, "workflow_stage": label}}
         )
         try:
-            with meter_requests(meter), set_config_context(config) as stage_context:
+            with closing(meter), meter_requests(meter), set_config_context(config) as stage_context:
                 result = stage_context.run(operation, reserved)
             spent = count(result, reserved)
         except Exception as exc:  # 模型及制品阶段都必须保留预算预留和失败事实.
@@ -236,6 +242,10 @@ def _observation_records(observations: SceneObservations) -> dict[str, str]:
 
 def _observe(context: _Context, revision: ObservationRevisionRequest | None) -> bool:
     options = load_analysis_options()
+    explicit = any(
+        name == "max_output_tokens" and source in {"cli", "yaml"} and value == options.max_output_tokens
+        for name, source, value in options._output_token_sources
+    )
     prior_path = context.state.observation_path
     prior = context.observation_snapshot() if prior_path is not None else None
     previous = None
@@ -252,7 +262,7 @@ def _observe(context: _Context, revision: ObservationRevisionRequest | None) -> 
             options=replace(
                 options,
                 max_model_calls=calls,
-                max_output_tokens=workflow_role_output_limit(options.max_output_tokens, context.model),
+                max_output_tokens=context.role_output_limit(options.max_output_tokens, explicit=explicit),
                 output_dir=context.directory / "analysis",
             ),
             revision=previous,
@@ -386,6 +396,8 @@ def _plan(context: _Context, feedback: tuple[str, ...] = (), revision: PlanningR
     if revision is not None and not revision.affected and not revision.changed_metadata and not feedback and not confirm_dispute:
         _reuse_plan(context, revision)
         return
+    options = PlanningOptions(output_dir=context.directory / "planning")
+    options = replace(options, max_output_tokens=context.role_output_limit(options.max_output_tokens))
     try:
         outcome = context.invoke(
             "planning",
@@ -393,7 +405,7 @@ def _plan(context: _Context, feedback: tuple[str, ...] = (), revision: PlanningR
             lambda calls: run_planning(
                 context.asset(context.state.observation_path),
                 context.state.request,
-                options=PlanningOptions(max_model_calls=calls, output_dir=context.directory / "planning"),
+                options=replace(options, max_model_calls=calls),
                 generation_options=context.generation_options(calls=1),
                 model=context.model,
                 revision_feedback=feedback,

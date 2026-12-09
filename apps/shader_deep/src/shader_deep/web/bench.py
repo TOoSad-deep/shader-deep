@@ -57,7 +57,8 @@ class _JobsScheduler:
             return BenchmarkEvidence("interrupted")
         status, details = job.status_details()
         revision = details.get("revision")
-        return BenchmarkEvidence(status, revision if type(revision) is int else None)
+        gate = details.get("gate_b_status")
+        return BenchmarkEvidence(status, revision if type(revision) is int else None, gate_b_status=gate if isinstance(gate, str) else None)
 
     def stop(self, identity: str) -> None:
         if job := self.jobs.items.get(identity):

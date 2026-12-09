@@ -79,6 +79,7 @@ if TYPE_CHECKING:
 
     from langchain_core.language_models import BaseChatModel
 
+    from shader_deep.agents.generation.contracts import GenerationOutcome
     from shader_deep.domain.local_probe import LocalProbeBinding
     from shader_deep.domain.visual_review import BoundReviewCriteria, ReviewRequest
     from shader_deep.infrastructure.storage.planning_package import PlanningPackage
@@ -418,6 +419,22 @@ def _start_generation(context: _Context, probe: LocalProbeBinding | None, planni
     return probe
 
 
+def _unfinished_generation(context: _Context, outcome: GenerationOutcome, probe: LocalProbeBinding | None) -> None:
+    location = _relative(context.directory, outcome.run_dir)
+    reason = f"Generation ended {outcome.stop_reason}; see {location}."
+    if outcome.stop_reason == "blocked":
+        stopped = outcome.state["results"].get(f"{outcome.run_dir.name}-blocked")
+        if stopped is not None and stopped.status == "blocked":
+            if outcome.technical_stop_cause:
+                reason = f"{stopped.summary} 本轮有 {len(stopped.candidate_ids)} 份已渲染试作, 见 {location}/run.json。"
+            else:
+                reason = f"{stopped.summary} ({stopped.recommendation or 'blocked'}). {reason}"
+        if probe is None and (not outcome.technical_stop_cause or not context.state.model_budget_available):
+            _blocked(context, reason)
+            return
+    context.update(current_candidate=None, reason=reason)
+
+
 def _generate_candidate(
     context: _Context,
     probe: LocalProbeBinding | None = None,
@@ -455,15 +472,7 @@ def _generate_candidate(
     )
     archive_generation(context.directory, outcome.run_dir, outcome.state["candidates"].values(), time)
     if outcome.selected_candidate is None:
-        reason = f"Generation ended {outcome.stop_reason}; see {_relative(context.directory, outcome.run_dir)}."
-        if outcome.stop_reason == "blocked":
-            stopped = outcome.state["results"].get(f"{outcome.run_dir.name}-blocked")
-            if stopped is not None and stopped.status == "blocked":
-                reason = f"{stopped.summary} ({stopped.recommendation or 'blocked'}). {reason}"
-            if probe is None:
-                _blocked(context, reason)
-                return None
-        context.update(current_candidate=None, reason=reason)
+        _unfinished_generation(context, outcome, probe)
         return None
     optimization = selected_optimization(outcome.run_dir, outcome.selected_candidate.id)
     candidate = _candidate(

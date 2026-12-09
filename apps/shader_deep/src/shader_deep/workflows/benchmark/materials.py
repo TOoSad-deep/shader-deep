@@ -23,6 +23,8 @@ class BenchmarkWorkflowInput:
     reference_png: bytes
     prompt: str
     time: float
+    max_model_calls: int | None = None
+    max_output_tokens: int | None = None
 
 
 @dataclass(frozen=True)
@@ -52,7 +54,14 @@ class BenchmarkMaterials(BenchmarkCatalog):
     """从同一固定题库建立执行和人工评分的两条材料路径."""
 
     def workflow_input(
-        self, task_id: str, request_id: str, fingerprint: str, *, media: BenchmarkMediaIdentity | None = None
+        self,
+        task_id: str,
+        request_id: str,
+        fingerprint: str,
+        *,
+        media: BenchmarkMediaIdentity | None = None,
+        max_model_calls: int | None = None,
+        max_output_tokens: int | None = None,
     ) -> BenchmarkWorkflowInput:
         """绑定主参考和采样时刻, 仅把脱敏输入交给工作流."""
         if not self.grading_available(fingerprint, refresh=True):
@@ -67,7 +76,7 @@ class BenchmarkMaterials(BenchmarkCatalog):
             prompt += f"\n主参考帧 iTime={frame_time:g} 秒, 作品将在 {times} 秒采样."
         reference = self.reference(task_id)
         self.require_media(task_id, media, reference=reference)
-        return BenchmarkWorkflowInput(request_id, reference, prompt, frame_time)
+        return BenchmarkWorkflowInput(request_id, reference, prompt, frame_time, max_model_calls, max_output_tokens)
 
     def media_identity(self, task_id: str, *, reference: bytes | None = None) -> BenchmarkMediaIdentity:
         """只读取本题实际使用的主参考、人工关键帧与变参对照图."""

@@ -13,7 +13,7 @@ from langchain_core.callbacks import UsageMetadataCallbackHandler
 from shader_deep.agents.generation.middleware import GenerationContextMiddleware, GenerationLoopMiddleware
 from shader_deep.agents.generation.prompts import COMPOSITION_PROMPT, MEMORY_PROMPT, PLANNING_PROMPT, REPORT_PROMPT, SYSTEM_PROMPT
 from shader_deep.domain.generation import ScenePlanningBinding
-from shader_deep.infrastructure.llm.budget import BudgetChatOpenAI, budget_active
+from shader_deep.infrastructure.llm.budget import BudgetChatOpenAI, budget_active, workflow_default_output_limit
 from shader_deep.infrastructure.llm.client import GLM_FLASH_MODELS, GLM_WORKFLOW_REQUEST_OUTPUT, build_model
 from shader_deep.infrastructure.llm.transport import _retryable
 from shader_deep.infrastructure.llm.usage import reported_tokens
@@ -115,7 +115,7 @@ def _generation_model(model: BaseChatModel | None) -> BaseChatModel:
     if explicit_limits.intersection(client.model_kwargs):
         return client
     # 同次回复包含推理和完整 GLSL; 按生成阶段显式给出上限, 实际请求仍须逐次预留剩余额度.
-    return client.model_copy(update={"max_tokens": GLM_WORKFLOW_REQUEST_OUTPUT})
+    return client.model_copy(update={"max_tokens": workflow_default_output_limit(GLM_WORKFLOW_REQUEST_OUTPUT)})
 
 
 def _execute(session: RenderSession, *, model: BaseChatModel | None = None) -> None:

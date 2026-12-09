@@ -21,6 +21,8 @@ def job_submission(request: BenchmarkWorkflowInput) -> Submission:
         prompt=request.prompt,
         time=request.time,
         client_request_id=request.request_id,
+        max_model_calls=request.max_model_calls,
+        max_output_tokens=request.max_output_tokens,
     )
 
 

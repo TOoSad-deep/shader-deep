@@ -168,7 +168,13 @@ class WebJobsTests(TestCase):
         self.assertEqual(second["status"], "gate_b")
         self.assertEqual(
             second["workflow"],
-            {"criteria_retry_available": False, "parameter_names": ["uRed"], "review_only_gate": None, "comparison_only_gate": None},
+            {
+                "criteria_retry_available": False,
+                "parameter_names": ["uRed"],
+                "review_only_gate": None,
+                "comparison_only_gate": None,
+                "gate_b_status": "read_only",
+            },
         )
 
         (directory / "candidate.png").write_bytes(png_bytes())

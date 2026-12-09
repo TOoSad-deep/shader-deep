@@ -17,6 +17,7 @@ from PIL import Image
 from shader_deep.web.bench import Bench
 from shader_deep.web.jobs import ArchivedProcess, Job, Jobs, Submission
 from shader_deep.web.server import Handler
+from shader_deep.workflows.optimization_workflow import WorkflowState
 from tests.unit_tests.infrastructure.test_benchmark_dataset import _build_temp_dataset
 
 if TYPE_CHECKING:
@@ -57,11 +58,14 @@ class WebBenchTests(unittest.TestCase):
         with patch("shader_deep.web.jobs._launch", side_effect=self.launch):
             queued = self.bench.start(json.dumps(self.request).encode())
             self.assertEqual(queued["items"][0]["status"], "queued")
+            self.assertNotIn("max_model_calls", queued)
+            self.assertNotIn("max_output_tokens", queued)
             self.assertTrue(self.submitted.wait(5))
             view = self.bench.batches()[0]
             item = view["items"][0]
             job = self.jobs.items[item["job_id"]]
             self.assertEqual((job.request.mode, item["status"], item["grade"]), ("workflow", "blocked", None))
+            self.assertEqual((job.request.max_model_calls, job.request.max_output_tokens), (None, None))
             self.assertEqual((job.root / "reference.png").read_bytes(), self.bench.reference("T-C1-01"))
             self.assertEqual(job.request.prompt, "复现柔和渐变背景")
             self.assertEqual(self.bench.start(json.dumps(self.request).encode())["id"], view["id"])
@@ -83,6 +87,68 @@ class WebBenchTests(unittest.TestCase):
         self.assertIsNone(reopened.batches()[0]["items"][0]["grade"])
         with self.assertRaisesRegex(ValueError, "状态已改变"):
             reopened.grade(view["id"], json.dumps(grade).encode())
+
+    def test_seven_budgeted_jobs_keep_saved_limits_on_restart_and_retry(self) -> None:
+        task_file = self.dataset / "tasks" / "c1.json"
+        task = json.loads(task_file.read_bytes())["tasks"][0]
+        ids = [task["id"], *(f"T-0{i}" for i in range(2, 8))]
+        task_file.write_text(json.dumps({"tasks": [{**task, "id": task_id} for task_id in ids]}), encoding="utf-8")
+        busy = Mock()
+        busy.poll.return_value = None
+        self.jobs.items["busy"] = Job("busy", self.root, Submission(mode="generate", prompt="生成"), busy)
+        request = {**self.request, "task_ids": ids, "max_model_calls": 40, "max_output_tokens": 100_000}
+        handler = Handler.__new__(Handler)
+        handler.server = SimpleNamespace(bench=self.bench)
+        handler.path = "/api/bench/batches"
+        with patch.object(handler, "_json") as send:
+            handler._post(json.dumps(request).encode())
+        status, batch = send.call_args.args
+        self.assertEqual(status, 201)
+        self.assertEqual((batch["max_model_calls"], batch["max_output_tokens"]), (40, 100_000))
+        stored = json.loads((self.bench.directory / f"{batch['id']}.json").read_bytes())
+        self.assertEqual((stored["max_model_calls"], stored["max_output_tokens"]), (40, 100_000))
+        self.bench.close()
+        busy.poll.return_value = 0
+        self.jobs.close()
+
+        self._assert_resumed_budgeted_jobs(request, len(ids))
+
+    def _assert_resumed_budgeted_jobs(self, request: dict[str, object], task_count: int) -> None:
+        completed = threading.Event()
+        commands: list[list[str]] = []
+        jobs = Jobs(self.root / "runs")
+        self.addCleanup(jobs.close)
+
+        def launch(root: Path, command: list[str]) -> ArchivedProcess:
+            result = self.launch(root, command)
+            commands.append(command)
+            if len(commands) == task_count:
+                completed.set()
+            return result
+
+        with patch("shader_deep.web.jobs._launch", side_effect=launch):
+            reopened = Bench(jobs, self.dataset)
+            self.addCleanup(reopened.close)
+            replay = reopened.start(json.dumps(request).encode())
+            self.assertEqual(replay["id"], request["request_id"])
+            for key, value in (("max_model_calls", 41), ("max_output_tokens", None)):
+                with self.assertRaisesRegex(ValueError, "其他评测预算"):
+                    reopened.start(json.dumps({**request, key: value}).encode())
+            self.assertTrue(completed.wait(15))
+            batch = reopened.start(json.dumps(request).encode())
+        self.assertEqual(len(jobs.items), task_count)
+        self.assertEqual([item["status"] for item in batch["items"]], ["blocked"] * task_count)
+        for job, command in zip(jobs.items.values(), commands, strict=True):
+            self.assertEqual((job.request.max_model_calls, job.request.max_output_tokens), (40, 100_000))
+            self.assertIn("shader_deep.cli.workflow", command)
+            self.assertIn("--max-model-calls=40", command)
+            self.assertIn("--max-output-tokens=100000", command)
+
+    def test_invalid_budget_cannot_create_a_batch(self) -> None:
+        for key, value in (("max_model_calls", 0), ("max_model_calls", True), ("max_output_tokens", -1), ("max_output_tokens", 1.5)):
+            with self.subTest(key=key, value=value), self.assertRaises(ValueError):
+                self.bench.start(json.dumps({**self.request, key: value}).encode())
+        self.assertEqual(self.bench.batches(), [])
 
     def test_rejects_unknown_or_duplicate_case_before_creating_queue(self) -> None:
         with self.assertRaisesRegex(KeyError, "not found"):
@@ -221,3 +287,30 @@ class WebBenchTests(unittest.TestCase):
         png.write_bytes(png.read_bytes() + b"modified")
         with self.assertRaisesRegex(ValueError, "摘要"):
             self.bench.reference("T-C1-01")
+
+    def test_batch_displays_the_same_gate_b_status_as_the_workbench(self) -> None:
+        with patch("shader_deep.web.jobs._launch", side_effect=self.launch):
+            self.bench.start(json.dumps(self.request).encode())
+            self.assertTrue(self.submitted.wait(5))
+            row = self.bench.batches()[0]["items"][0]
+        job = self.jobs.items[row["job_id"]]
+        directory = job.workflow_directory()
+        snapshot = directory / "workflow.json"
+        state = WorkflowState(
+            directory=str(directory),
+            phase="gate_b",
+            reference_sha256="a" * 64,
+            request="复现渐变",
+            width=2,
+            height=3,
+            remaining_model_calls=4,
+            revision=4,
+        )
+        cases = (("no_candidate", state.model_dump_json()), ("read_only", '{"phase":"gate_b","revision":5}'))
+        for expected, payload in cases:
+            with self.subTest(expected=expected):
+                snapshot.write_text(payload, encoding="utf-8")
+                workbench = job.snapshot()["workflow"]
+                row = self.bench.batches()[0]["items"][0]
+                self.assertEqual((row["status"], row["gate_b_status"]), ("gate_b", expected))
+                self.assertEqual(workbench["gate_b_status"], row["gate_b_status"])

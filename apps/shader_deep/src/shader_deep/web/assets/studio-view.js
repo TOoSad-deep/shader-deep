@@ -3,7 +3,7 @@
 // 工作台只展示任务快照和文件索引中已发布的材料。
 (() => {
   const modes = {workflow:"完整工作流", analyze:"观察", plan:"规划", generate:"直接生成", planned:"按方案生成", report:"按历史报告生成", review:"独立评审", import:"导入制品"};
-  const statuses = {running:"运行中", settling:"旧服务任务仍在执行", gate_a:"门禁 A · 待确认方案", gate_b:"门禁 B · 待验收", completed:"已完成", failed:"失败", error:"失败", partial:"部分完成", presented:"已提交候选", cancelled:"已停止", interrupted:"运行中断", blocked:"受阻", attempt_limit:"渲染预算耗尽", model_limit:"模型预算耗尽"};
+  const statuses = {running:"运行中", settling:"旧服务任务仍在执行", gate_a:"门禁 A · 待确认方案", completed:"已完成", failed:"失败", error:"失败", partial:"部分完成", presented:"已提交候选", cancelled:"已停止", interrupted:"运行中断", blocked:"受阻", attempt_limit:"渲染预算耗尽", model_limit:"模型预算耗尽"};
   const tabs = {stage:"阶段输入与输出", files:"全部制品", code:"GLSL", log:"事件与日志"};
   let root, inspector, gate, autonomy, exploration, drawer, dialog;
   let query = "", filter = "all", tab = "stage", stageId = "", previewId = "", lastRun = "", lastCandidate = "";
@@ -18,7 +18,9 @@
   const job = () => live().jobs.find(item => item.id === live().selectedId);
   const $ = id => root.querySelector("#" + id);
   const wf = (...args) => window.SDGates.workflowFile(...args);
-  const statusLabel = record => statuses[record.status] || record.status;
+  const statusLabel = record => record.status === "gate_b"
+    ? "门禁 B · " + window.SDGates.gateBLabel(record.workflow?.gate_b_status)
+    : statuses[record.status] || record.status;
   const modeLabel = record => modes[record.mode] || record.mode;
   const title = record => record.name || record.prompt || record.id;
 
@@ -221,7 +223,7 @@
   function renderSidebar() {
     const jobs = live().jobs;
     const selection = live().selectedId;
-    const key = JSON.stringify([jobs.map(x=>[x.id,x.name,x.prompt,x.mode,x.status]),selection,filter,query]);
+    const key = JSON.stringify([jobs.map(x=>[x.id,x.name,x.prompt,x.mode,x.status,statusLabel(x)]),selection,filter,query]);
     if (key === sidebarKey) return;
     sidebarKey = key;
     $("studio-count").textContent = String(jobs.length);
@@ -723,7 +725,7 @@
             <input type="search" class="sidebar-search" id="studio-search" placeholder="搜索任务或运行 ID" aria-label="搜索运行">
             <div class="sidebar-filters" aria-label="运行筛选">
               <button type="button" class="chip-filter" data-filter="all" aria-pressed="true">全部</button>
-              <button type="button" class="chip-filter" data-filter="waiting" aria-pressed="false">待审批</button>
+              <button type="button" class="chip-filter" data-filter="waiting" aria-pressed="false">待处理</button>
               <button type="button" class="chip-filter" data-filter="running" aria-pressed="false">运行中</button>
             </div>
           </div>
