@@ -256,7 +256,30 @@ class GenerationTests(GenerationFixture):
         record = json.loads((outcome.run_dir / "run.json").read_bytes())
         blocked = record["blackboard"]["results"][f"{outcome.run_dir.name}-blocked"]
         self.assertIn("输出上限", blocked["summary"])
-        self.assertEqual(blocked["recommendation"], "try_another_scheme")
+        self.assertIsNone(blocked["recommendation"])
+        self.assertEqual(blocked["candidate_ids"], [])
+        self.assertEqual(record["technical_stop_cause"], "output_limit")
+
+    def test_truncation_keeps_only_successful_trials_without_adopting_or_recommending(self) -> None:
+        def respond(_request: dict[str, object]) -> dict[str, object]:
+            calls = len(self.requests)
+            result = self.call("render_shader", {"glsl_code": "unknown_symbol" if calls == 1 else BASE_CODE})
+            return result if calls <= self.options.max_attempts else {**result, "_fixture_finish_reason": "length"}
+
+        self.response = respond
+        outcome = run_generation(self.state, "G1", asset_root=self.root, options=self.options)
+        self.assertEqual(len(self.requests), 3)
+        self.assertEqual(outcome.attempts, 2)
+        self.assertEqual(outcome.technical_stop_cause, "output_limit")
+        self.assertIsNone(outcome.selected_candidate)
+        result = outcome.state["results"][f"{outcome.run_dir.name}-blocked"]
+        self.assertIsNone(result.recommendation)
+        (trial,) = result.candidate_ids
+        preview = Path(outcome.state["candidates"][trial].preview_path)
+        self.assertEqual(preview.read_bytes(), PNG)
+        record = json.loads((outcome.run_dir / "run.json").read_bytes())
+        self.assertEqual(record["blackboard"]["results"][result.id]["candidate_ids"], [trial])
+        self.assertIsNone(record["selected_candidate_id"])
 
     def test_consecutive_empty_replies_stop_after_one_recovery_turn(self) -> None:
         self.response = lambda _request: {"role": "assistant", "content": " "}
@@ -265,6 +288,7 @@ class GenerationTests(GenerationFixture):
         self.assertEqual(outcome.model_calls, 2)
         self.assertEqual(outcome.attempts, 0)
         self.assertIn("工具调用配置", outcome.state["results"][f"{outcome.run_dir.name}-blocked"].summary)
+        self.assertEqual(outcome.technical_stop_cause, "empty_responses")
 
     def test_empty_replies_separated_by_a_render_can_finish(self) -> None:
         def respond(request: dict[str, object]) -> dict[str, object]:

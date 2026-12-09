@@ -2,15 +2,14 @@
 
 from __future__ import annotations
 
-import json
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 from shader_deep.domain.tasks import CandidateRecord
 from shader_deep.infrastructure.storage.artifacts import create_run_directory
-from shader_deep.infrastructure.storage.parameterized_candidate import CandidateParameters, read_candidate_parameters, save_baked_candidate
-from shader_deep.infrastructure.storage.planning_inputs import reference_size
+from shader_deep.infrastructure.storage.observation_package import reference_size
+from shader_deep.infrastructure.storage.parameterized_candidate import CandidateParameters, save_baked_candidate
 from shader_deep.infrastructure.storage.snapshots import write_snapshot
 from shader_deep.optimization import optimize_uniforms
 from shader_deep.rendering import WebGL2Renderer
@@ -36,6 +35,17 @@ class NumericRevision:
     turning_points: tuple[CandidateRecord, ...] = ()
 
 
+@dataclass(frozen=True, kw_only=True)
+class RevisionInput:
+    """候选登记时的源码、实际预览和值, 在启动渲染器前校验."""
+
+    candidate: CandidateRecord
+    glsl: str
+    preview: bytes
+    parameters: CandidateParameters | None
+    time: float
+
+
 def _publish_turning_points(
     directory: Path, source: CandidateRecord, params: CandidateParameters, points: tuple[TurningPoint, ...], time: float
 ) -> tuple[CandidateRecord, ...]:
@@ -55,15 +65,6 @@ def _publish_turning_points(
             )
         )
     return tuple(records)
-
-
-def _candidate_params(candidate: CandidateRecord) -> CandidateParameters | None:
-    if candidate.render_record_path is None:
-        return None
-    if candidate.preview_path is None:
-        msg = "参数化候选没有正式 PNG"
-        raise ValueError(msg)
-    return read_candidate_parameters(Path(candidate.render_record_path), Path(candidate.code_path), Path(candidate.preview_path))
 
 
 def _publish(
@@ -103,41 +104,34 @@ def _publish(
 
 
 def run_numeric_revision(
-    candidate: CandidateRecord,
-    reference_path: Path,
+    source: RevisionInput,
+    reference_png: bytes,
     *,
     output_dir: Path,
     width: int,
     height: int,
-    time: float,
     parameter_names: Sequence[str],
     regions: Sequence[PixelRegion] = (),
     anchors: Sequence[PixelRegion] = (),
     protected_regions: Sequence[ProtectedRegion] = (),
 ) -> NumericRevision:
     """锁定同一份 GLSL 和时刻, 仅修改白名单内已声明参数."""
-    params = _candidate_params(candidate)
-    if params is None or not parameter_names or candidate.render_record_path is None:
+    params = source.parameters
+    if params is None or not parameter_names:
         msg = "定向优化必须指定已外置的参数白名单"
         raise ValueError(msg)
-    recorded = json.loads(Path(candidate.render_record_path).read_text(encoding="utf-8"))
-    if (
-        candidate.preview_path is None
-        or (width, height) != reference_size(Path(candidate.preview_path).read_bytes())
-        or time != recorded["render"]["time"]
-    ):
+    if (width, height) != reference_size(source.preview):
         msg = "定向优化必须使用候选已固定的画布与时间"
         raise ValueError(msg)
-    glsl = Path(candidate.code_path).read_text(encoding="utf-8")
     directory = create_run_directory(output_dir)
     with WebGL2Renderer() as renderer:
         result = optimize_uniforms(
             renderer,
-            glsl,
-            reference_path.read_bytes(),
+            source.glsl,
+            reference_png,
             width,
             height,
-            time,
+            source.time,
             specs=params.specs,
             uniforms=params.uniforms,
             parameter_names=tuple(parameter_names),
@@ -155,14 +149,13 @@ def run_numeric_revision(
         "rejected_trials": result.rejected_trials,
     }
     adjusted = CandidateParameters(specs=params.specs, uniforms=result.uniforms)
-    return _publish(directory, candidate, glsl, result.best_render, adjusted, diagnostics, time, result.turning_points)
+    return _publish(directory, source.candidate, source.glsl, result.best_render, adjusted, diagnostics, source.time, result.turning_points)
 
 
-def run_frame_revision(candidate: CandidateRecord, *, output_dir: Path, width: int, height: int, time: float) -> NumericRevision:
+def run_frame_revision(source: RevisionInput, *, output_dir: Path, width: int, height: int, time: float) -> NumericRevision:
     """沿用 GLSL 和生效参数, 为人工选定的另一帧保存新候选."""
-    params = _candidate_params(candidate)
-    glsl = Path(candidate.code_path).read_text(encoding="utf-8")
+    params = source.parameters
     directory = create_run_directory(output_dir)
     with WebGL2Renderer() as renderer:
-        png = renderer.render(glsl, width, height, time, uniforms=params.uniforms if params is not None else None)
-    return _publish(directory, candidate, glsl, png, params, {"status": "rerendered"}, time)
+        png = renderer.render(source.glsl, width, height, time, uniforms=params.uniforms if params is not None else None)
+    return _publish(directory, source.candidate, source.glsl, png, params, {"status": "rerendered"}, time)

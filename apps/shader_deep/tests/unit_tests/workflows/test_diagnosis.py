@@ -22,7 +22,7 @@ from shader_deep.infrastructure.storage.parameterized_candidate import Candidate
 from shader_deep.infrastructure.storage.planning_package import read_planning_package, write_planning_package
 from shader_deep.infrastructure.storage.review_package import read_review_package
 from shader_deep.infrastructure.storage.snapshots import write_snapshot
-from shader_deep.workflows.diagnosis import FindingDiagnosis, RevisionProposal, run_diagnosis
+from shader_deep.workflows.diagnosis import FindingDiagnosis, RevisionProposal, prepare_diagnosis, run_diagnosis, run_prepared_diagnosis
 from shader_deep.workflows.numeric_revision import NumericRevision
 from shader_deep.workflows.optimization_workflow import GateBDecision, read_workflow
 from shader_deep.workflows.optimization_workflow.candidates import _candidate, _review_findings
@@ -160,6 +160,21 @@ class DiagnosisTests(unittest.TestCase):
         self.assertIn("多点求值", available["M3"]["method"])
         self.assertEqual(available["M3"]["conditions"], ["底层颜色可独立重复求值"])
         self.assertEqual(payload["extra_candidates"], [extra.model_dump(mode="json")])
+
+    def test_prepared_diagnosis_uses_verified_materials_after_original_files_disappear(self) -> None:
+        review, _ = self.review()
+        record = self.candidate("F8")
+        original_code = self.code.read_text(encoding="utf-8")
+        material = prepare_diagnosis(review, self.plan, sketch_id="S1", alternative_index=0, candidate=record)
+        for path in (self.code, self.preview, self.parameters, self.plan.directory / "sketches.json", review.directory / "manifest.json"):
+            path.unlink()
+        model = self.diagnosis(review, "planning_limit")
+        proposal = run_prepared_diagnosis(material, model=model)
+        self.assertEqual(proposal.review_sha256, review.content_sha256)
+        payload = json.loads(str(model.requests[0][-1].content))
+        self.assertEqual(payload["implementation"]["glsl"], original_code)
+        self.assertEqual(payload["implementation"]["uniforms"], {"u_gain": 0.5})
+        self.assertEqual(payload["planning"]["alternative_index"], 0)
 
     def test_global_observation_diagnosis_keeps_its_source_and_targets_a_current_observation(self) -> None:
         review, _ = self.review(source="user_requirement")

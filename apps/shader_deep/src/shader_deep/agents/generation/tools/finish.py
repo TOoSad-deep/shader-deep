@@ -11,6 +11,7 @@ from shader_deep.domain.tasks import ResultRecord
 from shader_deep.infrastructure.storage.parameterized_candidate import save_baked_candidate
 
 if TYPE_CHECKING:
+    from shader_deep.agents.generation.contracts import GenerationStopCause
     from shader_deep.agents.generation.tools.session import RenderSession
 
 
@@ -51,7 +52,9 @@ def select_candidate(session: RenderSession, candidate_id: str, assessment: str,
         session.memory.verified_code(candidate_id)
     candidate = session.state["candidates"][candidate_id]
     if candidate.render_record_path is not None and candidate.preview_path is not None:
-        session.baked_code_path = save_baked_candidate(Path(candidate.render_record_path), Path(candidate.code_path), Path(candidate.preview_path))
+        session.baked_code_path = save_baked_candidate(
+            Path(candidate.render_record_path), Path(candidate.code_path), Path(candidate.preview_path), expected_time=session.options.time
+        )
     limitations = session.inherited_limitations
     if remaining_targets:
         limitations = (*limitations, "生成自检仍待改善: " + ", ".join(remaining_targets))
@@ -105,10 +108,34 @@ def stop_generation(
         recommendation=next_action,
     )
     try:
-        state = add_result(session.state, result)
+        _record_blocked(session, result)
     except (KeyError, ValueError) as exc:
         return json.dumps({"status": "invalid_stop", "message": str(exc)}, ensure_ascii=False)
-    session.state = state
+    return json.dumps({"status": "blocked", "reason": result.summary, "next_action": next_action}, ensure_ascii=False)
+
+
+def _record_blocked(session: RenderSession, result: ResultRecord, cause: GenerationStopCause | None = None) -> None:
+    session.state = add_result(session.state, result)
+    session.technical_stop_cause = cause
     session.stop_reason = "blocked"
     session.save()
-    return json.dumps({"status": "blocked", "reason": result.summary, "next_action": next_action}, ensure_ascii=False)
+
+
+def stop_for_technical_cause(session: RenderSession, cause: GenerationStopCause, *, failure_candidate_id: str | None = None) -> str:
+    """在会话线程内记录技术中断及本轮成功试作, 供调用方人工复查."""
+    summary = {
+        "output_limit": "生成模型的单次回复达到输出上限 (finish_reason=length), 本条回复没有执行工具。",
+        "empty_responses": "生成模型连续两次没有返回正文或工具调用。请检查模型的工具调用配置。",
+        "repeated_compile_error": "连续重复提交已确认编译失败的源码, 本轮停止生成。请查看已记录的编译诊断。",
+    }[cause]
+    if failure_candidate_id is not None:
+        summary += f" 原失败候选: {failure_candidate_id}。"
+    result = ResultRecord(
+        id=f"{session.run_dir.name}-blocked",
+        task_id=session.task_id,
+        status="blocked",
+        summary=summary,
+        candidate_ids=tuple(sorted(session.successful)),
+    )
+    _record_blocked(session, result, cause)
+    return summary

@@ -13,9 +13,10 @@ from langchain_core.callbacks import UsageMetadataCallbackHandler
 from shader_deep.agents.generation.middleware import GenerationContextMiddleware, GenerationLoopMiddleware
 from shader_deep.agents.generation.prompts import COMPOSITION_PROMPT, MEMORY_PROMPT, PLANNING_PROMPT, REPORT_PROMPT, SYSTEM_PROMPT
 from shader_deep.domain.generation import ScenePlanningBinding
-from shader_deep.infrastructure.llm.budget import BudgetChatOpenAI, budget_active
+from shader_deep.infrastructure.llm.budget import BudgetChatOpenAI, budget_active, workflow_default_output_limit
 from shader_deep.infrastructure.llm.client import GLM_FLASH_MODELS, GLM_WORKFLOW_REQUEST_OUTPUT, build_model
 from shader_deep.infrastructure.llm.transport import _retryable
+from shader_deep.infrastructure.llm.usage import reported_tokens
 from shader_deep.infrastructure.storage.generation_inputs import CapturedGenerationInputs
 from shader_deep.infrastructure.storage.generation_planning_inputs import CapturedPlanningInputs
 from shader_deep.infrastructure.storage.scene_inputs import CapturedSceneInputs
@@ -114,7 +115,7 @@ def _generation_model(model: BaseChatModel | None) -> BaseChatModel:
     if explicit_limits.intersection(client.model_kwargs):
         return client
     # 同次回复包含推理和完整 GLSL; 按生成阶段显式给出上限, 实际请求仍须逐次预留剩余额度.
-    return client.model_copy(update={"max_tokens": GLM_WORKFLOW_REQUEST_OUTPUT})
+    return client.model_copy(update={"max_tokens": workflow_default_output_limit(GLM_WORKFLOW_REQUEST_OUTPUT)})
 
 
 def _execute(session: RenderSession, *, model: BaseChatModel | None = None) -> None:
@@ -157,10 +158,5 @@ def _execute(session: RenderSession, *, model: BaseChatModel | None = None) -> N
                 HumanMessage(content="本轮尚未结束. 请渲染或检查候选后选择; 无法继续时调用 stop_generation, 不自动切换方案."),
             ]
     finally:
-        values = usage.usage_metadata.values()
-        if values:
-            session.token_usage = {
-                "input_tokens": sum(value["input_tokens"] for value in values),
-                "output_tokens": sum(value["output_tokens"] for value in values),
-                "total_tokens": sum(value["total_tokens"] for value in values),
-            }
+        if (tokens := reported_tokens(usage)) is not None:
+            session.token_usage = tokens

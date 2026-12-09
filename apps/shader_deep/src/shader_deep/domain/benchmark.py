@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 from typing import Annotated, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
@@ -324,6 +325,11 @@ class BenchmarkDataset(BenchmarkModel):
         for suite in self.suites:
             for task_id in suite.task_ids:
                 _require(task_id in task_map, "missing_suite_task", f"/suites/{suite.id}/task_ids", f"套件引用了不存在的题目: {task_id}")
+
+    @property
+    def fingerprint(self) -> str:
+        """用既有 JSON 表示计算批次题库指纹, 兼容已登记的批次."""
+        return hashlib.sha256(self.model_dump_json().encode()).hexdigest()
 
     def asset_by_id(self, asset_id: str) -> BenchmarkAsset:
         """按素材 ID 查找素材元数据."""

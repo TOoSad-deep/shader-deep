@@ -2,6 +2,7 @@
 
 from shader_deep.agents.generation.contracts import GenerationOutcome
 from shader_deep.agents.generation.options import GenerationOptions
+from shader_deep.domain.exploration import ExplorationBudget, ExplorationClassification, ExplorationPlan, ExplorationRequest, ExplorationStatus
 from shader_deep.domain.generation_comparison import GenerationComparison, GenerationPlan, PlanningGenerationComparison
 from shader_deep.domain.local_probe import LocalProbeBinding, VerifiedSnippet
 from shader_deep.domain.review_actions import ReviewActionSummary
@@ -26,7 +27,19 @@ from shader_deep.workflows.generation import GenerationIncompleteError, generate
 from shader_deep.workflows.generation_comparison import run_generation_comparison, run_planning_generation_comparison
 from shader_deep.workflows.generation_from_planning import run_generation_from_planning
 from shader_deep.workflows.generation_from_report import run_generation_from_report
-from shader_deep.workflows.optimization_workflow import GateADecision, GateBDecision, WorkflowState, advance_workflow, read_workflow, start_workflow
+from shader_deep.workflows.optimization_workflow import (
+    GateADecision,
+    GateBDecision,
+    WorkflowState,
+    advance_workflow,
+    cancel_autonomy,
+    classify_exploration,
+    read_exploration,
+    read_workflow,
+    run_autonomy,
+    start_exploration,
+    start_workflow,
+)
 from shader_deep.workflows.options import AnalysisOptions
 from shader_deep.workflows.outcomes import AnalysisOutcome
 from shader_deep.workflows.planning import PlanningOptions, PlanningOutcome, run_planning
@@ -38,6 +51,11 @@ __all__ = [
     "AnalysisOutcome",
     "BoundReviewCriteria",
     "DimensionCriteria",
+    "ExplorationBudget",
+    "ExplorationClassification",
+    "ExplorationPlan",
+    "ExplorationRequest",
+    "ExplorationStatus",
     "GateADecision",
     "GateBDecision",
     "GenerationComparison",
@@ -62,9 +80,12 @@ __all__ = [
     "VerifiedSnippet",
     "WorkflowState",
     "advance_workflow",
+    "cancel_autonomy",
+    "classify_exploration",
     "freeze_workflow_review",
     "generate_shader",
     "generate_task",
+    "read_exploration",
     "read_generation_comparison",
     "read_observation_package",
     "read_planning_package",
@@ -76,6 +97,7 @@ __all__ = [
     "republish_review",
     "run_analysis",
     "run_analysis_task",
+    "run_autonomy",
     "run_generation",
     "run_generation_comparison",
     "run_generation_from_planning",
@@ -87,5 +109,6 @@ __all__ = [
     "run_shader",
     "run_workflow_review",
     "select_generation_comparison",
+    "start_exploration",
     "start_workflow",
 ]

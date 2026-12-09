@@ -11,9 +11,10 @@
 | [report_package.py](report_package.py) | `read_report_package` 与 `read_sketch` 负责历史五库整包校验和按方案取材 |
 | [json_draft.py](json_draft.py) | `JsonDraftStore` 执行单份 JSON 草稿的版本核对、唯一替换及原子写入 |
 | [observation_draft.py](observation_draft.py)、[planning_draft.py](planning_draft.py) | 分别将共用草稿绑定到观察与规划字段及业务诊断 |
-| [observation_package.py](observation_package.py) | `write_observation_package` / `read_observation_package`: 全图 E/F/R 观察包发布与正式回读 |
-| [planning_inputs.py](planning_inputs.py) | `capture_planning_source` 捕获观察、要求与生成约束, 计算完整观察身份 |
-| [planning_package.py](planning_package.py) | `write_planning_package`、`read_planning_package`、`read_planning_sketch` 发布并校验整图 M/S 方案 |
+| [observation_package.py](observation_package.py) | 发布整图观察包, 校验并捕获原图、E/F/R、元数据及同批字节的内容身份 |
+| [planning_inputs.py](planning_inputs.py) | `capture_planning_source` 固定观察、用户要求和生成约束, 未指定的尺寸取自已捕获原图 |
+| [planning_package.py](planning_package.py) | 发布、校验和复制整图 M/S 正式包, 解析显式 S 与零基备选 |
+| [package_bytes.py](package_bytes.py) | 正式文件包共用的路径校验、严格 JSON 解码与文件集合身份 |
 | [review_package.py](review_package.py) | `capture_review_source` 固定双图与标准, `write_review_package` / `read_review_package` 发布和核验独立评审包 |
 | [generation_planning_inputs.py](generation_planning_inputs.py) | `capture_planning_generation_inputs` 固定正式规划包、显式方案及本轮执行条件 |
 | [report_evidence.py](report_evidence.py) | 校验历史五库证据的路径、哈希、像素与统计字段 |
@@ -27,9 +28,9 @@
 
 历史完整五库交付保存同一选定版本的五库、公共状态、固定原图和可选证据. `report/` 保存 manifest、五库 JSON、原图、导航及可选证据. `read_sketch` 返回显式选择的草图或一项局部备选所需材料.
 
-轻量观察包独立使用 `scene_observations_v1`: manifest 保存状态、原图身份、上下文和问题, E/F/R 分为三个 JSON 文件, README 从同一快照派生全图树状视图. 保存合同见[观察领域](../../domain/scene_observations.py), `read_observation_package` 返回 `ObservationManifest` 与 `SceneObservations`. 观察包不包含 M/S, 不表示已具备草图生成输入.
+轻量观察包使用 `scene_observations_v1`. manifest 保存状态、原图身份、上下文和问题, E/F/R 分为三个 JSON 文件, README 提供全图树状视图. `read_observation_snapshot` 从同批已校验字节取得完整内容身份、原图和 E/F/R. 完整身份覆盖 manifest、E/F/R 及参考 PNG. `read_observation_package` 延用 manifest 与观察集合的返回格式. 保存规则见[观察领域](../../domain/scene_observations.py).
 
-整图规划包使用 `scene_planning_v1`, 包内保存固定观察副本、要求、生成约束、M/S 正文及派生候选索引. `read_planning_package` 返回 `PlanningPackage`, 其 source 提供固定观察与原图, report 提供规划正文. `read_planning_sketch` 根据 S 和可选备选序号返回生效选择、方法、组织说明及两类缺口. 领域规则见[scene_planning.py](../../domain/scene_planning.py).
+整图规划包使用 `scene_planning_v1`, 包内保存固定观察副本、要求、生成约束、M/S 正文及派生候选索引. `read_planning_package` 与 `capture_planning_package` 使用同一验证规则. 已校验包提供 `select`、`bind_selection` 和 `require_source`, 分别展开生效方案、绑定生成交接材料以及核对完整观察与用户要求. `read_planning_sketch` 复用 `select`, 返回方法、组合、条件、上游观察缺口及方案缺口. 领域规则见[scene_planning.py](../../domain/scene_planning.py).
 
 生成输入捕获接收合法报告及明确选择, 输出副本、内容身份和内存材料. 后续请求复用捕获字节, 不跟随源文件的后续变化. 旧五库报告入口采用参数化基线时, 校验渲染记录与源码、预览的内容身份, 将三项制品一同固定在本次运行目录. 存储层不保存可续跑的模型会话, 业务终态由调用方决定.
 
@@ -81,7 +82,7 @@
 
 planning_inputs 捕获观察 manifest、E/F/R 与原图的实际字节, 用文件名和长度边界计算观察内容身份. 要求与 GenerationConstraints 作为本轮固定输入一起保存. 正式规划包将这些输入与 M/S 正文发布为自包含材料, 迁移目录后重新校验哈希、引用、完整性和候选派生.
 
-generation_planning_inputs 捕获正式规划包, 校验副本内容身份, 按显式 S 和可选备选构造 CapturedPlanningInputs. 该对象为生成保存整图观察、生效方案、方法条件、上游观察 gaps 和 S.gaps. 省略生成配置时继承规划尺寸与时间, 显式配置的执行差异写入固定方案材料及结果 metadata.
+generation_planning_inputs 通过正式规划包固定显式选择, 用 CapturedPlanningInputs 向生成交接完整观察、生效方案、方法条件及两类缺口. [生成执行选项](../../domain/generation_options.py)依据这份副本解析尺寸、时刻和预算, 显式覆盖记录到方案材料. 旧报告基线和整图修订共享候选捕获逻辑. 捕获时校验并复制同一份 GLSL、PNG 和参数记录, 参数记录中的文件名指向本轮副本, 继续保留历史候选 ID、原始哈希及实际时刻.
 
 方案来源与本轮执行条件在捕获阶段固定. 实际渲染候选及结束资格由[生成工作流](../../workflows/generation.py)与[生成会话](../../agents/generation/tools/session.py)管理.
 

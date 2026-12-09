@@ -10,7 +10,6 @@ from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from shader_deep.agents.generation.options import GenerationOptions
 from shader_deep.domain.blackboard import new_blackboard
 from shader_deep.domain.generation_comparison import (
     PLAN_COUNT,
@@ -21,6 +20,7 @@ from shader_deep.domain.generation_comparison import (
     PlanningGenerationComparison,
     validate_generation_plans,
 )
+from shader_deep.domain.generation_options import GenerationOptions, resolve_planning_options
 from shader_deep.domain.visual_review import ReviewSource
 from shader_deep.infrastructure.llm.client import build_model
 from shader_deep.infrastructure.storage.artifacts import create_run_directory
@@ -224,13 +224,12 @@ def _comparison_review(
     options: ReviewOptions,
     reference_measurements: tuple[ReferenceMeasurement, ...],
 ) -> PlanningComparisonItem:
-    reference = Path(prepared.inputs.reference_path)
     if candidate.preview_path is None:
         return replace(item, review_status="blocked", review_error="已选候选没有渲染预览")
     try:
         optimized = selected_optimization(prepared.run_dir, candidate.id)
         outcome = run_workflow_review(
-            reference,
+            prepared.inputs.reference_bytes,
             Path(candidate.preview_path),
             criteria,
             options=options,
@@ -289,18 +288,6 @@ def _run_planning_plan(
     return item if criteria is None else _comparison_review(item, prepared, candidate, criteria, review_options, reference_measurements)
 
 
-def _planning_comparison_options(
-    package: PlanningPackage, options: GenerationOptions | None, probes: tuple[LocalProbeBinding, ...]
-) -> GenerationOptions:
-    if options is not None:
-        return options
-    if probes:
-        probe = probes[0]
-        return GenerationOptions(width=probe.width, height=probe.height, time=probe.time, max_attempts=probe.max_attempts, optimize_parameters=True)
-    fixed = package.source.constraints
-    return GenerationOptions(width=fixed.width, height=fixed.height, time=fixed.time, optimize_parameters=True)
-
-
 def _validate_prepared_comparison(
     prepared: tuple[PreparedPlanningGeneration, ...], package: PlanningPackage, models: tuple[BaseChatModel, BaseChatModel]
 ) -> str:
@@ -329,6 +316,7 @@ def run_planning_generation_comparison(
     review_options: ReviewOptions | None = None,
     verified_snippets: Sequence[VerifiedSnippet] = (),
     model: BaseChatModel | None = None,
+    expected_planning_sha256: str | None = None,
 ) -> PlanningGenerationComparison:
     """在同一固定参考、渲染约束下并行执行两套方案, 供人工对照.
 
@@ -344,6 +332,7 @@ def run_planning_generation_comparison(
         review_options: 同一评审预算, 报告保存到本次对照目录.
         verified_snippets: 与两套整图方案均兼容的共同已验证片段. 局部对照不接受片段.
         model: 可选的共同生成模型, 省略时分别构造等配置的客户端. 评审使用独立会话与默认模型配置.
+        expected_planning_sha256: 可选的上游已确认规划内容身份, 在执行双方之前核对.
 
     Returns:
         同一执行条件下各自独立的两项结果和材料位置.
@@ -361,8 +350,9 @@ def run_planning_generation_comparison(
         msg = "并行对照需要两个不同的方案选择"
         raise ValueError(msg)
     criteria = _shared_criteria(probes, criteria)
-    package = read_planning_package(planning_dir)
-    options = _planning_comparison_options(package, options, probes)
+    package = read_planning_package(planning_dir, expected_planning_sha256=expected_planning_sha256)
+    fixed = package.source.constraints
+    options = resolve_planning_options((fixed.width, fixed.height, fixed.time), options, probes[0] if probes else None)
     if criteria is not None and (coverage := criteria.request.coverage) is not None:
         window = coverage.rendered_window
         if (window.right - window.left, window.bottom - window.top) != (options.width, options.height):
@@ -377,6 +367,7 @@ def run_planning_generation_comparison(
                 plan.sketch_id,
                 alternative_index=plan.alternative,
                 options=child_options,
+                expected_planning_sha256=package.content_sha256,
                 verified_snippets=snippets,
                 local_probe=probes[index] if probes else None,
             )

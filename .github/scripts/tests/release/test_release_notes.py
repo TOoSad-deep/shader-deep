@@ -71,7 +71,7 @@ def test_required_check_is_attached_to_the_validated_pr_head() -> None:
     assert "curated release notes" in job["name"]
     assert job["timeout-minutes"] == 15
     checkout = job["steps"][0]
-    assert checkout["with"]["ref"] == "main"
+    assert checkout["with"]["ref"] == "refs/heads/${{ github.event.repository.default_branch }}"
     assert checkout["with"]["persist-credentials"] is False
     assert "environment" not in job
     check_workflow = CHECK_WORKFLOW.read_text()
@@ -103,7 +103,7 @@ def test_required_check_is_attached_to_the_validated_pr_head() -> None:
 def test_workflows_reference_helper_scripts_that_exist() -> None:
     """Catch a helper rename that misses a workflow reference.
 
-    Both workflows load their helpers from a `trusted-source` checkout of `main`,
+    Both workflows load their helpers from a `trusted-source` checkout,
     so a path that does not exist fails at runtime rather than at lint time. The
     check workflow is the worst case: a bad path there breaks a required check.
     """

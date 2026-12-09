@@ -71,7 +71,7 @@ def optimize_candidate(
     if rejection is not None:
         return rejection
     try:
-        params = read_candidate_parameters(Path(candidate.render_record_path), code, Path(candidate.preview_path))
+        params = read_candidate_parameters(Path(candidate.render_record_path), code, Path(candidate.preview_path), expected_time=session.options.time)
         target_ref = _scoped_target(session, baseline_id, params, parameter_names, regions)
         result = optimize_uniforms(
             current_renderer(session),

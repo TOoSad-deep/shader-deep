@@ -1,6 +1,6 @@
 # 单个全图规划工作流
 
-[entry.py](entry.py) 的 run_planning 接收 scene_observations_v1 包、本次要求、PlanningOptions 和可选 GenerationOptions。准备阶段捕获固定输入，创建一个原生规划会话并发布 scene_planning_v1。
+[entry.py](entry.py) 的 `run_planning` 接收 `scene_observations_v1` 包、本次要求和可选运行设置。准备阶段校验并捕获同一次读取的观察正文、元数据与原图，创建原生规划会话并发布 `scene_planning_v1`。Python 可传入完整的 `GenerationOptions`，CLI 只传显式的渲染覆盖项。省略的宽高使用捕获原图的实际尺寸，省略的时刻为 0。
 
 [session.py](session.py) 管理草稿版本、主模型调用预算、最新完整已见回执、接受快照和终态。模型历史、摘要及会话内文件由 SDK 管理。
 
@@ -12,7 +12,9 @@ finish_planning 只接受已完整回读且正式领域校验合法的最新草�
 
 运行目录保存 inputs、draft、results、report、manifest.json 和 result.json。新正式包由[规划包存储](../../infrastructure/storage/planning_package.py)发布与读取。字段和语义见[业务设计稿](../../../../docs/work-items/five-library-planning-contract-20261111.md)。
 
-[级联范围](cascade.py) 从新旧观察中的归属、参与关系与锚点内容计算受影响目标。传入 `revision` 时预填旧稿，接受时保护其他目标使用的机制、默认和备选中的选择、缺口与局部试验。移除只涉及受影响目标的备选时，其余备选可顺延。全图组合说明按新观察与实际机制选择重新校验。
+主流程记录正式发布时的完整观察和规划摘要。草拟标准、确认方案、生成、对照与恢复旧候选会核对适用的已登记版本。即使用户要求、原图与 S 编号都相同，用别的 M/S 正文替换同一路径也会导致新运行拒绝继续。旧记录可以省略这些摘要，按其既有输入约定读取。
+
+[级联范围](cascade.py) 从新旧观察中的归属、参与关系与锚点内容计算受影响目标。工作流记录计算时的完整观察身份，恢复计划或复用旧稿前均检查该身份。传入 `revision` 时预填旧稿，接受时保护其他目标使用的机制、默认和备选中的选择、缺口与局部试验。移除只涉及受影响目标的备选时，其余备选可顺延。原图变化影响整图。全图组合说明按新观察与实际机制选择重新校验。
 
 规划暴露可选 `observation_revision_request`，同时将其保存到终态诊断中。传入 `revision_feedback` 可在新运行中提供前一次方法或局部试验的证据，用户要求仍由原参数传递。
 

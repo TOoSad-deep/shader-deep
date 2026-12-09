@@ -5,8 +5,8 @@ window.SDBENCH = (() => {
   const cats = {C1:"弥散色场", C2:"轮廓与边线", C3:"程序噪点场", C4:"多层耦合", C5:"伪 3D 光照", C6:"时序动效", C7:"契约边界"};
   const modes = {appearance:"外观复现", mechanism:"机理变参", boundary:"契约边界"};
   const levels = {S1:"单一主体", S2:"多层结构", S3:"强耦合复合"};
-  const statusText = {queued:"排队中", starting:"启动中", running:"运行中", gate_a:"待确认方案", gate_b:"待审核候选", completed:"已完成", blocked:"受阻", cancelled:"已停止", interrupted:"已中断", error:"执行错误", failed:"运行失败", archived:"已归档"};
-  const activeStates = new Set(["queued", "starting", "running", "gate_a", "gate_b"]);
+  const statusText = {queued:"排队中", starting:"启动中", running:"运行中", settling:"等待原进程结束", gate_a:"待确认方案", completed:"已完成", blocked:"受阻", cancelled:"已停止", interrupted:"已中断", error:"执行错误", failed:"运行失败", archived:"已归档"};
+  const activeStates = new Set(["queued", "starting", "running", "settling", "gate_a", "gate_b"]);
   const gates = new Set(["gate_a", "gate_b"]);
   const technicalFailures = new Set(["failed", "error", "interrupted", "attempt_limit", "model_limit"]);
   const live = () => window.SDLive;
@@ -15,7 +15,7 @@ window.SDBENCH = (() => {
   const path = id => encodeURIComponent(id);
   const pressed = value => String(Boolean(value));
   const disabled = value => value ? "disabled" : "";
-  const gradeText = item => ({pass:"通过", fail:"未通过"}[item?.grade] || "未评分");
+  const gradeText = item => ({pass:"通过", fail:"未通过", stale:"原评分已失效"}[item?.grade_state ?? item?.grade] || "未评分");
   const safeUrl = (value, prefix) => {
     if (!value) return "";
     const url = new URL(value, location.href);
@@ -31,17 +31,26 @@ window.SDBENCH = (() => {
     return "";
   };
   const tabs = {gallery:"题库画廊", progress:"批次进度", report:"能力矩阵与跨批次对比"};
+  const budgetFields = [
+    {key:"max_model_calls", label:"每题模型调用上限", placeholder:"默认 100", unit:"次调用"},
+    {key:"max_output_tokens", label:"每题输出 token 上限", placeholder:"默认 256000", unit:"输出 token"}
+  ];
+  let budgetDraft = {};
   let tab = Object.hasOwn(tabs, storage("tab")) ? storage("tab") : "gallery";
   let catalog = null, batches = [], tasks = new Map();
   let selected = new Set(), preset = "", category = "", level = "", mode = "", paired = false, search = "";
   let currentId = storage("batch"), baselineId = "", reviewId = storage("queue"), drill = "";
-  let container, body, dialog, readError = "", busy = false, fetching = false, lastRead = 0, generation = 0;
+  let container, body, dialog, readError = "", gradeOpenError = "", busy = false, fetching = false, lastRead = 0, generation = 0;
   let refreshingJobs = false, requestKey = "", requestId = "", latestBody = "";
+  let comparisonResult, comparisonRequest = "";
   const selectedBatch = () => batches.find(b => b.id === currentId) || batches[0];
   const tasksFor = group => group?.task_ids || [];
   const title = id => tasks.get(id)?.title || id;
   const keyOf = id => tasks.get(id)?.primary_category + ":" + tasks.get(id)?.complexity;
   const sameVersion = (a, b) => a && b && a.dataset_id === b.dataset_id && a.version === b.version && a.fingerprint === b.fingerprint;
+  const sameVersionBatches = batch => batches.filter(other => other !== batch && sameVersion(other,batch));
+  const baselinesFor = batch => sameVersionBatches(batch).filter(other => other.media_bound === batch.media_bound);
+  const comparisonKey = (batch, base) => JSON.stringify([batch,base].map(b => [b.id,b.items.map(row => [row.grade,row.grade_version])]));
   const mayRerun = row => row.grade === "fail" || technicalFailures.has(row.status);
   const selectable = rows => rows.filter(row => tasks.has(row.task_id));
   const rowsToIds = rows => selectable(rows).map(row => row.task_id);
@@ -53,7 +62,7 @@ window.SDBENCH = (() => {
   // 题单草稿只随当前标签页和题库版本恢复，不触发提交。
   function saveGallery() {
     if (catalog) storage("gallery", JSON.stringify({
-      fingerprint:catalog.fingerprint, ids:[...selected], preset, category, level, mode, paired, search
+      fingerprint:catalog.fingerprint, ids:[...selected], preset, category, level, mode, paired, search, limits:budgetDraft
     }));
   }
   function restoreGallery() {
@@ -67,6 +76,9 @@ window.SDBENCH = (() => {
     mode = Object.hasOwn(modes,draft.mode) ? draft.mode : "";
     paired = draft.paired === true;
     search = typeof draft.search === "string" ? draft.search : "";
+    for (const {key} of budgetFields) {
+      if (typeof draft.limits?.[key] === "string") budgetDraft[key] = draft.limits[key];
+    }
   }
   function option(value, label, selectedValue) {
     return `<option value="${esc(value)}" ${value === selectedValue ? "selected" : ""}>${esc(label)}</option>`;
@@ -76,6 +88,19 @@ window.SDBENCH = (() => {
   }
   function ref(t) {
     return safeUrl(t.input.reference_url, root + "/reference/") || root + "/reference/" + path(t.id);
+  }
+  function budgetControls() {
+    return `<div class="filter-group bench-budget">${budgetFields.map(({key,label,placeholder}) => `<label>${label}
+      <input id="bench-budget-${key}" name="${key}" data-bench-budget type="number" min="1" max="${Number.MAX_SAFE_INTEGER}" step="1"
+        placeholder="${placeholder}" value="${esc(budgetDraft[key] || "")}" ${disabled(busy)}></label>`).join("")}</div>`;
+  }
+  function readBudget() {
+    const limits = {};
+    for (const input of body.querySelectorAll("[data-bench-budget]")) {
+      if (!input.reportValidity()) return null;
+      if (input.value) limits[input.name] = input.valueAsNumber;
+    }
+    return limits;
   }
   function renderCards() {
     return visible().map(t => {
@@ -105,7 +130,7 @@ window.SDBENCH = (() => {
       <select id="bench-mode-filter" aria-label="评测模式">${filters(modes,"全部模式",mode)}</select>
       <button class="chip-filter" data-toggle-paired aria-pressed="${pressed(paired)}">仅看对照组</button>
       <input type="search" id="bench-search" aria-label="搜索题库" placeholder="搜索题号、标题或要求" value="${esc(search)}"></div></div>
-      <div class="bench-tools"><span id="bench-count" class="tiny"></span><div class="filter-group">
+      ${budgetControls()}<div class="bench-tools"><span id="bench-count" class="tiny"></span><div class="filter-group">
       <button class="btn xs secondary" data-select-visible>全选当前结果</button><button class="btn xs secondary" data-clear-selected>清空</button>
       <button class="btn primary sm" data-start-batch ${disabled(busy || !selected.size)}>启动评测批次（${selected.size} 题）</button></div></div>
       <div class="gallery-grid">${renderCards()}</div>`;
@@ -113,16 +138,18 @@ window.SDBENCH = (() => {
   function batchLabel(b) {
     const date = new Date(b.created_at);
     const time = Number.isNaN(date.valueOf()) ? String(b.created_at || "") : date.toLocaleString();
-    return [time, b.items.length + " 题", b.id].filter(Boolean).join(" · ");
+    const limits = budgetFields.filter(({key}) => b[key] != null).map(({key,unit}) => b[key].toLocaleString() + " " + unit);
+    return [time, b.items.length + " 题", limits.length ? "每题 " + limits.join(" / ") : "", b.id].filter(Boolean).join(" · ");
   }
   function chooser(b) {
     return `<label>当前批次 <select id="bench-batch">${batches.map(e => option(e.id,batchLabel(e),b.id)).join("")}</select></label>`;
   }
   function rowStatus(item) {
-    return `<span class="pill tone-${activeStates.has(item.status) ? "wait" : item.status === "completed" ? "done" : "plain"}">${esc(statusText[item.status] || item.status)}</span>`;
+    const label = item.status === "gate_b" ? "门禁 B · " + window.SDGates.gateBLabel(item.gate_b_status) : statusText[item.status] || item.status;
+    return `<span class="pill tone-${activeStates.has(item.status) ? "wait" : item.status === "completed" ? "done" : "plain"}">${esc(label)}</span>`;
   }
   function progress(b) {
-    const pending = b.items.filter(i => gates.has(i.status) && i.job_id);
+    const pending = b.items.filter(i => gates.has(i.status) && i.job_id && !i.cancel_pending);
     const validCatalog = sameVersion(b,catalog);
     return `<div class="bench-panel"><div class="bench-tools">${chooser(b)}
       <div class="filter-group"><button class="btn primary sm" data-enter-queue ${disabled(!pending.length)}>连续审阅（${pending.length}）</button>
@@ -130,42 +157,27 @@ window.SDBENCH = (() => {
       ${validCatalog ? "" : '<p class="tiny">当前题库与批次版本不匹配。请加载创建批次时使用的题库以复核评分。</p>'}
       <div class="bench-table-wrap"><table class="data-table"><thead><tr><th>题目</th><th>工作流</th><th>人工评分</th><th>操作</th></tr></thead>
       <tbody>${b.items.map(i => `<tr><td><strong>${esc(i.task_id)}</strong>${validCatalog ? " · " + esc(title(i.task_id)) : ""}</td>
-      <td>${rowStatus(i)}${i.error ? `<div class="bench-error">${esc(i.error)}</div>` : ""}</td>
+      <td>${rowStatus(i)}${i.cancel_pending ? '<div class="tiny">正在停止</div>' : ""}${i.error ? `<div class="bench-error">${esc(i.error)}</div>` : ""}</td>
       <td>${gradeText(i)}${i.note ? `<p class="tiny">${esc(i.note)}</p>` : ""}</td><td><div class="filter-group">
       <button class="btn xs secondary" data-open-batch-run="${esc(i.job_id)}" ${disabled(!i.job_id)}>打开运行</button>
       <button class="btn xs secondary" data-grade="${esc(i.task_id)}" ${disabled(busy || !validCatalog || !i.can_grade)}>${i.grade ? "复核评分" : "人工评分"}</button>
       </div></td></tr>`).join("")}</tbody></table></div></div>`;
   }
-  function gradeStats(rows) {
-    const graded = rows.filter(row => row.grade === "pass" || row.grade === "fail");
-    return {pass:graded.filter(row => row.grade === "pass").length, graded:graded.length, total:rows.length};
-  }
-  function comparison(current, baseline) {
-    const grades = new Map((baseline?.items || []).map(row => [row.task_id, row.grade]));
-    return current.reduce((stats,row) => {
-      const previous = grades.get(row.task_id);
-      if (!previous || !row.grade) return stats;
-      stats.total++;
-      if (row.grade !== previous) stats[row.grade === "pass" ? "improved" : "regressed"]++;
-      return stats;
-    }, {total:0, improved:0, regressed:0});
-  }
   function heatCell(b, cat, comp) {
-    const key = cat + ":" + comp, group = b.items.filter(row => keyOf(row.task_id) === key);
-    if (!group.length) return '<td class="heat-cell empty">—</td>';
-    const s = gradeStats(group);
-    const tone = s.graded ? (s.pass === s.graded ? "high" : s.pass ? "mid" : "low") : "";
+    const key = cat + ":" + comp, s = b.report.matrix[key];
+    if (!s) return '<td class="heat-cell empty">—</td>';
+    const tone = s.graded ? (s.passed === s.graded ? "high" : s.passed ? "mid" : "low") : "";
     return `<td><button class="heat-cell ${tone}" data-drill="${key}" aria-pressed="${pressed(drill === key)}">
-      <b>${s.graded ? s.pass + " / " + s.graded : "待评分"}</b><small>${s.total} 题 · 未评 ${s.total-s.graded}</small></button></td>`;
+      <b>${s.graded ? s.passed + " / " + s.graded : "待评分"}</b><small>${s.total} 题 · 未评 ${s.ungraded} · 已失效 ${s.stale}</small></button></td>`;
   }
-  function drilldown(b, base) {
+  function drilldown(b, base, different) {
     if (!drill) return "";
     const rows = b.items.filter(row => keyOf(row.task_id) === drill);
     return `<section class="drilldown-panel"><div class="bench-tools"><h3>${esc(drill.replace(":"," × "))} 明细</h3>
       <button class="btn xs secondary" data-rerun-group ${disabled(!selectable(rows).length || busy)}>重跑本组（${rows.length}）</button></div>
       <div class="bench-table-wrap"><table class="data-table"><thead><tr><th>题号</th><th>基线评分</th><th>当前评分</th><th>运行</th></tr></thead>
       <tbody>${rows.map(row => `<tr><td>${esc(row.task_id)} · ${esc(title(row.task_id))}</td>
-      <td>${base?.items.some(i => i.task_id === row.task_id) ? gradeText(base.items.find(i => i.task_id === row.task_id)) : "—"}</td><td>${gradeText(row)}</td>
+      <td>${different.includes(row.task_id) ? "素材不同" : base?.items.some(i => i.task_id === row.task_id) ? gradeText(base.items.find(i => i.task_id === row.task_id)) : "—"}</td><td>${gradeText(row)}</td>
       <td><button class="btn xs secondary" data-open-batch-run="${esc(row.job_id)}" ${disabled(!row.job_id)}>查看证据</button></td></tr>`).join("")}</tbody></table></div></section>`;
   }
   function pairedRows(b) {
@@ -181,30 +193,40 @@ window.SDBENCH = (() => {
       <tr><th>题目</th><th>人工评分</th><th>配对题</th><th>人工评分</th></tr></thead><tbody>${pairs.join("")}</tbody></table></div></section>` : "";
   }
   function report(b) {
-    const baselines = batches.filter(e => e !== b && sameVersion(e,b));
+    const baselines = baselinesFor(b);
     const base = baselines.find(e => e.id === baselineId);
-    const stats = gradeStats(b.items), delta = comparison(b.items,base);
+    const stats = b.report.stats;
+    const result = base && comparisonResult?.key === comparisonKey(b,base) ? comparisonResult : null;
+    const delta = result?.value;
+    const compared = delta ? "两批均有有效评分的 "+delta.total+" 题" : result?.error || (base ? "正在读取对比" : "选择同版本基线后显示");
+    const different = delta?.different_media || [];
+    const oldBatches = sameVersionBatches(b).length - baselines.length;
     const failed = selectable(b.items.filter(mayRerun));
     const metric = (label, value, detail) => `<div class="kpi-box"><small>${esc(label)}</small><strong>${esc(value)}</strong><span class="tiny">${esc(detail)}</span></div>`;
     return `<div class="bench-panel bench-tools">${chooser(b)}<label>同版本基线 <select id="bench-baseline">
       ${option("", "选择对比批次", base?.id || "")}${baselines.map(e => option(e.id,batchLabel(e),base?.id)).join("")}</select></label></div>
-      <div class="kpi-strip">${metric("人工通过率",stats.graded ? Math.round(100*stats.pass/stats.graded)+"%" : "—",stats.pass+" 题通过 / "+stats.graded+" 题已评")}
-      ${metric("未评分",stats.total-stats.graded+" 题","本批共 "+stats.total+" 题")}
-      ${metric("从未通过到通过",base ? delta.improved+" 题" : "—",base ? "两批都有评分的 "+delta.total+" 题" : "选择同版本基线后显示")}
-      ${metric("从通过到未通过",base ? delta.regressed+" 题" : "—",base ? "两批都有评分的 "+delta.total+" 题" : "选择同版本基线后显示")}</div>
+      ${oldBatches ? `<p class="tiny">有 ${oldBatches} 个同版批次无法作为基线。只有其中一批固定了素材字节。</p>` : ""}
+      ${base && !b.media_bound ? '<p class="tiny">历史批次按题库指纹和工作流修订对比。记录中没有实际素材字节的摘要。</p>' : ""}
+      ${different.length ? `<p class="tiny">${esc(different.join("、"))} 的素材不同，已排除出对比。</p>` : ""}
+      <div class="kpi-strip">${metric("人工通过率",stats.graded ? Math.round(100*stats.passed/stats.graded)+"%" : "—",stats.passed+" 题通过 / "+stats.graded+" 题已评")}
+      ${metric("未评分",stats.ungraded+" 题","另有 "+stats.stale+" 题原评分已失效")}
+      ${metric("从未通过到通过",delta ? delta.improved+" 题" : "—",compared)}
+      ${metric("从通过到未通过",delta ? delta.regressed+" 题" : "—",compared)}</div>
       ${!sameVersion(b,catalog) ? '<p class="tiny">当前题库与批次版本不匹配。分类矩阵和重跑需要此批次使用的题库。</p>' : `<section class="bench-panel"><div class="bench-tools"><h2>视觉能力 × 结构复杂度</h2>
       <button class="btn sm primary" data-rerun-failed ${disabled(!failed.length || busy)}>重跑未通过或执行失败题（${failed.length}）</button></div>
+      ${budgetControls()}
       <div class="bench-table-wrap"><table class="heatmap-table"><thead><tr><th>能力</th>
       ${Object.entries(levels).map(([k,v]) => `<th>${k} · ${v}</th>`).join("")}</tr></thead><tbody>
       ${Object.entries(cats).map(([k,v]) => `<tr><th>${k} · ${v}</th>${Object.keys(levels).map(s => heatCell(b,k,s)).join("")}</tr>`).join("")}</tbody></table></div>
-      ${drilldown(b,base)}</section>${pairedRows(b)}`}`;
+      ${drilldown(b,base,different)}</section>${pairedRows(b)}`}`;
   }
   function draw() {
     if (!container) return;
     const batch = selectedBatch();
     const msg = container.querySelector("[data-bench-message]");
-    msg.hidden = !readError;
-    msg.querySelector("span").textContent = readError;
+    const error = gradeOpenError || readError;
+    msg.hidden = !error;
+    msg.querySelector("span").textContent = error;
     container.querySelector("[data-bench-description]").textContent = catalog ?
       `${catalog.dataset_id} · ${catalog.version} · ${catalog.tasks.length} 题` : "";
     container.querySelectorAll("[data-bench-tab]").forEach(button => {
@@ -227,6 +249,23 @@ window.SDBENCH = (() => {
     const count = body.querySelector("#bench-count");
     if (count) count.textContent = `显示 ${visible().length} 题 · 已选 ${selected.size} 题 · 启动后使用当前配置的模型`;
   }
+  async function readComparison() {
+    const batch = selectedBatch();
+    if (tab !== "report" || !batch) return;
+    const base = baselinesFor(batch).find(b => b.id === baselineId);
+    if (!base) return;
+    const key = comparisonKey(batch,base);
+    if (comparisonRequest === key || (comparisonResult?.key === key && comparisonResult.value)) return;
+    comparisonRequest = key;
+    try {
+      const value = await live().get(root+"/batches/"+path(batch.id)+"/compare/"+path(base.id));
+      if (comparisonRequest === key) comparisonResult = {key,value};
+    } catch (error) {
+      if (comparisonRequest === key) comparisonResult = {key,error:error.message};
+    } finally {
+      if (comparisonRequest === key) { comparisonRequest = ""; draw(); }
+    }
+  }
   async function read(force = false) {
     if (fetching || busy || (!force && Date.now()-lastRead < 2500)) return;
     const epoch = generation;
@@ -246,7 +285,7 @@ window.SDBENCH = (() => {
       }
       else errors.push("批次记录读取失败：" + b.reason.message);
       readError = errors.join("。");
-      draw(); syncQueue();
+      draw(); syncQueue(); void readComparison();
     } finally { fetching = false; }
   }
   function render() {
@@ -254,8 +293,8 @@ window.SDBENCH = (() => {
     if (catalog && tab === "gallery" && !reviewId && !readError) return;
     if (!container.hidden || reviewId) void read();
   }
-  function useTab(next) { tab = next; storage("tab",tab); draw(); void read(true); }
-  function useBatch(next) { currentId = next; drill = ""; storage("batch",next); draw(); }
+  function useTab(next) { tab = next; gradeOpenError = ""; storage("tab",tab); draw(); void read(true); void readComparison(); }
+  function useBatch(next) { currentId = next; drill = ""; gradeOpenError = ""; storage("batch",next); draw(); void readComparison(); }
   function saveBatch(batch) {
     batches = [batch,...batches.filter(b => b.id !== batch.id)];
     if (tab !== "progress") useTab("progress");
@@ -276,29 +315,50 @@ window.SDBENCH = (() => {
   }
   async function start(ids) {
     if (!ids.length) return;
+    const limits = readBudget();
+    if (!limits) return;
     await write(async () => {
-      const key = JSON.stringify([catalog.dataset_id,catalog.version,...ids]);
+      const key = JSON.stringify([catalog.dataset_id,catalog.version,catalog.fingerprint,ids,limits]);
       if (requestKey !== key) {
         requestKey = key;
         requestId = storage("requestKey") === key ? storage("requestId") : "";
         requestId ||= crypto.randomUUID();
         storage("requestKey",key); storage("requestId",requestId);
       }
-      const batch = await live().post(root+"/batches", {task_ids:ids,request_id:requestId});
+      const batch = await live().post(root+"/batches", {task_ids:ids,request_id:requestId,...limits});
       requestKey = ""; storage("requestKey",null); storage("requestId",null);
+      budgetDraft = {}; saveGallery();
       saveBatch(batch); live().toast(`批次已创建，共 ${batch.items.length} 题`);
+    });
+  }
+  const gradeTarget = item => ({
+    task_id:item.task_id, expected_revision:item.revision, expected_status:item.status, expected_grade_version:item.grade_version
+  });
+  function beginGrade(batch, item) {
+    if (!item?.can_grade || busy) return;
+    gradeOpenError = "";
+    const sameView = () => !container.hidden && tab === "progress" && selectedBatch()?.id === batch.id;
+    void write(async () => {
+      try {
+        await live().post(root+"/batches/"+path(batch.id)+"/grade/check",gradeTarget(item));
+        if (sameView()) openDetails(tasks.get(item.task_id),item);
+      } catch (error) {
+        if (sameView()) gradeOpenError = error.message || "无法验证本题评分证据";
+      }
     });
   }
   function openDetails(task, item) {
     const batch = selectedBatch();
+    const batchMedia = item && batch?.media_bound ? root+"/batches/"+path(batch.id)+"/reference/" : "";
+    const batchRef = batchMedia ? batchMedia+path(item.task_id) : "";
     const href = (url, label) => {
-      const safe = safeUrl(url,root+"/reference/");
+      const safe = safeUrl(url,batchMedia || root+"/reference/");
       return safe ? `<a class="text-btn" href="${safe}" rel="noopener" target="_blank">${esc(label)} ↗</a>` : "";
     };
     const input = task?.input || {};
-    const frames = (input.keyframe_urls || []).map((url,n) => href(url, "关键帧 " + (input.keyframe_times?.[n] ?? n) + (input.keyframe_times?.[n] != null ? "s" : "")));
-    const samples = (task?.variant_probes || []).map(p => `<details><summary>${esc(p.label)}</summary>
-      ${href(p.reference_url,"变参参考图")}<p>${esc(p.expected_effect)}</p>
+    const frames = (input.keyframe_urls || []).map((url,n) => href(batchRef ? batchRef+"/"+n : url, "关键帧 " + (input.keyframe_times?.[n] ?? n) + (input.keyframe_times?.[n] != null ? "s" : "")));
+    const samples = (task?.variant_probes || []).map((p,n) => `<details><summary>${esc(p.label)}</summary>
+      ${href(batchRef ? batchRef+"/probe/"+n : p.reference_url,"变参参考图")}<p>${esc(p.expected_effect)}</p>
       <pre>${esc(JSON.stringify({base_uniforms:p.base_uniforms,alternate_uniforms:p.alternate_uniforms},null,2))}</pre></details>`).join("");
     const accept = task?.acceptance;
     const run = item?.job_id && live().jobs.find(job => job.id === item.job_id);
@@ -306,7 +366,7 @@ window.SDBENCH = (() => {
     const candidate = run?.details?.current_candidate;
     const preview = delivery || (candidate?.preview_path && window.SDGates?.workflowFile(run,candidate.preview_path));
     const previewUrl = safeUrl(preview?.url,"/files/");
-    const media = task || previewUrl ? `<div class="bench-evidence">${task ? `<figure><img src="${ref(task)}" alt="题目参考图"><figcaption>题目参考</figcaption></figure>` : ""}
+    const media = task || previewUrl ? `<div class="bench-evidence">${task ? `<figure><img src="${batchRef ? esc(batchRef) : ref(task)}" alt="题目参考图"><figcaption>题目参考</figcaption></figure>` : ""}
       ${previewUrl ? `<figure><img src="${previewUrl}" alt="所选候选实际渲染"><figcaption>${delivery ? "交付预览" : "当前候选"}</figcaption></figure>` : ""}</div>` : "";
     dialog.innerHTML = `<article class="bench-dialog-inner"><header class="bench-tools"><h2>${esc(task?.id || item.task_id)} · ${esc(task?.title || "人工评分")}</h2>
       <button data-close-dialog class="btn xs secondary" autofocus>关闭</button></header>${media}
@@ -328,8 +388,7 @@ window.SDBENCH = (() => {
       void write(async () => {
         const data = new FormData(form);
         const result = await live().post(root+"/batches/"+path(batch.id)+"/grade",{
-          task_id:item.task_id, verdict:data.get("verdict"), note:data.get("note").trim(),
-          expected_revision:item.revision, expected_status:item.status, expected_grade_version:item.grade_version
+          ...gradeTarget(item), verdict:data.get("verdict"), note:data.get("note").trim()
         });
         dialog.close(); saveBatch(result); live().toast("评分已保存");
       });
@@ -351,7 +410,7 @@ window.SDBENCH = (() => {
   }
   function queueState() {
     const batch = batches.find(b => b.id === reviewId);
-    const rows = (batch?.items || []).filter(row => row.job_id && gates.has(live().jobs.find(j => j.id === row.job_id)?.status || row.status));
+    const rows = (batch?.items || []).filter(row => row.job_id && !row.cancel_pending && gates.has(live().jobs.find(j => j.id === row.job_id)?.status || row.status));
     return {batch,rows};
   }
   function leaveQueue() {
@@ -390,12 +449,12 @@ window.SDBENCH = (() => {
     if (!btn || btn.disabled) return;
     const d = btn.dataset, batch = selectedBatch();
     if (d.benchTab) { useTab(d.benchTab); return; }
-    if ("retryBench" in d) { void read(true); return; }
+    if ("retryBench" in d) { gradeOpenError = ""; draw(); void read(true); return; }
     if ("closeDialog" in d) { dialog.close(); return; }
     if (d.inspectTask) { openDetails(tasks.get(d.inspectTask)); return; }
-    if (d.grade) { openDetails(tasks.get(d.grade),batch.items.find(i => i.task_id === d.grade)); return; }
+    if (d.grade) { beginGrade(batch,batch?.items.find(i => i.task_id === d.grade)); return; }
     if ("openBatchRun" in d) { void openRun(d.openBatchRun,false); return; }
-    if ("enterQueue" in d) { const row = batch.items.find(i => gates.has(i.status) && i.job_id); if (row) void openRun(row.job_id,true); return; }
+    if ("enterQueue" in d) { const row = batch.items.find(i => gates.has(i.status) && i.job_id && !i.cancel_pending); if (row) void openRun(row.job_id,true); return; }
     if ("stopBatch" in d) { void write(async () => saveBatch(await live().post(root+"/batches/"+path(batch.id)+"/stop",{}))); return; }
     if ("startBatch" in d) { void start([...selected]); return; }
     if (d.quickSingle) { void start([d.quickSingle]); return; }
@@ -424,6 +483,11 @@ window.SDBENCH = (() => {
     body = el.querySelector(".bench-content"); dialog = el.querySelector("dialog");
     container.addEventListener("click",handleClick);
     container.addEventListener("input",e => {
+      if (e.target.matches("[data-bench-budget]")) {
+        budgetDraft[e.target.name] = e.target.value;
+        saveGallery();
+        return;
+      }
       if (e.target.id !== "bench-search" || e.isComposing) return;
       search = e.target.value;
       saveGallery();
@@ -440,6 +504,7 @@ window.SDBENCH = (() => {
       else return;
       if (tab === "gallery") saveGallery();
       draw();
+      if (input.id === "bench-baseline") void readComparison();
     });
     draw(); render();
     // 工作台也需看到在后台到达门禁的下一题。

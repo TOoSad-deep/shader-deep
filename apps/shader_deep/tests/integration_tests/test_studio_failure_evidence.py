@@ -113,17 +113,19 @@ class StudioFailureEvidenceTests(TestCase):
                 "current_candidate": candidate,
                 "candidates": (candidate,),
                 "planning_path": candidate.planning_path,
+                "sketch_id": candidate.sketch_id,
+                "frozen_criteria_path": candidate.scene_criteria_path,
                 "frozen_criteria_sha256": digest,
             }
         )
         compared = reviewed.model_copy(update={"phase": "gate_a", "comparison_candidate_ids": (candidate.id,), "comparison_path": "comparison.json"})
         cases = (
-            (reviewed, "review_only_gate", True, "accept", "reroute"),
-            (reviewed.model_copy(update={"planning_path": "plan-v2"}), "review_only_gate", False, "accept", "reroute"),
-            (compared, "comparison_only_gate", True, "select_comparison", "replan"),
-            (compared.model_copy(update={"comparison_path": None}), "comparison_only_gate", False, "select_comparison", "replan"),
+            (reviewed, "review_only_gate", True, ["accept", "archive"]),
+            (reviewed.model_copy(update={"planning_path": "plan-v2"}), "review_only_gate", False, ["archive"]),
+            (compared, "comparison_only_gate", True, ["select_comparison", "archive"]),
+            (compared.model_copy(update={"comparison_path": None}), "comparison_only_gate", False, ["archive"]),
         )
-        for state, flag, limited, action, other in cases:
+        for state, flag, limited, actions in cases:
             with self.subTest(gate=flag, limited=limited):
                 path.write_text(state.model_dump_json())
                 jobs = self.page.request.get(self.origin + "/api/jobs").json()
@@ -132,10 +134,19 @@ class StudioFailureEvidenceTests(TestCase):
                 if self.page.url == "about:blank":
                     self.page.goto(self.origin + "/?run=web-dispute")
                 menu = self.page.locator("#gate-action option")
-                expect(self.page.locator(f'#gate-action option[value="{action}"]')).to_be_attached()
-                expect(self.page.locator(f'#gate-action option[value="{other}"]')).to_have_count(0 if limited else 1)
-                if limited:
-                    self.assertEqual(menu.evaluate_all("items => items.map(item => item.value)"), [action, "archive"])
+                expect(menu).to_have_count(len(actions))
+                self.assertEqual(menu.evaluate_all("items => items.map(item => item.value)"), actions)
+                self.assertEqual(job["workflow"]["allowed_actions"], sorted(actions))
+                if limited and state.phase == "gate_b":
+                    response = self.page.request.get(self.origin + "/api/jobs/web-dispute/candidates/C1/assessment")
+                    self.assertTrue(response.ok, response.text())
+                    evidence = response.json()
+                    self.assertEqual(evidence["status"], "unknown")
+                    self.assertEqual(evidence["samples"], [])
+                    assessment = self.page.locator("#gate-assessment")
+                    expect(assessment).to_contain_text("评审依据未知")
+                    expect(assessment).to_be_visible()
+                    expect(assessment).not_to_contain_text("全部匹配")
 
     def test_unreadable_gate_remains_visible_without_enabling_submission(self) -> None:
         path = self.waiting / "workflow.json"
@@ -144,6 +155,8 @@ class StudioFailureEvidenceTests(TestCase):
         path.write_text(json.dumps(state))
         self.page.goto(self.origin + "/?run=web-dispute")
         expect(self.page.locator("#studio-run-status")).to_be_visible()
+        expect(self.page.locator("#studio-run-status")).to_have_text("门禁 B · 历史快照 · 仅供查看")
+        expect(self.page.locator("#gate-title")).to_have_text("历史快照 · 仅供查看")
         expect(self.page.locator("#gate-submit")).to_be_visible()
         expect(self.page.locator("#gate-submit")).to_be_disabled()
 

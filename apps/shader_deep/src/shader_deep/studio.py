@@ -13,31 +13,21 @@ from pydantic import Field, JsonValue
 
 from shader_deep.agents.generation.options import WORKFLOW_SCENE_ATTEMPTS
 from shader_deep.domain.visual_review import ReviewModel, Text
-from shader_deep.workflows.optimization_workflow import GateADecision, GateBDecision, advance_workflow, read_workflow
-from shader_deep.workflows.optimization_workflow.candidates import _review
-from shader_deep.workflows.optimization_workflow.entry import (
-    _after_review,
-    _blocked,
-    _budget_failure,
-    _check_gate_a_budget,
-    _check_pending_stage,
-    _check_revision,
-    _checkpoint,
-    _freeze_selection,
-    _gate_context,
-    _generate_candidate,
-    _initialize_workflow,
+from shader_deep.workflows.optimization_workflow import (
+    GateADecision,
+    GateBDecision,
+    advance_workflow_stage,
+    parse_workflow_decision,
+    prepare_workflow,
+    project_workflow_acceptance,
+    read_workflow_view,
+    submit_workflow_decision,
 )
-from shader_deep.workflows.optimization_workflow.stages import _BudgetExhaustedError, _Context, _observe, _plan, _prepare_criteria, _StageError
-from shader_deep.workflows.optimization_workflow.storage import _budget_gate_from_history, _lock, _save
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
-
     from langgraph.graph.state import CompiledStateGraph
 
-    from shader_deep.workflows.optimization_workflow import WorkflowState
-    from shader_deep.workflows.optimization_workflow.contracts import WorkflowCandidate
+    from shader_deep.workflows.optimization_workflow import WorkflowStage, WorkflowState
 
 _ROOT = Path.cwd() / "runs" / "studio"
 _T = TypeVar("_T")
@@ -49,6 +39,8 @@ class _Start(ReviewModel):
     request: Text
     max_scene_attempts: Annotated[int, Field(strict=True, ge=1)] = WORKFLOW_SCENE_ATTEMPTS
     max_model_calls: Annotated[int, Field(strict=True, ge=1)] = 100
+    autonomous: Annotated[bool, Field(strict=True)] = False
+    strict_adoption: Annotated[bool, Field(strict=True)] = False
 
 
 class _Inspect(ReviewModel):
@@ -72,12 +64,6 @@ class _StudioInput(ReviewModel):
 class _StudioOutput(ReviewModel):
     run_id: str
     workflow: dict[str, JsonValue]
-
-
-_Stage = Literal[
-    "observe_reference", "plan_scene", "draft_review_criteria", "gate_a", "generate_shader", "review_candidate", "diagnose_candidate", "gate_b"
-]
-_UPSTREAM = {"observe_reference", "plan_scene", "draft_review_criteria"}
 
 
 class _Continuation(ReviewModel):
@@ -134,7 +120,10 @@ def _status(state: WorkflowState) -> Command[str]:
     )
 
 
-def _continue(state: WorkflowState, stage: _Stage) -> Command[str]:
+def _follow(state: WorkflowState) -> Command[str]:
+    stage = state.pending_stage
+    if stage is None:
+        return _status(state)
     run_id = Path(state.directory).name
     return Command[str](goto=stage, update={"run_id": run_id, "continuation": {"run_id": run_id, "revision": state.revision}, "submission": None})
 
@@ -149,31 +138,26 @@ def _start(state: _StudioInput) -> Command[str]:
     if reference.suffix.lower() != ".png" or not reference.is_file():
         msg = "请先把静态 PNG 放到 runs/studio/inputs, 再填写它的文件名。"
         raise ValueError(msg)
-    run = _initialize_workflow(
+    run = prepare_workflow(
         reference,
         operation.request,
         output_dir=_ROOT / "workflows",
         max_model_calls=operation.max_model_calls,
         max_scene_attempts=operation.max_scene_attempts,
+        autonomous=operation.autonomous,
+        strict_adoption=operation.strict_adoption,
     )
-    with _lock(Path(run.directory)):
-        run = _save(run.model_copy(update={"pending_stage": "observe_reference"}))
-    return _continue(run, "observe_reference")
+    return _follow(run)
 
 
 def _inspect(state: _StudioInput) -> Command[str]:
-    return _status(_budget_gate_from_history(read_workflow(_run_dir(_expect(state.operation, _Inspect).run_id))))
+    return _status(read_workflow_view(_run_dir(_expect(state.operation, _Inspect).run_id)))
 
 
 def _read_decision(state: _StudioInput) -> Command[str]:
     operation = _expect(state.operation, _Advance)
-    current = _budget_gate_from_history(read_workflow(_run_dir(operation.run_id)))
-    schema = GateBDecision if current.phase == "gate_b" else GateADecision
-    decision = schema.model_validate(operation.decision)
-    if decision.expected_revision is None:
-        msg = "请在 decision.expected_revision 中填写当前 workflow.revision。"
-        raise ValueError(msg)
-    _check_revision(current, decision.expected_revision)
+    current = read_workflow_view(_run_dir(operation.run_id))
+    decision = parse_workflow_decision(current, operation.decision, require_revision=True)
     gate = "gate_b" if isinstance(decision, GateBDecision) else "gate_a"
     submission = _Submission(run_id=operation.run_id, gate=gate, fields=decision.model_dump(mode="json", exclude_unset=True))
     return Command[str](
@@ -182,83 +166,16 @@ def _read_decision(state: _StudioInput) -> Command[str]:
     )
 
 
-def _stage(state: _StepState, name: _Stage, execute: Callable[[_Context], _Stage | None]) -> Command[str]:
+def _stage(state: _StepState, name: WorkflowStage) -> Command[str]:
     continuation = _expect(state.continuation, _Continuation)
-    root = _run_dir(continuation.run_id)
-    with _lock(root):
-        current = read_workflow(root)
-        _check_revision(current, continuation.revision)
-        if current.pending_stage != name or current.inflight is not None:
-            msg = "Workflow stage changed; inspect the current run before continuing"
-            raise ValueError(msg)
-        context = _Context(current)
-        try:
-            following = execute(context)
-        except _BudgetExhaustedError as exc:
-            return _status(_budget_failure(context, str(exc)))
-        except _StageError as exc:
-            if name in _UPSTREAM:
-                return _status(_blocked(context, str(exc)))
-            return _status(_checkpoint(context, context.update(reason=str(exc), inflight=None, pending_stage=None)))
-        completed = context.update(pending_stage=following)
-        return _continue(completed, following) if following else _status(_checkpoint(context, completed))
-
-
-def _observe_reference(context: _Context) -> _Stage | None:
-    request = context.state.observation_revision_request
-    if request is not None:
-        context.update(observation_rechecks=1)
-    return "plan_scene" if _observe(context, request) else None
-
-
-def _plan_scene(context: _Context) -> _Stage | None:
-    _plan(context, confirm_dispute=bool(context.state.observation_rechecks))
-    state = context.state
-    if state.phase == "blocked":
-        return None
-    if state.observation_revision_request is not None and not state.observation_rechecks:
-        return "observe_reference"
-    return "draft_review_criteria" if state.planning_path else "gate_a"
-
-
-def _draft_criteria(context: _Context) -> _Stage:
-    _prepare_criteria(context)
-    return "gate_a"
-
-
-def _generate_shader(context: _Context) -> _Stage | None:
-    candidate = _generate_candidate(context, context.state.pending_probe)
-    if context.state.phase == "blocked":
-        return None
-    return "review_candidate" if candidate is not None else "gate_b"
-
-
-def _review_candidate(context: _Context) -> _Stage:
-    reviewed = _review(context, _current_candidate(context))
-    needs_diagnosis = reviewed.review_path and (reviewed.major_issues or reviewed.remaining_issues) and context.state.remaining_model_calls
-    return "diagnose_candidate" if needs_diagnosis else "gate_b"
-
-
-def _diagnose_candidate(context: _Context) -> _Stage:
-    _after_review(context, _current_candidate(context))
-    return "gate_b"
-
-
-def _current_candidate(context: _Context) -> WorkflowCandidate:
-    candidate = context.state.current_candidate
-    if candidate is None:
-        msg = "Workflow has no candidate for this stage"
-        raise ValueError(msg)
-    return candidate
-
-
-def _finish_gate(_context: _Context) -> None:
-    return None
+    result = advance_workflow_stage(_run_dir(continuation.run_id), name, expected_revision=continuation.revision)
+    # 门禁结算后若其他调用方先提交, 该待执行节点属于对方的图.
+    return _status(result) if name in {"gate_a", "gate_b"} else _follow(result)
 
 
 def _decide_a(state: _StepState) -> Command[str]:
     if state.submission is None:
-        return _stage(state, "gate_a", _finish_gate)
+        return _stage(state, "gate_a")
     decision = _expect(state.submission.decision(), GateADecision)
     if decision.action not in {"generate_scene", "run_probe"}:
         target = {
@@ -271,35 +188,18 @@ def _decide_a(state: _StepState) -> Command[str]:
             "retry_observation": "replan_or_reobserve",
         }[decision.action]
         return Command[str](goto=target)
-    return _approve_generation(_run_dir(state.submission.run_id), decision)
-
-
-def _approve_generation(root: Path, decision: GateADecision) -> Command[str]:
-    with _lock(root):
-        current = _budget_gate_from_history(read_workflow(root))
-        _check_revision(current, decision.expected_revision)
-        if current.phase != "gate_a":
-            msg = f"Decision does not belong to workflow phase {current.phase}"
-            raise ValueError(msg)
-        _check_pending_stage(current, decision.action)
-        _check_gate_a_budget(current, decision)
-        context = _gate_context(current, decision)
-        active = current.inflight
-        if active:
-            return _status(_blocked(context, f"Interrupted during {active}; archived the last saved candidates and reserved budget"))
-        if _freeze_selection(context, decision) is None:
-            return _status(context.state)
-        current = context.update(pending_stage="generate_shader")
-    return _continue(current, "generate_shader")
+    return _apply_decision(state)
 
 
 def _decide_b(state: _StepState) -> Command[str]:
     if state.submission is None:
-        return _stage(state, "gate_b", _finish_gate)
+        return _stage(state, "gate_b")
     decision = _expect(state.submission.decision(), GateBDecision)
     if decision.action == "accept":
-        current = read_workflow(_run_dir(state.submission.run_id)).current_candidate
-        return Command[str](goto="promote_probe" if current is not None and current.probe else "deliver_shader")
+        current = read_workflow_view(_run_dir(state.submission.run_id))
+        if (acceptance := project_workflow_acceptance(current)) is None:
+            return _apply_decision(state)
+        return Command[str](goto="promote_probe" if acceptance.effect == "promote_probe" else "deliver_shader")
     return Command[str](
         goto={
             "archive": "archive_run",
@@ -314,7 +214,7 @@ def _decide_b(state: _StepState) -> Command[str]:
 
 def _apply_decision(state: _StepState) -> Command[str]:
     submission = _expect(state.submission, _Submission)
-    return _status(advance_workflow(_run_dir(submission.run_id), submission.decision()))
+    return _follow(submit_workflow_decision(_run_dir(submission.run_id), submission.decision()))
 
 
 _GATE_A_ACTIONS = ("archive_run", "compare_plans", "select_comparison", "retry_criteria", "replan_or_reobserve")
@@ -329,16 +229,16 @@ def _build_graph() -> CompiledStateGraph[_StudioState, None, _StudioInput, _Stud
     builder.add_node("inspect_run", _inspect, destinations=(END,))
     builder.add_node("read_gate_decision", _read_decision, destinations=("gate_a", "gate_b"))
     builder.add_conditional_edges(START, _entry, ["prepare_reference", "inspect_run", "read_gate_decision"])
-    stages: tuple[tuple[_Stage, Callable[[_Context], _Stage | None], tuple[str, ...]], ...] = (
-        ("observe_reference", _observe_reference, ("plan_scene", END)),
-        ("plan_scene", _plan_scene, ("observe_reference", "draft_review_criteria", "gate_a", END)),
-        ("draft_review_criteria", _draft_criteria, ("gate_a", END)),
-        ("generate_shader", _generate_shader, ("review_candidate", "gate_b", END)),
-        ("review_candidate", _review_candidate, ("diagnose_candidate", "gate_b", END)),
-        ("diagnose_candidate", _diagnose_candidate, ("gate_b", END)),
+    stages: tuple[tuple[WorkflowStage, tuple[str, ...]], ...] = (
+        ("observe_reference", ("plan_scene", END)),
+        ("plan_scene", ("observe_reference", "draft_review_criteria", "gate_a", END)),
+        ("draft_review_criteria", ("gate_a", END)),
+        ("generate_shader", ("review_candidate", "gate_b", END)),
+        ("review_candidate", ("diagnose_candidate", "gate_b", END)),
+        ("diagnose_candidate", ("gate_b", END)),
     )
-    for name, execute, targets in stages:
-        builder.add_node(name, partial(_stage, name=name, execute=execute), input_schema=_StepState, destinations=targets)
+    for name, targets in stages:
+        builder.add_node(name, partial(_stage, name=name), input_schema=_StepState, destinations=targets)
     builder.add_node("gate_a", _decide_a, destinations=("generate_shader", *_GATE_A_ACTIONS, END))
     builder.add_node("gate_b", _decide_b, destinations=(*_GATE_B_ACTIONS, END))
     for name in dict.fromkeys((*_GATE_A_ACTIONS, *_GATE_B_ACTIONS)):

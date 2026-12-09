@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING
 from unittest.mock import patch
 
 from langchain_core.language_models.fake_chat_models import FakeListChatModel
+from PIL import Image
 
 from shader_deep.agents.generation.options import GenerationOptions
 from shader_deep.domain.evidence import ImageRegion
@@ -84,7 +85,7 @@ class PlanningGenerationComparisonTests(unittest.TestCase):
             review_report_sha256="a" * 64,
         )
 
-    def test_parallel_children_use_same_criteria_and_preserve_independent_artifacts(self) -> None:
+    def test_parallel_children_review_the_same_capture_even_when_a_child_input_is_replaced(self) -> None:
         start = Barrier(2, timeout=5)
         planning = self.plan_with_reference_anchor()
         snippet = self.snippet(planning, "F8")
@@ -110,6 +111,9 @@ class PlanningGenerationComparisonTests(unittest.TestCase):
             identity = "default" if selected["alternative_index"] is None else "alternative"
             preview, code = run_dir / "candidate.png", run_dir / "candidate.glsl"
             preview.write_bytes(Path(inputs.reference_path).read_bytes())
+            if identity == "alternative":
+                with Image.new("RGBA", (32, 24), (0, 0, 0, 255)) as replacement:
+                    replacement.save(inputs.reference_path)
             code.write_text(identity, encoding="utf-8")
             candidate = CandidateRecord(id=identity, task_id=task_id, preview_path=str(preview), code_path=str(code))
             return SimpleNamespace(selected_candidate=candidate, stop_reason="completed", model_calls=2, baked_code_path=None)
@@ -135,9 +139,12 @@ class PlanningGenerationComparisonTests(unittest.TestCase):
         self.assertEqual([item.selected_candidate_id for item in record.items], ["default", "alternative"])
         self.assertNotEqual(record.items[0].run_dir, record.items[1].run_dir)
         self.assertNotEqual(record.items[0].review_report_dir, record.items[1].review_report_dir)
+        original = read_planning_package(planning).source.reference_bytes
         for item in record.items:
             self.assertEqual(item.review_status, "completed", item.review_error)
+            self.assertEqual(item.review_calls, 1)
             source = read_review_package(Path(item.review_report_dir)).source
+            self.assertEqual(dict(source.contents)["reference.png"], original)
             self.assertEqual(source.workflow_criteria, fixed)
             self.assertEqual(source.request.source.candidate_id, item.selected_candidate_id)
             self.assertEqual([sample.label for sample in source.request.samples], ["参考锚点 measured-background"])

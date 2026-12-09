@@ -9,14 +9,16 @@ from typing import TYPE_CHECKING
 from shader_deep.domain.tasks import CandidateRecord
 from shader_deep.domain.visual_review import PixelRegion, ReviewSource
 from shader_deep.imaging.review_evidence import missing_sample_regions
+from shader_deep.infrastructure.storage.observation_package import read_observation_snapshot
+from shader_deep.infrastructure.storage.planning_package import read_planning_package
 from shader_deep.infrastructure.storage.review_package import read_review_package
 from shader_deep.infrastructure.storage.snapshots import write_snapshot
 from shader_deep.infrastructure.storage.vista import publish_history_json, read_history_json, read_image
-from shader_deep.workflows.diagnosis import RevisionProposal, run_diagnosis
+from shader_deep.workflows.diagnosis import RevisionProposal, prepare_diagnosis, run_prepared_diagnosis
 from shader_deep.workflows.optimization_workflow.contracts import WorkflowCandidate
 from shader_deep.workflows.optimization_workflow.history import archive_render, diagnosis_history, verify_render
 from shader_deep.workflows.optimization_workflow.stages import _calls, _read_frozen
-from shader_deep.workflows.optimization_workflow.storage import _fingerprint, _relative
+from shader_deep.workflows.optimization_workflow.storage import _asset, _fingerprint, _relative
 from shader_deep.workflows.review import run_workflow_review
 from shader_deep.workflows.review.options import DEFAULT_REVIEW_CALLS
 
@@ -25,6 +27,7 @@ if TYPE_CHECKING:
 
     from shader_deep.domain.local_probe import LocalProbeBinding
     from shader_deep.domain.visual_review import BoundReviewCriteria
+    from shader_deep.infrastructure.storage.planning_package import PlanningPackage
     from shader_deep.infrastructure.storage.review_package import ReviewPackage
     from shader_deep.workflows.optimization_workflow.contracts import WorkflowState
     from shader_deep.workflows.optimization_workflow.stages import _Context
@@ -60,7 +63,9 @@ def _candidate(
         task_id=record.task_id,
         code_path=_relative(directory, code),
         planning_path=state.planning_path,
+        planning_sha256=state.planning_sha256,
         observation_path=state.observation_path,
+        observation_sha256=state.observation_sha256,
         scene_criteria_path=state.frozen_criteria_path,
         scene_draft_path=state.criteria_path,
         scene_criteria_sha256=frozen.criteria_sha256,
@@ -112,10 +117,70 @@ def _check_sidecar(context: _Context, relative: str | None, digest: str | None) 
     return path
 
 
-def _require_review(context: _Context, candidate: WorkflowCandidate) -> ReviewPackage:
-    _material(context, candidate)
-    package = read_review_package(context.asset(candidate.review_path))
+def _recorded_review(state: WorkflowState, candidate: WorkflowCandidate) -> ReviewPackage:
+    if candidate.review_path is None or candidate.review_sha256 is None:
+        msg = "Workflow candidate has no identified formal review"
+        raise ValueError(msg)
+    package = read_review_package(_asset(Path(state.directory), candidate.review_path))
+    if package.content_sha256 != candidate.review_sha256 or package.report.verdict != candidate.verdict:
+        msg = "Formal review no longer matches the candidate and its frozen criteria"
+        raise ValueError(msg)
+    return package
+
+
+def _review_scope_matches(bound: BoundReviewCriteria | None, candidate: WorkflowCandidate) -> bool:
+    return bound is not None and bound.criteria_sha256 == candidate.criteria_sha256 and bound.request.scope == candidate.scope
+
+
+def _review_origin_matches(source: ReviewSource, candidate: WorkflowCandidate) -> bool:
+    run_id = Path(candidate.run_path).name
+    if source.candidate_id == candidate.id:
+        return source.run_id in (None, run_id)
+    return source.candidate_id == candidate.native_id and source.run_id == run_id
+
+
+def _display_image_matches(directory: Path, relative: str, recorded_sha256: str, review_sha256: str) -> bool:
+    path = _asset(directory, relative)
+    return recorded_sha256 == review_sha256 and path.is_file() and _fingerprint(path) == recorded_sha256
+
+
+def read_candidate_review(state: WorkflowState, candidate: WorkflowCandidate) -> ReviewPackage:
+    """只读核对门禁候选与正式评审的冻结身份, 无需构造执行上下文.
+
+    Args:
+        state: 已读取的工作流快照.
+        candidate: 快照中要展示证据的候选.
+
+    Returns:
+        可用于展示观察、差异、未评项及像素测量的正式评审包.
+
+    Raises:
+        OSError: 正式评审文件无法读取.
+        ValueError: 正式评审或候选与快照所记录的身份不一致.
+    """
+    if state.vista_history_record is not None and candidate not in state.candidates:
+        msg = "Workflow candidate differs from its registered history"
+        raise ValueError(msg)
+    package = _recorded_review(state, candidate)
     bound = package.source.workflow_criteria
+    if bound is None and package.manifest.schema_version == "visual_review_v1":
+        bound = package.source.criteria
+    directory, images = Path(state.directory), package.manifest.files
+    if (
+        not _review_scope_matches(bound, candidate)
+        or not _review_origin_matches(package.source.request.source, candidate)
+        or not _display_image_matches(directory, candidate.preview_path, candidate.preview_sha256, images["rendered.png"])
+        or not _display_image_matches(directory, state.reference_path, state.reference_sha256, images["reference.png"])
+    ):
+        msg = "Formal review no longer matches the candidate and its frozen criteria"
+        raise ValueError(msg)
+    return package
+
+
+def _require_review(context: _Context, candidate: WorkflowCandidate, *, material: CandidateRecord | None = None) -> ReviewPackage:
+    if material is None:
+        _material(context, candidate)
+    package = _recorded_review(context.state, candidate)
     source = package.source.request.source
     content = dict(package.source.contents)
     if candidate.vista_review_record is not None and read_history_json(context.directory, candidate.vista_review_record) != package.report.model_dump(
@@ -129,11 +194,7 @@ def _require_review(context: _Context, candidate: WorkflowCandidate) -> ReviewPa
         msg = "Formal review differs from its immutable VISTA reference"
         raise ValueError(msg)
     if (
-        package.content_sha256 != candidate.review_sha256
-        or package.report.verdict != candidate.verdict
-        or bound is None
-        or bound.criteria_sha256 != candidate.criteria_sha256
-        or bound.request.scope != candidate.scope
+        not _review_scope_matches(package.source.workflow_criteria, candidate)
         or source is None
         or (source.candidate_id != candidate.id and (source.candidate_id != candidate.native_id or source.run_id != Path(candidate.run_path).name))
         or content.get("rendered.png") != context.asset(candidate.preview_path).read_bytes()
@@ -266,16 +327,16 @@ def _review_once(
     numeric_baseline: WorkflowCandidate | None = None,
 ) -> tuple[WorkflowCandidate, ReviewPackage | None]:
     record = _material(context, candidate)
-    manifest, _ = context.observation()
+    observation = context.observation_snapshot()
     outcome = context.invoke(
         "review expansion" if expand or samples else "review",
         DEFAULT_REVIEW_CALLS,
         lambda calls: run_workflow_review(
-            context.reference(),
+            observation.reference_bytes,
             Path(record.preview_path or ""),
             criteria,
             options=context.review_options(calls=calls, output_dir=context.directory / "review"),
-            reference_measurements=manifest.reference_measurements,
+            reference_measurements=observation.manifest.reference_measurements,
             optimization_regions=candidate.optimization_regions,
             source=ReviewSource(candidate_id=candidate.id, run_id=Path(candidate.run_path).name),
             expand_views=expand,
@@ -317,22 +378,86 @@ def _supplement_review(
     return candidate
 
 
+def _legacy_planning_capture(context: _Context, candidate: WorkflowCandidate) -> PlanningPackage | None:
+    run = context.asset(candidate.run_path)
+    inputs = run / "inputs"
+    capture = inputs / "planning"
+    if any(path.is_symlink() for path in (run, inputs, capture)):
+        msg = "Historical candidate planning capture contains a redirected path"
+        raise ValueError(msg)
+    return read_planning_package(capture) if capture.exists() else None
+
+
+def _historical_source_digests(context: _Context, candidate: WorkflowCandidate) -> tuple[str | None, str | None]:
+    planning, observation = candidate.planning_sha256, candidate.observation_sha256
+    if candidate.probe is not None:
+        if planning is not None and candidate.probe.planning_sha256 != planning:
+            msg = "Historical probe is bound to a different planning version"
+            raise ValueError(msg)
+        planning = planning or candidate.probe.planning_sha256
+    if (planning is None or observation is None) and (capture := _legacy_planning_capture(context, candidate)) is not None:
+        if (planning is not None and planning != capture.content_sha256) or (
+            observation is not None and observation != capture.source.observation_sha256
+        ):
+            msg = "Historical candidate planning capture differs from its recorded sources"
+            raise ValueError(msg)
+        planning, observation = capture.content_sha256, capture.source.observation_sha256
+    return planning, observation
+
+
+def _bind_historical_sources(context: _Context, candidate: WorkflowCandidate) -> WorkflowCandidate:
+    planning_digest, observation_digest = _historical_source_digests(context, candidate)
+    state = context.state
+    if candidate.planning_path == state.planning_path:
+        planning_digest = planning_digest or state.planning_sha256
+    if candidate.observation_path == state.observation_path:
+        observation_digest = observation_digest or state.observation_sha256
+    if planning_digest is None and observation_digest is None:
+        return candidate
+    package = _read_candidate_planning(context, candidate, planning_digest, observation_digest)
+    if planning_digest is not None:
+        observation_digest = package.source.observation_sha256
+    return candidate.model_copy(update={"planning_sha256": planning_digest, "observation_sha256": observation_digest})
+
+
+def _read_candidate_planning(
+    context: _Context, candidate: WorkflowCandidate, planning_digest: str | None, observation_digest: str | None
+) -> PlanningPackage:
+    state = context.state
+    if candidate.planning_path == state.planning_path:
+        planning_digest = planning_digest or state.planning_sha256
+    if candidate.observation_path == state.observation_path:
+        observation_digest = observation_digest or state.observation_sha256
+    observation = read_observation_snapshot(context.asset(candidate.observation_path))
+    observation.require_content(observation_digest)
+    package = read_planning_package(context.asset(candidate.planning_path), expected_planning_sha256=planning_digest)
+    package.require_source(observation, state.request)
+    return package
+
+
 def _diagnose(context: _Context, candidate: WorkflowCandidate) -> tuple[WorkflowCandidate, RevisionProposal | None]:
-    review_dir = candidate.review_path
-    if not (candidate.major_issues or candidate.remaining_issues) or review_dir is None:
+    if not (candidate.major_issues or candidate.remaining_issues) or candidate.review_path is None:
         return candidate, None
-    _require_review(context, candidate)
+    record = _material(context, candidate)
+    review = _require_review(context, candidate, material=record)
+    plan = _read_candidate_planning(context, candidate, *_historical_source_digests(context, candidate))
+    material = prepare_diagnosis(
+        review,
+        plan,
+        sketch_id=candidate.sketch_id,
+        candidate=record,
+        alternative_index=candidate.alternative_index,
+        expected_code_sha256=candidate.code_sha256,
+        expected_parameters_sha256=candidate.render_record_sha256,
+        expected_time=candidate.time,
+    )
     state = context.state
     history = diagnosis_history(state)
     diagnosis = context.invoke(
         "diagnosis",
         1,
-        lambda _: run_diagnosis(
-            context.asset(review_dir),
-            context.asset(candidate.planning_path),
-            sketch_id=candidate.sketch_id,
-            candidate=_material(context, candidate),
-            alternative_index=candidate.alternative_index,
+        lambda _: run_prepared_diagnosis(
+            material,
             optimization=state.optimization,
             history=history,
             model=context.model,

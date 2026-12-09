@@ -17,10 +17,10 @@ from shader_deep.infrastructure.storage.artifacts import create_run_directory, s
 from shader_deep.infrastructure.storage.observation_package import (
     ObservationManifest,
     ObservationReference,
-    read_observation_package,
-    write_observation_package,
+    publish_observation_package,
+    read_observation_snapshot,
+    reference_size,
 )
-from shader_deep.infrastructure.storage.planning_inputs import reference_size
 from shader_deep.infrastructure.storage.snapshots import write_snapshot
 from shader_deep.workflows.analysis.pipeline import execute_scene_analysis
 from shader_deep.workflows.configuration import load_analysis_options
@@ -63,10 +63,10 @@ def _analysis_request(target: TargetRecord, task: TaskRecord) -> str:
     return "\n".join(parts)
 
 
-def _delivery(directory: Path, reference: bytes, result: SceneAnalysisResult) -> None:
+def _delivery(directory: Path, reference: bytes, result: SceneAnalysisResult) -> str | None:
     """只发布已接受的观察快照; 失败由调用方统一转为公开终态."""
     if result.observations is None or result.submission is None or result.status == "failed":
-        return
+        return None
     manifest = ObservationManifest(
         reference=ObservationReference(sha256=hashlib.sha256(reference).hexdigest()),
         status="partial" if result.submission.gaps else "completed",
@@ -75,19 +75,19 @@ def _delivery(directory: Path, reference: bytes, result: SceneAnalysisResult) ->
         gaps=result.submission.gaps,
         reference_measurements=result.reference_measurements,
     )
-    write_observation_package(directory / "report", result.observations, manifest, reference)
+    snapshot = publish_observation_package(directory / "report", result.observations, manifest, reference)
     log_analysis(
         directory, "报告包已发布", details={"status": manifest.status, "report_dir": str(directory / "report"), "analysis_protocol": PROTOCOL}
     )
+    return snapshot.content_sha256
 
 
 def _published_result(directory: Path, reference: bytes, result: SceneAnalysisResult) -> SceneAnalysisResult:
     try:
-        _delivery(directory, reference, result)
+        return replace(result, observation_sha256=_delivery(directory, reference, result))
     except Exception as error:  # noqa: BLE001  # 发布异常必须留下 failed 索引, 接受快照仍由会话保存.
         reason = f"publish_error: {type(error).__name__}: {error}"
         return replace(result, status="failed", error=reason if result.error is None else result.error + "; " + reason)
-    return result
 
 
 def _configuration(options: AnalysisOptions) -> dict[str, object]:
@@ -118,24 +118,36 @@ def _outcome(state: BlackboardState, task_id: str, directory: Path, result: Scen
         "stop_reason": result.status,
         "error": result.error,
         "report_path": "report" if package is not None else None,
+        "observation_sha256": result.observation_sha256,
         "options": _configuration(options),
         "deprecated_option_diagnostics": observation_option_diagnostics(options),
         "execution": result.task_state,
     }
     write_snapshot(directory / "result.json", details)
     save_run(directory, state, details)
-    return AnalysisOutcome(state=state, task_id=task_id, summary_result=summary, run_dir=directory, stop_reason=result.status, report_dir=package)
+    return AnalysisOutcome(
+        state=state,
+        task_id=task_id,
+        summary_result=summary,
+        run_dir=directory,
+        stop_reason=result.status,
+        report_dir=package,
+        observation_sha256=result.observation_sha256,
+    )
 
 
 def _capture_revision(revision: AnalysisRevision, reference: bytes) -> tuple[dict[str, JsonValue], tuple[ReferenceMeasurement, ...]]:
-    manifest, observations = read_observation_package(revision.observation_dir)
-    if manifest.reference.sha256 != hashlib.sha256(reference).hexdigest():
+    snapshot = read_observation_snapshot(revision.observation_dir, allow_internal_links=True)
+    if snapshot.reference_bytes != reference:
         msg = "定向复核必须使用旧观察绑定的同一参考 PNG"
         raise ValueError(msg)
+    snapshot.require_content(revision.observation_sha256)
+    manifest, observations = snapshot.manifest, snapshot.observations
     request = type(revision.request).model_validate(revision.request.model_dump(mode="json"))
     request.validate_against(observations, reference_size(reference))
     context = {
         "request": request.model_dump(mode="json"),
+        "previous_observation_sha256": snapshot.content_sha256,
         "previous_observations": observations.model_dump(mode="json"),
         "previous_manifest": manifest.model_dump(mode="json"),
     }

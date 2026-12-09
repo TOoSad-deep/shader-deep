@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from shader_deep.agents.generation.tools.render import _render_attempt, _save_code, candidate_paths
+from shader_deep.agents.generation.tools.render import _render_attempt
 from shader_deep.domain.local_probe import validate_patch_fragment
 from shader_deep.imaging.generation_comparison import region_errors
 from shader_deep.infrastructure.storage.parameterized_candidate import CandidateParameters, read_candidate_parameters
@@ -38,7 +38,11 @@ def _baseline(session: RenderSession, baseline_id: str) -> tuple[str, Path, Cand
         raise ValueError(msg)
     base_code, base_png = Path(baseline.code_path), Path(baseline.preview_path)
     source = session.memory.verified_code(baseline_id) if session.memory else base_code.read_text(encoding="utf-8")
-    params = read_candidate_parameters(Path(baseline.render_record_path), base_code, base_png) if baseline.render_record_path else None
+    params = (
+        read_candidate_parameters(Path(baseline.render_record_path), base_code, base_png, expected_time=session.options.time)
+        if baseline.render_record_path
+        else None
+    )
     return source, base_png, params
 
 
@@ -57,10 +61,6 @@ def patch_candidate(
         code = _replace(source, old_text, new_text)
     except ValueError as exc:
         return json.dumps({"status": "invalid_patch", "message": str(exc)}, ensure_ascii=False)
-    rejection = session.begin_attempt()
-    if rejection is not None:
-        return rejection
-    identity, preview = candidate_paths(session)
     provenance: dict[str, object] = {
         "baseline_id": baseline_id,
         "target_ref": target_ref,
@@ -70,15 +70,14 @@ def patch_candidate(
         "old_text": old_text,
         "new_text": new_text,
     }
-    session.patch_history[identity] = provenance
-    path = preview.with_suffix(".glsl")
-    _save_code(session, identity, path, code)
-    response = json.loads(
-        _render_attempt(session, identity, code, path, preview, params.specs if params else (), params.uniforms if params else None)
-    )
+    receipt = _render_attempt(session, code, params.specs if params else (), params.uniforms if params else None, provenance=provenance)
+    response = json.loads(receipt)
+    if response.get("reused_compile_failure") or "candidate_id" not in response:
+        original = session.patch_history.get(response.get("candidate_id"))
+        return json.dumps({**response, "local_edit": original}, ensure_ascii=False) if original is not None else receipt
     if response["status"] == "rendered" and session.reference_png is not None:
         reference = session.reference_png
         provenance["baseline_errors"] = region_errors(reference, base_png.read_bytes(), region)
-        provenance["candidate_errors"] = region_errors(reference, preview.read_bytes(), region)
+        provenance["candidate_errors"] = region_errors(reference, Path(response["preview_path"]).read_bytes(), region)
         session.save()
     return json.dumps({**response, "local_edit": provenance}, ensure_ascii=False)

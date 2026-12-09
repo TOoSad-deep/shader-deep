@@ -15,11 +15,13 @@ from urllib.parse import unquote, urlsplit
 from langsmith.utils import tracing_is_enabled
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
+from shader_deep.domain.exploration import ExplorationClassification, ExplorationRequest
 from shader_deep.domain.visual_review import ReviewValidationError
 from shader_deep.infrastructure.llm.client import model_configuration_status
 from shader_deep.web.bench import Bench
 from shader_deep.web.canvas import CanvasRuns
 from shader_deep.web.jobs import ANALYSIS_PERSPECTIVES_MIGRATION, Jobs, Submission
+from shader_deep.workflows.optimization_workflow.query import candidate_assessment
 
 ASSETS = Path(__file__).parent / "assets"
 STATIC_TYPES = {".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8"}
@@ -30,6 +32,11 @@ class _CanvasImport(BaseModel):
     model_config = ConfigDict(extra="forbid")
     port: Literal["obs", "plan"]
     client_request_id: str = Field(default="", max_length=128)
+
+
+class _WorkflowRevision(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    expected_revision: int = Field(ge=0)
 
 
 def _validation_message(error: ValidationError) -> str:
@@ -171,10 +178,8 @@ class Handler(BaseHTTPRequestHandler):
         match path.split("/")[1:]:
             case ["api", "environment"]:
                 self._json(200, {"model": model_configuration_status(), "tracing": bool(tracing_is_enabled()), "output": str(self.server.directory)})
-            case ["api", "jobs"]:
-                with self.server.jobs.lock:
-                    records = [job.snapshot() for job in reversed(self.server.jobs.items.values())]
-                self._json(200, records)
+            case ["api", "jobs", *resource]:
+                self._jobs_get(resource)
             case ["files", identity, *parts] if parts:
                 self._artifact(self.server.jobs.items[identity].file("/".join(parts)))
             case ["api", "canvas", "runs"]:
@@ -188,12 +193,32 @@ class Handler(BaseHTTPRequestHandler):
             case _:
                 self._json(404, {"error": "页面不存在"})
 
+    def _jobs_get(self, resource: list[str]) -> None:
+        match resource:
+            case []:
+                with self.server.jobs.lock:
+                    records = [job.snapshot() for job in reversed(self.server.jobs.items.values())]
+                self._json(200, records)
+            case [identity, "candidates", candidate_id, "assessment"]:
+                state = self.server.jobs.items[identity].workflow_state()
+                self._json(200, candidate_assessment(state, candidate_id))
+            case _:
+                self._json(404, {"error": "页面不存在"})
+
     def _bench_get(self, resource: list[str]) -> None:
         match resource:
             case ["catalog"]:
                 self._json(200, self.server.bench.catalog())
             case ["batches"]:
                 self._json(200, self.server.bench.batches())
+            case ["batches", identity, "compare", baseline]:
+                self._json(200, self.server.bench.compare(identity, baseline))
+            case ["batches", identity, "reference", task]:
+                self._send(200, self.server.bench.batch_reference(identity, task), "image/png")
+            case ["batches", identity, "reference", task, index] if index.isdecimal():
+                self._send(200, self.server.bench.batch_reference(identity, task, int(index)), "image/png")
+            case ["batches", identity, "reference", task, "probe", index] if index.isdecimal():
+                self._send(200, self.server.bench.batch_probe(identity, task, int(index)), "image/png")
             case ["reference", task]:
                 self._send(200, self.server.bench.reference(task), "image/png")
             case ["reference", task, index] if index.isdecimal():
@@ -213,7 +238,7 @@ class Handler(BaseHTTPRequestHandler):
         if not self._allowed() or self.headers.get("Origin") != self.server.origin:
             self._json(403, {"error": "页面会话已失效, 请刷新页面"})
             return
-        if not hmac.compare_digest(token, self.server.token):
+        if not hmac.compare_digest(token.encode("utf-8"), self.server.token.encode("ascii")):
             self._json(403, {"code": "stale_session", "error": "页面会话已失效, 请刷新页面"})
             return
         try:
@@ -244,20 +269,48 @@ class Handler(BaseHTTPRequestHandler):
             case ["api", "advance", identity]:
                 self.server.jobs.advance(identity, body)
                 self._json(202, {"ok": True})
-            case ["api", "canvas", "runs"]:
-                self._json(201, self.server.canvas.start(body))
-            case ["api", "canvas", "runs", identity, "stop"]:
-                self._json(200, self.server.canvas.stop(identity))
-            case ["api", "canvas", "runs", identity, "nodes", node, "import"]:
-                request = _CanvasImport.model_validate_json(body)
-                package = self.server.canvas.package(identity, node, request.port)
-                job = self.server.jobs.import_directory(package, name=f"{identity}/{node}", client_request_id=request.client_request_id)
-                self._json(201, {"id": job.identity})
+            case ["api", "canvas", *resource]:
+                self._canvas_post(resource, body)
+            case ["api", ("explore" | "autonomy") as service, *resource]:
+                self._workflow_control_post(service, resource, body)
             case ["api", "bench", "batches"]:
                 self._json(201, self.server.bench.start(body))
             case ["api", "bench", "batches", identity, "grade"]:
                 self._json(200, self.server.bench.grade(identity, body))
+            case ["api", "bench", "batches", identity, "grade", "check"]:
+                self.server.bench.check_grade(identity, body)
+                self._json(200, {"ok": True})
             case ["api", "bench", "batches", identity, "stop"]:
                 self._json(200, self.server.bench.stop(identity))
+            case _:
+                self._json(404, {"error": "操作不存在"})
+
+    def _canvas_post(self, resource: list[str], body: bytes) -> None:
+        match resource:
+            case ["runs"]:
+                self._json(201, self.server.canvas.start(body))
+            case ["runs", identity, "stop"]:
+                self._json(200, self.server.canvas.stop(identity))
+            case ["runs", identity, "nodes", node, "import"]:
+                request = _CanvasImport.model_validate_json(body)
+                package = self.server.canvas.package(identity, node, request.port)
+                job = self.server.jobs.import_directory(package, name=f"{identity}/{node}", client_request_id=request.client_request_id)
+                self._json(201, {"id": job.identity})
+            case _:
+                self._json(404, {"error": "操作不存在"})
+
+    def _workflow_control_post(self, service: str, resource: list[str], body: bytes) -> None:
+        match service, resource:
+            case "explore", [identity]:
+                job = self.server.jobs.explore(identity, ExplorationRequest.model_validate_json(body))
+                self._json(201, {"id": job.identity})
+            case "explore", [identity, "classify"]:
+                self.server.jobs.classify_exploration(identity, ExplorationClassification.model_validate_json(body))
+                self._json(200, {"ok": True})
+            case "autonomy", [identity, "run" | "cancel" as action]:
+                request = _WorkflowRevision.model_validate_json(body)
+                control = self.server.jobs.run_autonomy if action == "run" else self.server.jobs.cancel_autonomy
+                control(identity, request.expected_revision)
+                self._json(202, {"ok": True})
             case _:
                 self._json(404, {"error": "操作不存在"})

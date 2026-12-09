@@ -18,12 +18,14 @@ from PIL import Image
 from pydantic import ValidationError
 
 from shader_deep.domain.tasks import CandidateRecord
+from shader_deep.infrastructure.storage.planning_package import read_planning_package
 from shader_deep.web.canvas import CanvasRuns, save_state
 from shader_deep.web.canvas_agents import AGENT_NODES
 from shader_deep.web.canvas_graph import CanvasGraph, CanvasState, NodeConfig, NodeState
 from shader_deep.web.canvas_materials import LOCAL_NODES, Inputs, Material
 from shader_deep.web.canvas_worker import execute
 from shader_deep.web.jobs import Jobs
+from shader_deep.workflows.canvas_stages import StagePlan
 from tests.unit_tests.fixtures._planning_fixture import planning_report
 
 
@@ -96,6 +98,11 @@ class CanvasTests(unittest.TestCase):
             self.assertEqual(image.getpixel((0, 0)), (200, 10, 4, 99))
         with self.assertRaises(KeyError):
             reopened.file(identity, "crop", "../../graph.json")
+        path = reopened.file(identity, "crop", "crop")
+        path.unlink()
+        path.symlink_to(self.root / identity / "graph.json")
+        with self.assertRaises(KeyError):
+            reopened.file(identity, "crop", "crop")
         with self.assertRaisesRegex(ValueError, "提交编号"):
             reopened.start(_body(target="source", client_request_id="crop-click-1"))
 
@@ -128,7 +135,7 @@ class CanvasTests(unittest.TestCase):
             "nodes": [
                 {"id": "ref", "type": "ref_png", "config": {"image": encoded}},
                 {"id": "observe", "type": "agent_observe"},
-                {"id": "plan", "type": "agent_plan"},
+                {"id": "plan", "type": "agent_plan", "config": {"prompt": (fixture / "request.txt").read_text().strip()}},
             ],
             "edges": [
                 {"from": "ref", "fromPort": "image", "to": "observe", "toPort": "ref"},
@@ -150,8 +157,8 @@ class CanvasTests(unittest.TestCase):
             return SimpleNamespace(report_dir=plan, status="completed", error=None)
 
         with (
-            patch("shader_deep.web.canvas_agents.run_analysis", side_effect=copy_observation),
-            patch("shader_deep.web.canvas_agents.run_planning", side_effect=copy_plan),
+            patch("shader_deep.workflows.canvas_stages.run_analysis", side_effect=copy_observation),
+            patch("shader_deep.workflows.canvas_stages.run_planning", side_effect=copy_plan),
         ):
             self.assertEqual(execute(run), 0, self.runs.snapshot(run.name))
         jobs = Jobs(self.root / "workbench")
@@ -174,6 +181,44 @@ class CanvasTests(unittest.TestCase):
         with self.assertRaises(ValidationError):
             self.runs.start(_body(target="detached"))
         self.assertEqual(self.runs.list_runs(), [])
+
+    def test_connected_reference_must_match_the_formal_package_before_next_stage(self) -> None:
+        plan = planning_report(self.root / "fixture")
+        different = self.root / "other.png"
+        different.write_bytes(base64.b64decode(_image()))
+        reference = Material(different, size=(7, 6))
+        observation = Material(plan / "observations.json", package=plan / "observation")
+        route = Material(plan / "sketches.json", package=plan)
+        with (
+            patch("shader_deep.workflows.canvas_stages.run_planning") as planning,
+            patch("shader_deep.workflows.canvas_stages.run_generation_from_planning") as generation,
+        ):
+            with self.assertRaisesRegex(ValueError, "规划参考图与观察包中的原图不同"):
+                AGENT_NODES["agent_plan"](self.root, NodeConfig(), {"obs": observation, "ref": reference})
+            with self.assertRaisesRegex(ValueError, "生成参考图与选定规划使用的原图不同"):
+                AGENT_NODES["agent_generate"](self.root, NodeConfig(), {"plan": route, "ref": reference})
+        planning.assert_not_called()
+        generation.assert_not_called()
+
+    def test_same_png_cannot_replace_a_published_observation_or_plan(self) -> None:
+        original = read_planning_package(planning_report(self.root / "original"))
+        replacement = read_planning_package(planning_report(self.root / "replacement", gaps=True))
+        self.assertEqual(replacement.source.reference_bytes, original.source.reference_bytes)
+        reference = Material(replacement.source.reference_path, size=(32, 24))
+        observation = Material(
+            replacement.directory, package=replacement.directory / "observation", package_sha256=original.source.observation_sha256
+        )
+        route = Material(replacement.directory, package=replacement.directory, package_sha256=original.content_sha256)
+        with (
+            patch("shader_deep.workflows.canvas_stages.run_planning") as planning,
+            patch("shader_deep.workflows.canvas_stages.run_generation_from_planning") as generation,
+        ):
+            with self.assertRaisesRegex(ValueError, "观察版本已改变"):
+                AGENT_NODES["agent_plan"](self.root, NodeConfig(), {"obs": observation, "ref": reference})
+            with self.assertRaisesRegex(ValueError, "规划包版本已改变"):
+                AGENT_NODES["agent_generate"](self.root, NodeConfig(), {"plan": route, "ref": reference})
+        planning.assert_not_called()
+        generation.assert_not_called()
 
     def test_failed_branch_keeps_inflight_sibling_output_and_skips_queued_work(self) -> None:
         graph = json.loads(_body())
@@ -210,6 +255,6 @@ class CanvasTests(unittest.TestCase):
         first = CandidateRecord(id="C1", task_id="G1", code_path="a.glsl", preview_path="same.png")
         other = CandidateRecord(id="C1", task_id="G1", code_path="b.glsl", preview_path="same.png")
         report = Material(self.root / "review.json", package=self.root, candidate=first)
-        shader = Material(self.root / "b.glsl", plan=self.root, candidate=other)
+        shader = Material(self.root / "b.glsl", plan=StagePlan(directory=self.root, sketch="S1"), candidate=other)
         with self.assertRaisesRegex(ValueError, "候选身份不同"):
             AGENT_NODES["agent_diagnosis"](self.root, NodeConfig(), {"report": report, "glsl": shader})

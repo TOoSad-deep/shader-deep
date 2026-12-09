@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 import asyncio
-from contextlib import contextmanager, suppress
+from contextlib import AsyncExitStack, aclosing, contextmanager, suppress
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from threading import Condition, get_ident
-from typing import TYPE_CHECKING, TypeGuard
+from typing import TYPE_CHECKING, Literal, TypeGuard, cast
 
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage
@@ -19,17 +19,18 @@ from pydantic import PrivateAttr
 from shader_deep.infrastructure.llm.openrouter import OpenRouterChatOpenAI, is_openrouter
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Callable, Iterator, Sequence
+    from collections.abc import AsyncGenerator, AsyncIterator, Callable, Iterator, Sequence
 
     from langchain_core.callbacks import AsyncCallbackManagerForLLMRun, CallbackManagerForLLMRun
     from langchain_core.language_models import LanguageModelInput
-    from langchain_core.messages import BaseMessage
+    from langchain_core.messages import AIMessageChunk, BaseMessage
     from langchain_core.outputs import ChatGenerationChunk
     from langchain_core.runnables import RunnableConfig
     from openai import BaseModel
 
 DEFAULT_OUTPUT_BUDGET = 256_000
 _DEFAULT_REQUEST_OUTPUT = 16_384
+_DEFAULT_REQUEST_SLOTS = 3
 
 
 class ModelBudgetExhaustedError(RuntimeError):
@@ -42,6 +43,22 @@ class _BudgetBusyError(ModelBudgetExhaustedError):
         super().__init__("Global token budget is temporarily reserved by active requests")
 
 
+_UnconfirmedReason = Literal["missing_usage", "invalid_usage", "stream_closed", "request_cancelled", "request_error", "stage_closed"]
+
+
+@dataclass(frozen=True)
+class UnconfirmedRequest:
+    """一次尚未确认用量的物理请求, 仅保留运行和预留事实."""
+
+    attempt: int
+    stage: str
+    reserved_output_tokens: int
+    reserved_total_tokens: int | None
+    receipt_status: Literal["pending", "unconfirmed"] = "pending"
+    reason: _UnconfirmedReason | None = None
+    error_types: tuple[str, ...] = ()
+
+
 @dataclass(frozen=True)
 class TokenBalance:
     """剩余可分配额度与服务端确认的耗用, 两者分开记录."""
@@ -52,6 +69,7 @@ class TokenBalance:
     output_used: int
     attempts: int
     unconfirmed: int
+    unconfirmed_details: tuple[UnconfirmedRequest, ...] = ()
 
 
 @dataclass(frozen=True, eq=False)
@@ -59,6 +77,7 @@ class _Reservation:
     meter: RequestBudget
     output: int
     total: int | None
+    request: UnconfirmedRequest
     thread: int
     task: object
 
@@ -74,14 +93,25 @@ def _token_counts(prompt: object, completion: object, total: object) -> tuple[in
 class RequestBudget:
     """同一工作流的并发请求共享一把锁, 预留也随快照持久化."""
 
-    def __init__(self, balance: TokenBalance, context_limit: int | None, save: Callable[[TokenBalance], None]) -> None:
+    def __init__(
+        self,
+        balance: TokenBalance,
+        context_limit: int | None,
+        save: Callable[[TokenBalance], None],
+        *,
+        stage: str = "model",
+        workflow_output_total: int | None = None,
+    ) -> None:
         """加载上次保存的余额及部署申明的总量上界."""
         self.balance = balance
         self.context_limit = context_limit
         self.save = save
+        self.stage = stage
+        self.workflow_output_total = workflow_output_total
         self._condition = Condition()
         self._in_flight: set[_Reservation] = set()
         self._async_waiters: dict[asyncio.Event, asyncio.AbstractEventLoop] = {}
+        self._closed = False
         self.exhausted: str | None = None
 
     def _persist(self, balance: TokenBalance) -> None:
@@ -93,7 +123,7 @@ class RequestBudget:
         return balance.output > 0 and (balance.total is None or (self.context_limit is not None and balance.total >= self.context_limit))
 
     def _temporarily_reserved(self) -> bool:
-        return self.exhausted is None and not self._can_fund_request() and bool(self._in_flight)
+        return not self._closed and self.exhausted is None and not self._can_fund_request() and bool(self._in_flight)
 
     async def _await_capacity(self) -> None:
         with self._condition:
@@ -114,6 +144,9 @@ class RequestBudget:
         with self._condition:
             while self._temporarily_reserved():
                 self._wait_for_other_requests(thread, task, asynchronous=asynchronous)
+            if self._closed:
+                msg = "Workflow model stage has already closed"
+                raise ModelBudgetExhaustedError(msg)
             if self.exhausted or not self._can_fund_request():
                 self.exhausted = self.exhausted or "Global token budget cannot fund another model request"
                 raise ModelBudgetExhaustedError(self.exhausted)
@@ -133,8 +166,18 @@ class RequestBudget:
         total = self.context_limit if b.total is not None else None
         output = min(requested, b.output, total if total is not None else requested)
         remaining = b.total - total if b.total is not None and total is not None else None
-        ticket = _Reservation(self, output, total, thread, task)
-        self._persist(replace(b, output=b.output - output, total=remaining, attempts=b.attempts + 1, unconfirmed=b.unconfirmed + 1))
+        request = UnconfirmedRequest(b.attempts + 1, self.stage, output, total)
+        ticket = _Reservation(self, output, total, request, thread, task)
+        self._persist(
+            replace(
+                b,
+                output=b.output - output,
+                total=remaining,
+                attempts=request.attempt,
+                unconfirmed=b.unconfirmed + 1,
+                unconfirmed_details=(*b.unconfirmed_details, request),
+            )
+        )
         self._in_flight.add(ticket)
         return ticket
 
@@ -142,7 +185,7 @@ class RequestBudget:
         """服务端未回传可用用量时保留整次预留, 不复用可能已消费的额度."""
         counts = _token_counts(prompt, completion, total)
         if counts is None:
-            self.abandon(ticket)
+            self.abandon(ticket, reason="invalid_usage")
             return
         with self._condition:
             if ticket not in self._in_flight:
@@ -165,22 +208,48 @@ class RequestBudget:
                 input_used=b.input_used + prompt,
                 output_used=b.output_used + completion,
                 unconfirmed=b.unconfirmed - 1,
+                unconfirmed_details=tuple(row for row in b.unconfirmed_details if row.attempt != ticket.request.attempt),
             )
         )
         if completion > ticket.output or (ticket.total is not None and total > ticket.total):
             self.exhausted = "Model usage exceeded the declared request limit; workflow archived"
             raise ModelBudgetExhaustedError(self.exhausted)
 
-    def abandon(self, ticket: _Reservation) -> None:
+    def abandon(self, ticket: _Reservation, *, reason: _UnconfirmedReason = "missing_usage", error_types: tuple[str, ...] = ()) -> None:
         """结束在途占用, 保留已持久化的无回执额度."""
         with self._condition:
-            if ticket in self._in_flight:
+            if ticket not in self._in_flight:
+                return
+            try:
+                balance = self.balance
+                record = replace(ticket.request, receipt_status="unconfirmed", reason=reason, error_types=error_types)
+                details = tuple(record if row.attempt == record.attempt else row for row in balance.unconfirmed_details)
+                self._persist(replace(balance, unconfirmed_details=details))
+            finally:
                 self._release(ticket)
 
     def _release(self, ticket: _Reservation) -> None:
         self._in_flight.remove(ticket)
-        if self._temporarily_reserved():
-            return
+        if not self._temporarily_reserved():
+            self._wake_waiters()
+
+    def close(self) -> None:
+        """结算阶段前停止旧账本, 迟到的异步清理不得覆盖下一阶段余额."""
+        with self._condition:
+            self._closed = True
+            try:
+                if self._in_flight:
+                    pending = {ticket.request.attempt for ticket in self._in_flight}
+                    details = tuple(
+                        replace(row, receipt_status="unconfirmed", reason="stage_closed") if row.attempt in pending else row
+                        for row in self.balance.unconfirmed_details
+                    )
+                    self._persist(replace(self.balance, unconfirmed_details=details))
+            finally:
+                self._in_flight.clear()
+                self._wake_waiters()
+
+    def _wake_waiters(self) -> None:
         self._condition.notify_all()
         for ready, loop in self._async_waiters.items():
             # 异步等待者可位于另一线程的事件循环, 或已随被关闭的循环结束.
@@ -190,6 +259,7 @@ class RequestBudget:
 
 
 _active: ContextVar[RequestBudget | None] = ContextVar("shader_request_budget", default=None)
+_async_stream_exit: ContextVar[AsyncExitStack | None] = ContextVar("shader_async_stream_exit", default=None)
 
 
 @contextmanager
@@ -207,6 +277,13 @@ def budget_active() -> bool:
     return _active.get() is not None
 
 
+def workflow_default_output_limit(default: int, *, workflow_output_total: int | None = None) -> int:
+    """小预算的默认请求保留再发送两次的空间, 显式限额由调用方直接保留."""
+    meter = _active.get()
+    total = workflow_output_total if workflow_output_total is not None else meter.workflow_output_total if meter is not None else None
+    return default if total is None else min(default, max(1, total // _DEFAULT_REQUEST_SLOTS))
+
+
 def _positive(value: object) -> TypeGuard[int]:
     return isinstance(value, int) and not isinstance(value, bool) and value > 0
 
@@ -214,9 +291,57 @@ def _positive(value: object) -> TypeGuard[int]:
 @dataclass
 class _RequestReceipt:
     asynchronous: bool
-    streaming: bool
     ticket: _Reservation | None = None
     counts: tuple[int, int, int] | None = None
+    invalid_usage: bool = False
+
+    def record_usage(self, prompt: object, completion: object, total: object) -> None:
+        counts = _token_counts(prompt, completion, total)
+        if counts is not None:
+            self.counts = counts
+        else:
+            self.invalid_usage = True
+
+    def finish(self, error: BaseException | None = None) -> None:
+        ticket = self.ticket
+        if ticket is None:
+            return
+        if self.counts is not None:
+            ticket.meter.settle(ticket, *self.counts)
+            return
+        reason, types = _unconfirmed_failure(error)
+        if error is None and self.invalid_usage:
+            reason = "invalid_usage"
+        ticket.meter.abandon(ticket, reason=reason, error_types=types)
+
+
+def _unconfirmed_failure(error: BaseException | None) -> tuple[_UnconfirmedReason, tuple[str, ...]]:
+    if error is None:
+        return "missing_usage", ()
+    if isinstance(error, GeneratorExit):
+        return "stream_closed", ()
+    if isinstance(error, (KeyboardInterrupt, asyncio.CancelledError)):
+        return "request_cancelled", (type(error).__name__,)
+    types = []
+    current: BaseException | None = error
+    # 仅记录错误类型, 不把异常携带的服务地址、消息或请求正文写入账本.
+    for _ in range(5):
+        if current is None:
+            break
+        types.append(type(current).__name__)
+        current = current.__cause__
+    return "request_error", tuple(types)
+
+
+@contextmanager
+def _account_request(receipt: _RequestReceipt) -> Iterator[None]:
+    try:
+        yield
+    except BaseException as error:
+        receipt.finish(error)
+        raise
+    else:
+        receipt.finish()
 
 
 class BudgetChatOpenAI(OpenRouterChatOpenAI):
@@ -225,21 +350,16 @@ class BudgetChatOpenAI(OpenRouterChatOpenAI):
     _receipt: _RequestReceipt | None = PrivateAttr(default=None)
 
     @contextmanager
-    def _metered_request(self, *, asynchronous: bool = False, streaming: bool = False) -> Iterator[BudgetChatOpenAI]:
+    def _metered_request(self, *, asynchronous: bool = False) -> Iterator[BudgetChatOpenAI]:
         if not budget_active():
             yield self
             return
         # 连接保持共享, 每个物理请求独占预留及最后的有效回执.
         request = self.model_copy()
-        receipt = _RequestReceipt(asynchronous, streaming)
+        receipt = _RequestReceipt(asynchronous)
         request._receipt = receipt
-        try:
+        with _account_request(receipt):
             yield request
-            if receipt.ticket is not None and receipt.counts is not None:
-                receipt.ticket.meter.settle(receipt.ticket, *receipt.counts)
-        finally:
-            if receipt.ticket is not None:
-                receipt.ticket.meter.abandon(receipt.ticket)
 
     def _generate(
         self, messages: list[BaseMessage], stop: list[str] | None = None, run_manager: CallbackManagerForLLMRun | None = None, **kwargs: object
@@ -260,17 +380,51 @@ class BudgetChatOpenAI(OpenRouterChatOpenAI):
     def _stream(
         self, messages: list[BaseMessage], stop: list[str] | None = None, run_manager: CallbackManagerForLLMRun | None = None, **kwargs: object
     ) -> Iterator[ChatGenerationChunk]:
-        with self._metered_request(streaming=True) as request:
+        with self._metered_request() as request:
             yield from super(BudgetChatOpenAI, request)._stream(messages, stop=stop, run_manager=run_manager, **kwargs)
 
-    async def _astream(
+    async def astream(
+        self,
+        input: LanguageModelInput,  # noqa: A002  # 与 SDK 的公开关键字保持兼容.
+        config: RunnableConfig | None = None,
+        *,
+        stop: list[str] | None = None,
+        **kwargs: object,
+    ) -> AsyncIterator[AIMessageChunk]:
+        """异步流显式关闭时, 等待本次请求完成账本清理再返回."""
+        source = cast("AsyncGenerator[AIMessageChunk, None]", super().astream(input, config, stop=stop, **kwargs))
+        async with AsyncExitStack() as exit_stack:
+            await exit_stack.enter_async_context(aclosing(source))
+            while True:
+                # 仅在迭代时关联底层流. 同一调用者交叉消费两条流时, 两个退出栈互不覆盖.
+                token = _async_stream_exit.set(exit_stack)
+                try:
+                    chunk = await anext(source)
+                except StopAsyncIteration:
+                    break
+                finally:
+                    _async_stream_exit.reset(token)
+                yield chunk
+
+    def _astream(
         self, messages: list[BaseMessage], stop: list[str] | None = None, run_manager: AsyncCallbackManagerForLLMRun | None = None, **kwargs: object
     ) -> AsyncIterator[ChatGenerationChunk]:
+        source = self._metered_astream(messages, stop, run_manager, **kwargs)
+        exit_stack = _async_stream_exit.get()
+        if exit_stack is not None:
+            exit_stack.push_async_callback(source.aclose)
+        return source
+
+    async def _metered_astream(
+        self, messages: list[BaseMessage], stop: list[str] | None, run_manager: AsyncCallbackManagerForLLMRun | None, **kwargs: object
+    ) -> AsyncGenerator[ChatGenerationChunk, None]:
         while True:
             try:
-                with self._metered_request(asynchronous=True, streaming=True) as request:
-                    async for chunk in super(BudgetChatOpenAI, request)._astream(messages, stop=stop, run_manager=run_manager, **kwargs):
-                        yield chunk
+                with self._metered_request(asynchronous=True) as request:
+                    source = super(BudgetChatOpenAI, request)._astream(messages, stop=stop, run_manager=run_manager, **kwargs)
+                    async with aclosing(cast("AsyncGenerator[ChatGenerationChunk, None]", source)) as stream:
+                        async for chunk in stream:
+                            yield chunk
             except _BudgetBusyError as error:
                 await error.meter._await_capacity()
             else:
@@ -284,7 +438,7 @@ class BudgetChatOpenAI(OpenRouterChatOpenAI):
             return payload
         extra = dict(payload.get("extra_body") or {})
         limits = [source.get(key) for source in (payload, extra) for key in ("max_tokens", "max_completion_tokens")]
-        requested = min((value for value in limits if _positive(value)), default=_DEFAULT_REQUEST_OUTPUT)
+        requested = min((value for value in limits if _positive(value)), default=workflow_default_output_limit(_DEFAULT_REQUEST_OUTPUT))
         if payload.get("n", 1) != 1 or extra.get("n", 1) != 1 or self._use_responses_api(payload):
             msg = "Workflow budgets require one Chat Completions response per request"
             raise ValueError(msg)
@@ -308,19 +462,11 @@ class BudgetChatOpenAI(OpenRouterChatOpenAI):
         return super()._create_chat_result(response, generation_info)
 
     def _record_usage(self, raw: object) -> None:
-        if not isinstance(raw, dict):
-            return
-        counts = _token_counts(raw.get("prompt_tokens"), raw.get("completion_tokens"), raw.get("total_tokens"))
-        if counts is None:
-            return
         receipt = self._receipt
-        if receipt is None or receipt.ticket is None:
-            return
-        if receipt.streaming:
-            receipt.counts = counts
-        else:
-            ticket = receipt.ticket
-            ticket.meter.settle(ticket, *counts)
+        if receipt is not None and isinstance(raw, dict):
+            receipt.record_usage(raw.get("prompt_tokens"), raw.get("completion_tokens"), raw.get("total_tokens"))
+        elif receipt is not None and raw is not None:
+            receipt.invalid_usage = True
 
     def _convert_chunk_to_generation_chunk(
         self, chunk: dict, default_chunk_class: type, base_generation_info: dict | None
@@ -353,20 +499,19 @@ class _InjectedModel(BaseChatModel):
             msg = "Injected workflow model must run inside its request budget"
             raise RuntimeError(msg)
         requested = kwargs.get("max_tokens")
-        ticket = meter.reserve(requested if isinstance(requested, int) and requested > 0 else _DEFAULT_REQUEST_OUTPUT)
+        ticket = meter.reserve(requested if _positive(requested) else workflow_default_output_limit(_DEFAULT_REQUEST_OUTPUT))
+        receipt = _RequestReceipt(asynchronous=False, ticket=ticket)
         arguments = {**kwargs, "max_tokens": ticket.output}
         runnable = self.bound or self.source
         config: RunnableConfig = {"metadata": {"workflow_parent_model_run": str(run_manager.run_id)}} if run_manager else {}
-        try:
+        with _account_request(receipt):
             message = runnable.invoke(messages, config=config, stop=stop, **arguments)
             if not isinstance(message, AIMessage):
                 msg = "Injected workflow model returned an invalid response"
                 raise TypeError(msg)
             usage = message.usage_metadata
             if usage is not None:
-                meter.settle(ticket, usage.get("input_tokens"), usage.get("output_tokens"), usage.get("total_tokens"))
-        finally:
-            meter.abandon(ticket)
+                receipt.record_usage(usage.get("input_tokens"), usage.get("output_tokens"), usage.get("total_tokens"))
         return ChatResult(generations=[ChatGeneration(message=message)])
 
 

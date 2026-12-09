@@ -101,29 +101,6 @@ class GenerationOptionsCliTests(TestCase):
         self.assertIn("max_model_calls", stderr)
         run.assert_not_called()
 
-    def test_planning_mode_can_explicitly_enable_memory(self) -> None:
-        with (
-            patch("shader_deep.cli.generation.read_planning_package") as read,
-            patch("shader_deep.cli.generation.run_generation_from_planning", return_value=self.outcome) as run,
-        ):
-            read.return_value.source.constraints = GenerationOptions(width=40, height=30, time=0.5)
-            status, stdout, _ = self.cli("--planning-report", "report", "--sketch", "S1", "--visual-memory")
-        self.assertEqual((status, stdout), (0, "rendered shader\n"))
-        self.assertTrue(run.call_args.kwargs["options"].visual_memory)
-
-    def test_planning_mode_forwards_independent_model_budget(self) -> None:
-        with (
-            patch("shader_deep.cli.generation.read_planning_package") as read,
-            patch("shader_deep.cli.generation.run_generation_from_planning", return_value=self.outcome) as run,
-        ):
-            read.return_value.source.constraints = GenerationOptions(width=40, height=30, time=0.5)
-            status, stdout, _ = self.cli("--planning-report", "report", "--sketch", "S1", "--max-model-calls", "7")
-        self.assertEqual((status, stdout), (0, "rendered shader\n"))
-        options = run.call_args.kwargs["options"]
-        self.assertFalse(options.visual_memory)
-        self.assertEqual(options.resolved_max_model_calls, 7)
-        self.assertEqual((options.width, options.height, options.time), (40, 30, 0.5))
-
     def test_workflow_memory_default_and_opt_out_survive_reloading(self) -> None:
         reference = self.root / "input.png"
         reference.write_bytes(PNG)

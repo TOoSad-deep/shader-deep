@@ -2,6 +2,17 @@
 
 // Studio 门禁表单、证据读取和提交合同。
 (() => {
+  const gateBLabels = {
+    no_candidate: "本轮未选定候选",
+    acceptance: "待验收",
+    promotion: "待晋升局部片段",
+    review: "候选待评审",
+    diagnosis: "候选待归因",
+    read_only: "历史快照 · 仅供查看",
+  };
+  function gateBLabel(status) {
+    return Object.hasOwn(gateBLabels,status) ? gateBLabels[status] : "待处理";
+  }
   function workflowFile(job, path) {
     if (!path) return null;
     const absolute = path.startsWith("/") ? path : `${job.details.directory}/${path}`;
@@ -105,7 +116,7 @@
     const panel = host.querySelector("#workflow-panel");
     const $ = id => host.querySelector("#" + id);
     let shownGate = "", gateSubmitting = false, recommendedEvidence = false, needsObservationIds = false, numericReroute = false;
-    let shownEvidence = "", shownGateView = "", currentDiagnosis;
+    let evidenceRequest = 0, shownGateView = "", currentDiagnosis;
     function option(value, text) { const node = document.createElement("option"); node.value = value; node.textContent = text; return node; }
     function syncOptions(id, entries) {
       const element = $(id), previous = element.value;
@@ -229,15 +240,15 @@
       const action = $("gate-action").value;
       const chooser = $("gate-sketch");
       for (const choice of chooser.options) {
-        const plan = job?.workflow.sketches?.find(item => item.id === choice.value);
+        const plan = job?.workflow?.sketches?.find(item => item.id === choice.value);
         choice.disabled = Boolean(plan && action === "run_probe" && !plan.risk_probes?.length);
       }
       if (chooser.selectedOptions[0]?.disabled) chooser.value = "";
       const sketchId = job?.status === "gate_b" ? job.details.sketch_id : chooser.value;
-      const sketch = job?.workflow.sketches?.find(item => item.id === sketchId);
+      const sketch = job?.workflow?.sketches?.find(item => item.id === sketchId);
       syncOptions("gate-alternative", [["","默认方案"], ...(sketch?.alternatives || []).map((item,index) => [String(index), `备选 ${index + 1} · ${item.reason}`])]);
       const compare = action === "compare_plans";
-      const planChoices = (job?.workflow.sketches || []).flatMap(plan =>
+      const planChoices = (job?.workflow?.sketches || []).flatMap(plan =>
         [[null,"默认"],...(plan.alternatives || []).map((alt,i) => [i,alt.reason])].map(([alternative_index,label]) =>
           [JSON.stringify({sketch_id:plan.id,alternative_index}),`${plan.id} · ${label}`]));
       const firstPlan = JSON.stringify({sketch_id:sketchId,alternative_index:$("gate-alternative").value === "" ? null : Number($("gate-alternative").value)});
@@ -277,26 +288,53 @@
       if (showDispute && job) loadObservations(job);
       $("gate-revision-fields").hidden = action !== "reroute" && !showTime && !showDispute;
       $("gate-plan-fields").hidden = job?.status !== "gate_a" || !["generate_scene","run_probe","compare_plans"].includes(action);
-      const redraft = job?.status === "gate_a" && action === "retry_criteria" && Boolean(job.details.criteria_path);
+      const redraft = action === "retry_criteria" && job?.workflow?.criteria_retry_requires_reason;
       $("gate-reason-field").hidden = job?.status === "blocked" || ["retry_review","retry_diagnosis"].includes(action) || (action === "retry_criteria" && !redraft);
       syncReasonRequirement(job);
     }
     function syncReasonRequirement(job) {
       const action = $("gate-action").value;
-      const redraft = job?.status === "gate_a" && action === "retry_criteria" && Boolean(job.details.criteria_path);
-      const current = job?.details.current_candidate;
-      const override = action === "accept" && current?.verdict && current.id === options.getViewedId() &&
-        (current.verdict !== "no_major_issue_observed" || current.regressions?.length);
+      const redraft = action === "retry_criteria" && job?.workflow?.criteria_retry_requires_reason;
+      const acceptance = job?.workflow?.acceptance;
+      const override = action === "accept" && acceptance?.reason_required && acceptance.candidate_id === options.getViewedId();
       $("gate-reason").required = Boolean(redraft || override);
       $("gate-reason-label").textContent = redraft ? "重拟原因（必填）" : override ? "保留评审问题仍决定接受的原因（必填）" : "备注";
     }
     function element(tag,text) { const node = document.createElement(tag); node.textContent = text; return node; }
     function regionText(r) { return r ? `(${r.left}, ${r.top})–(${r.right}, ${r.bottom})` : ""; }
+    async function candidateAssessment(job,candidate) {
+      if (!candidate?.id) return null;
+      try {
+        const response = await fetch(`/api/jobs/${encodeURIComponent(job.id)}/candidates/${encodeURIComponent(candidate.id)}/assessment`);
+        return response.ok ? await response.json() : null;
+      } catch { return null; }
+    }
+    function renderAssessment(assessment,hadCandidate) {
+      const box = document.createElement("div");
+      box.id = "gate-assessment";
+      const status = {
+        all_checks_match: "冻结检查项全部匹配",
+        differences_observed: "评审发现差异",
+        unassessed: "有冻结检查项尚未评估",
+        unknown: "评审依据未知",
+      };
+      box.append(element("h3",status[assessment?.status] || status.unknown));
+      if (!assessment && hadCandidate) box.append(element("p","评审依据读取失败，刷新页面后可重试。"));
+      for (const [severity,label] of [["major","重大问题"],["minor","轻微差异"]]) {
+        const issues = (assessment?.differences || []).filter(row => row.severity === severity);
+        if (issues.length) box.append(element("h4",label),...issues.map(row => element("p",
+          [row.source_ref || row.dimension, row.check, row.region, `${row.reference_observation} → ${row.rendered_observation}`, row.impact].filter(Boolean).join(" · "))));
+      }
+      const unassessed = assessment?.unassessed || [];
+      if (unassessed.length) box.append(element("h4","待补证项"),...unassessed.map(row => element("p",
+        `${row.dimension} · ${row.subject} · ${row.reason}`)));
+      const unknown = assessment?.unknown_checks || [];
+      if (unknown.length) box.append(element("h4","缺少逐项记录"),...unknown.map(row => element("p",`${row.dimension} · ${row.check}`)));
+      return box;
+    }
     async function gateEvidence(job,candidate,key) {
       const box = $("gate-evidence");
-      const identity = `${key}-${candidate?.id || ""}`;
-      if (shownEvidence === identity) return;
-      shownEvidence = identity;
+      const request = ++evidenceRequest;
       box.replaceChildren();
       const folder = job.details.observation_path;
       const load = async (path) => {
@@ -315,15 +353,10 @@
           const anchors = manifest?.reference_measurements || [];
           if (anchors.length) nodes.push(element("h3","参考图测量"), ...anchors.map(row => element("p",
             `${row.id} · ${row.question} · ${regionText(row.region)}${row.mean_rgb ? ` · RGB ${row.mean_rgb.map(n => n.toFixed(1)).join(", ")} · 亮度 ${row.mean_luma.toFixed(1)}` : " · 裁图"}`)));
-        } else if (candidate?.review_path) {
-          const report = await load(`${candidate.review_path}/review.json`);
-          const major = (report?.submission?.issues || []).filter(row => row.severity === "major");
-          if (major.length) nodes.push(element("h3","重大问题"),...major.map(row => element("p",
-            `${row.source_ref || row.dimension} · ${row.region} · ${row.reference_observation} → ${row.rendered_observation} · ${row.impact}`)));
-          const unassessed = report?.submission?.unassessed || [];
-          if (unassessed.length) nodes.push(element("h3","待补证项"),...unassessed.map(row => element("p",
-            `${row.dimension} · ${row.subject} · ${row.reason}`)));
-          const samples = report?.evidence?.samples || [];
+        } else if (job.status === "gate_b") {
+          const assessment = await candidateAssessment(job,candidate);
+          nodes.push(renderAssessment(assessment,Boolean(candidate?.id)));
+          const samples = assessment?.samples || [];
           if (samples.length) nodes.push(element("h3","参考 → 候选像素测量"),...samples.map(row => {
             const a = row.reference, b = row.rendered;
             const delta = b.mean_luma - a.mean_luma;
@@ -331,7 +364,7 @@
           }));
         }
       } catch { nodes.push(element("p","材料读取失败，请查看本轮制品。")); }
-      if (shownGate === key && shownEvidence === identity) box.replaceChildren(...nodes);
+      if (shownGate === key && request === evidenceRequest) box.replaceChildren(...nodes);
     }
     async function showComparison(job,key) {
       const box = $("gate-comparison"); box.replaceChildren();
@@ -412,21 +445,22 @@
     }
     function updateSubmit(job) {
       const readOnly = job?.workflow?.review_only_gate === null;
-      $("gate-submit").disabled = readOnly || gateSubmitting || options.isBusy();
+      $("gate-submit").disabled = readOnly || !job?.workflow?.allowed_actions?.includes($("gate-action").value) || gateSubmitting || options.isBusy();
       $("gate-submit").textContent = readOnly ? "快照无法校验，仅供查看" : "提交决定";
     }
     function renderGate(job,viewedCandidate) {
       const phase = job.status;
-      const criteriaRetry = job.workflow?.criteria_retry_available;
+      const workflow = job.workflow || {};
+      const criteriaRetry = workflow.criteria_retry_available;
       const blockedDraft = phase === "blocked" && criteriaRetry;
       $("workflow-panel").hidden = job.mode !== "workflow" || (!["gate_a","gate_b"].includes(phase) && !blockedDraft);
       if ($("workflow-panel").hidden) { if (job.mode !== "workflow" || phase !== "running") shownGate = shownGateView = ""; return; }
-      const state = job.details, current = state.current_candidate;
+      const state = job.details, current = state.current_candidate, acceptance = workflow.acceptance;
       updateSubmit(job);
-      const budgetOnly = phase === "gate_b" ? job.workflow.review_only_gate : job.workflow.comparison_only_gate;
-      const key = `${job.id}-${phase}-${state.revision}-${current?.id || ""}-${Boolean(criteriaRetry)}-${budgetOnly}`;
+      const allowed = workflow.allowed_actions || [], unavailable = workflow.unavailable_actions || {};
+      const key = JSON.stringify([job.id,phase,state.revision,current?.id,allowed,unavailable,workflow.rollback_candidate_ids,workflow.gate_b_status]);
       const viewed = viewedCandidate || current;
-      const failure = job.workflow.decision_error;
+      const failure = workflow.decision_error;
       if (failure) { $("gate-error").textContent = failure; $("gate-error").hidden = false; }
       if (shownGate === key) { renderGateView(job,viewed,key); syncReasonRequirement(job); return; }
       shownGate = key;
@@ -434,40 +468,32 @@
       currentDiagnosis = loadDiagnosis(workflowFile(job,current?.diagnosis_path));
       loadCurrentDiagnosis(key,currentDiagnosis);
       renderGateView(job,viewed,key); showComparison(job,key);
-      $("gate-title").textContent = phase === "gate_a" ? (state.observation_retry_available ? "等待重试观察" : state.observation_path && !state.planning_path && !state.observation_revision_request ? "等待重新规划" : "确认方案与评审标准") : blockedDraft ? "标准草拟受阻" : "验收或修订";
+      $("gate-title").textContent = phase === "gate_a" ? (state.observation_retry_available ? "等待重试观察" : state.observation_path && !state.planning_path && !state.observation_revision_request ? "等待重新规划" : "确认方案与评审标准") : blockedDraft ? "标准草拟受阻" : gateBLabel(workflow.gate_b_status);
       renderBudget($("gate-budget"), state);
-      const rollback = reviewedCandidates(state).filter(candidate => candidate.id !== current?.id);
-      const retryMissingDraft = criteriaRetry && !state.criteria_path;
-      const actions = blockedDraft ? [["retry_criteria","重试标准草拟"]] : phase === "gate_a"
+      const rollbackIds = workflow.rollback_candidate_ids || [];
+      const rollback = reviewedCandidates(state).filter(candidate => rollbackIds.includes(candidate.id));
+      const redraft = workflow.criteria_retry_requires_reason;
+      const actions = phase !== "gate_b"
         ? [
-          ...(state.observation_retry_available ? [["retry_observation","重试观察（沿用原图和剩余额度）"]] : []),
-          ...(retryMissingDraft ? [["retry_criteria","重试标准草拟"]] : []),
-          ...(state.comparison_candidate_ids?.length ? [["select_comparison","采用已评审的对照候选"]] : []),
-          ...(state.planning_path ? [["generate_scene","确认标准并生成整图"],["run_probe","先验证高风险局部"],["compare_plans","并行对照两套路线"]] : []),
-          ...(state.observation_revision_request ? [["revise_observation","复核争议观察"]] : []),
-          ...(state.observation_path ? [["replan","重新规划"]] : []),
-          ...(criteriaRetry && state.criteria_path ? [["retry_criteria","重新草拟评审标准"]] : []),
+          ["retry_observation","重试观察（沿用原图和剩余额度）"],
+          ...(!redraft ? [["retry_criteria","重试标准草拟"]] : []),
+          ["select_comparison","采用已评审的对照候选"],
+          ["generate_scene","确认标准并生成整图"],["run_probe","先验证高风险局部"],["compare_plans","并行对照两套路线"],
+          ["revise_observation","复核争议观察"],
+          ["replan","重新规划"],
+          ...(redraft ? [["retry_criteria","重新草拟评审标准"]] : []),
           ["archive","归档"],
         ]
         : [
-          ...(current?.verdict ? [["accept",current.scope === "local" ? "晋升局部片段" : "验收并交付"]] : []),
-          ...(current && !current.review_path && !current.verdict ? [["retry_review","重新评审本轮候选（同一帧）"]] : []),
-          ...(current?.review_path && !current.diagnosis_path && (current.major_issues?.length || current.remaining_issues?.length)
-            ? [["retry_diagnosis","重试本轮归因（沿用已有评审）"]] : []),
-          ...(current?.diagnosis_path ? [["revise","采纳建议修订"]] : []),
+          ["accept",acceptance?.effect === "promote_probe" ? "晋升局部片段" : "验收并交付"],
+          ["retry_review","重新评审本轮候选（同一帧）"],
+          ["retry_diagnosis","重试本轮归因（沿用已有评审）"],
+          ["revise","采纳建议修订"],
           ["reroute","人工改派路线"],
-          ...(rollback.length ? [["rollback","回滚到已评审候选"]] : []),
+          ["rollback","回滚到已评审候选"],
           ["archive","归档"],
         ];
-      const manualAction = phase === "gate_b" ? "accept" : "select_comparison";
-      const available = budgetOnly ? actions.filter(([action]) => action === manualAction || action === "archive") : actions;
-      const sketches = job.workflow.sketches || [];
-      const routes = sketches.reduce((count, sketch) => count + 1 + (sketch.alternatives?.length || 0),0);
-      const unavailable = {
-        run_probe: sketches.some(sketch => sketch.risk_probes?.length) ? "" : "规划中没有高风险试验",
-        compare_plans: routes >= 2 ? "" : "需要第二条路线",
-      };
-      $("gate-action").replaceChildren(...available.map(([id,title]) => {
+      $("gate-action").replaceChildren(...actions.filter(([id]) => allowed.includes(id) || unavailable[id]).map(([id,title]) => {
         const reason = unavailable[id];
         const item = option(id,reason ? `${title}（${reason}）` : title);
         item.disabled = Boolean(reason);
@@ -475,28 +501,33 @@
       }));
       syncOptions("gate-rollback", [["","请选择已评审候选"], ...rollback.map(row => [row.id,`${candidateLabel(state,row)} · ${row.verdict}`])]);
       $("gate-rollback").value = rollback.some(row => row.id === state.best_candidate?.id) ? state.best_candidate.id : "";
-      syncOptions("gate-sketch", [["","请选择方案"], ...(job.workflow.sketches || []).map(item => [item.id,`${item.id} · ${item.name}`])]);
-      syncOptions("gate-selection",[["","请选择要继续的对照候选"], ...(state.comparison_candidate_ids || []).map(id => {
+      syncOptions("gate-sketch", [["","请选择方案"], ...(workflow.sketches || []).map(item => [item.id,`${item.id} · ${item.name}`])]);
+      syncOptions("gate-selection",[["","请选择要继续的对照候选"], ...(workflow.comparison_candidate_ids || []).map(id => {
         const row = (state.candidates || []).find(item => item.id === id);
         if (!row) return [id,id];
         return [id,`${row.sketch_id} · ${row.alternative_index == null ? "默认" : "备选 " + (row.alternative_index + 1)} · ${row.verdict}`];
       })]);
-      $("gate-criteria").value = job.workflow.criteria ? JSON.stringify(job.workflow.criteria,null,2) : "";
+      $("gate-criteria").value = workflow.criteria ? JSON.stringify(workflow.criteria,null,2) : "";
       buildChecklist();
       for (const id of ["gate-reason","gate-time","gate-route","gate-disputed","gate-probe-context","gate-second-context","gate-parameters"]) $(id).value = "";
       $("gate-error").hidden = !failure;
       gateInputs();
+      updateSubmit(job);
     }
     function workflowDecision(job) {
       const action = $("gate-action").value, decision = {action,expected_revision:job.details.revision};
       const candidate = job.details.current_candidate;
+      const acceptance = action === "accept" ? job.workflow?.acceptance : null;
+      if (action === "accept" && !acceptance) throw new Error("本轮候选无法接受，请刷新后核对评审。");
       if (["accept","revise","reroute","retry_review","retry_diagnosis"].includes(action)) {
-        if ((candidate?.id || "") !== options.getViewedId()) throw new Error("请切回本轮候选，或先回滚到正在查看的历史候选。");
-        if (candidate) decision.candidate_id = candidate.id;
+        const id = acceptance?.candidate_id ?? candidate?.id ?? "";
+        if (id !== options.getViewedId()) throw new Error("请切回本轮候选，或先回滚到正在查看的历史候选。");
+        if (id) decision.candidate_id = id;
       }
       const reason = $("gate-reason-field").hidden ? "" : $("gate-reason").value.trim();
       if (reason) decision.reason = reason;
-      if (action === "retry_criteria" && job.details.criteria_path && !reason) throw new Error("请填写重新草拟的原因");
+      if (acceptance?.reason_required && !reason) throw new Error("请填写保留评审问题仍决定接受的原因。");
+      if (action === "retry_criteria" && job.workflow.criteria_retry_requires_reason && !reason) throw new Error("请填写重新草拟的原因");
       if (job.status === "gate_a" && ["generate_scene","run_probe","compare_plans"].includes(action)) {
         decision.sketch_id = $("gate-sketch").value;
         if (!decision.sketch_id) throw new Error("请选择一套整图方案");
@@ -512,8 +543,7 @@
         decision.candidate_id = $("gate-selection").value;
       } else if (action === "rollback") {
         if (!$("gate-rollback").value) throw new Error("请选择要恢复的已评审候选");
-        const id = $("gate-rollback").value;
-        if (job.details.candidates?.some(candidate => candidate.id === id)) decision.candidate_id = id;
+        decision.candidate_id = $("gate-rollback").value;
       } else if (["revise","reroute"].includes(action)) {
         if (action === "reroute") {
           decision.route = $("gate-route").value;
@@ -546,7 +576,7 @@
       }
       if (action === "accept") {
         if (!options.isShowing("reference",workflowFile(job,job.details.reference_path))) throw new Error("请等待所选任务的归档参考图加载完成。");
-        if (!candidate || !options.isShowing("preview",workflowFile(job,candidate.preview_path))) {
+        if (candidate?.id !== acceptance?.candidate_id || !options.isShowing("preview",workflowFile(job,candidate?.preview_path))) {
           throw new Error("请切回本轮候选并等待预览加载完成。");
         }
       }
@@ -558,6 +588,7 @@
       $("gate-probe-context").value = regionDraft($("gate-probe-context").value);
       if ($("gate-action").value === "rollback" && [...$("gate-rollback").options].some(item => item.value === options.getViewedId())) $("gate-rollback").value = options.getViewedId();
       gateInputs();
+      updateSubmit(options.getJob());
     };
     for (const id of ["gate-alternative","gate-route","gate-probe","gate-second"]) $(id).onchange = gateInputs;
     $("gate-form").onsubmit = async (event) => {
@@ -577,5 +608,5 @@
     };
     return {render: renderGate};
   }
-  window.SDGates = {mount, workflowFile, candidateLabel, reviewedCandidates, renderBudget};
+  window.SDGates = {mount, workflowFile, candidateLabel, reviewedCandidates, renderBudget, gateBLabel};
 })();

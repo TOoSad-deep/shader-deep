@@ -2,16 +2,17 @@
 
 from __future__ import annotations
 
+import hashlib
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 
 from shader_deep.domain.scene_observations import REFERENCE_MEASUREMENT_LIMIT
 from shader_deep.domain.visual_review import PixelRegion
-from shader_deep.infrastructure.storage.parameterized_candidate import read_candidate_parameters
+from shader_deep.infrastructure.storage.parameterized_candidate import parse_candidate_parameters
 from shader_deep.infrastructure.storage.review_package import read_review_package
 from shader_deep.optimization import region_covered
 from shader_deep.workflows.diagnosis import _matched_checks, _protected_regions
-from shader_deep.workflows.numeric_revision import run_frame_revision, run_numeric_revision
+from shader_deep.workflows.numeric_revision import RevisionInput, run_frame_revision, run_numeric_revision
 from shader_deep.workflows.optimization_workflow.candidates import (
     _candidate,
     _diagnose,
@@ -27,7 +28,11 @@ from shader_deep.workflows.optimization_workflow.stages import _BudgetExhaustedE
 from shader_deep.workflows.optimization_workflow.storage import _relative
 
 if TYPE_CHECKING:
+    from pathlib import Path
+
+    from shader_deep.domain.scene_observations import ReferenceMeasurement
     from shader_deep.domain.visual_review import FrozenReviewCheck
+    from shader_deep.infrastructure.storage.parameterized_candidate import CandidateParameters
     from shader_deep.infrastructure.storage.review_package import ReviewPackage
     from shader_deep.optimization import ProtectedRegion
     from shader_deep.workflows.diagnosis import RevisionProposal, RevisionRoute
@@ -139,28 +144,53 @@ def _diagnosed_target(report: ReviewPackage, candidate: WorkflowCandidate, propo
     )
 
 
-def _anchors(context: _Context) -> tuple[PixelRegion, ...]:
-    manifest, _ = context.observation()
+def _anchors(measurements: tuple[ReferenceMeasurement, ...]) -> tuple[PixelRegion, ...]:
     return tuple(
         PixelRegion(left=item.region.left, top=item.region.top, right=item.region.right, bottom=item.region.bottom)
-        for item in manifest.reference_measurements
+        for item in measurements
         if item.kind == "region_stats"
     )[-REFERENCE_MEASUREMENT_LIMIT:]
 
 
+def _fixed_bytes(path: Path, sha256: str | None) -> bytes:
+    content = path.read_bytes()
+    if hashlib.sha256(content).hexdigest() != sha256:
+        msg = f"修订基线制品已变化: {path.name}"
+        raise ValueError(msg)
+    return content
+
+
+def _revision_input(context: _Context, candidate: WorkflowCandidate) -> RevisionInput:
+    record = _material(context, candidate)
+    code, preview = context.asset(candidate.code_path), context.asset(candidate.preview_path)
+    glsl = _fixed_bytes(code, candidate.code_sha256)
+    png = _fixed_bytes(preview, candidate.preview_sha256)
+    params = None
+    if candidate.render_record_path is not None:
+        data = _fixed_bytes(context.asset(candidate.render_record_path), candidate.render_record_sha256)
+        params = parse_candidate_parameters(data, code=code, glsl=glsl, preview=preview, png=png, expected_time=candidate.time)
+    return RevisionInput(candidate=record, glsl=glsl.decode("utf-8"), preview=png, parameters=params, time=candidate.time)
+
+
 def _numeric(
-    context: _Context, candidate: WorkflowCandidate, target: _NumericTarget, proposal: RevisionProposal | None, *, automatic: bool = False
+    context: _Context,
+    candidate: WorkflowCandidate,
+    material: RevisionInput,
+    target: _NumericTarget,
+    proposal: RevisionProposal | None,
+    *,
+    automatic: bool = False,
 ) -> WorkflowCandidate | None:
     state = context.state
-    anchors = _anchors(context)
+    observation = context.observation_snapshot()
+    anchors = _anchors(observation.manifest.reference_measurements)
     evidence = tuple(dict.fromkeys((*target.regions, *anchors, *(guard.region for guard in target.guards))))
     output = run_numeric_revision(
-        _material(context, candidate),
-        context.reference(),
+        material,
+        observation.reference_bytes,
         output_dir=context.directory / "revisions",
         width=state.width,
         height=state.height,
-        time=candidate.time,
         parameter_names=target.names,
         regions=target.regions,
         anchors=anchors,
@@ -201,12 +231,12 @@ def _numeric(
     return result
 
 
-def _manual_target(context: _Context, candidate: WorkflowCandidate, report: ReviewPackage, choice: GateBDecision) -> _NumericTarget:
-    if candidate.render_record_path is None:
+def _manual_target(
+    context: _Context, candidate: WorkflowCandidate, parameters: CandidateParameters | None, report: ReviewPackage, choice: GateBDecision
+) -> _NumericTarget:
+    if parameters is None:
         msg = "人工调参需要候选的参数记录"
         raise ValueError(msg)
-    record, code, preview = (context.asset(path) for path in (candidate.render_record_path, candidate.code_path, candidate.preview_path))
-    parameters = read_candidate_parameters(record, code, preview)
     missing = set(choice.parameter_names) - {spec.name for spec in parameters.specs}
     if missing:
         msg = f"候选未声明参数: {', '.join(sorted(missing))}"
@@ -230,10 +260,15 @@ def _manual_numeric(
     if candidate.review_path is None:
         msg = "数值调参需要候选的正式评审, 以保护已匹配检查"
         raise ValueError(msg)
-    report = _require_review(context, candidate)
-    target = _diagnosed_target(report, candidate, proposal) if proposal is not None else _manual_target(context, candidate, report, choice)
+    material = _revision_input(context, candidate)
+    report = _require_review(context, candidate, material=material.candidate)
+    target = (
+        _diagnosed_target(report, candidate, proposal)
+        if proposal is not None
+        else _manual_target(context, candidate, material.parameters, report, choice)
+    )
     context.check_round()
-    return _numeric(context, candidate, target, proposal)
+    return _numeric(context, candidate, material, target, proposal)
 
 
 def _unprotected_checks(report: ReviewPackage, guards: tuple[ProtectedRegion, ...]) -> tuple[FrozenReviewCheck, ...]:
@@ -282,7 +317,8 @@ def _auto_numeric(context: _Context, candidate: WorkflowCandidate, proposal: Rev
             checks = "、".join(row.check for row in unprotected)
             context.update(reason=f"已匹配检查「{checks}」缺少可锁定的原图区域。请在门禁 B 选择修订方式。")
             return None
-        return _numeric(context, candidate, replace(target, unprotected=unprotected), proposal, automatic=True)
+        material = _revision_input(context, candidate)
+        return _numeric(context, candidate, material, replace(target, unprotected=unprotected), proposal, automatic=True)
     except _BudgetExhaustedError:
         raise
     except (ValueError, RuntimeError, OSError) as exc:
@@ -293,9 +329,8 @@ def _auto_numeric(context: _Context, candidate: WorkflowCandidate, proposal: Rev
 def _frame(context: _Context, candidate: WorkflowCandidate, time: float) -> WorkflowCandidate:
     state = context.state
     context.update(optimization=None)
-    output = run_frame_revision(
-        _material(context, candidate), output_dir=context.directory / "revisions", width=state.width, height=state.height, time=time
-    )
+    material = _revision_input(context, candidate)
+    output = run_frame_revision(material, output_dir=context.directory / "revisions", width=state.width, height=state.height, time=time)
     if output.candidate is None:
         msg = "Frame revision did not produce a candidate"
         raise RuntimeError(msg)

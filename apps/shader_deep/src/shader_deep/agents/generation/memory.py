@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import base64
 import json
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
@@ -124,6 +124,7 @@ class GenerationMemory:
         self.task_id, self.run_dir = task_id, run_dir
         self.candidates: dict[str, CandidateMaterials] = {}
         self.rendered_calls: dict[str, RenderHistoryReference] = {}
+        self.compile_replay_views: dict[str, tuple[str, RenderHistoryReference]] = {}
         self.optimization_calls: dict[str, str] = {}
         self.new_optimizations: set[str] = set()
         self.pending: dict[str, tuple[str, list[MaterialContent]]] = {}
@@ -280,14 +281,18 @@ class GenerationMemory:
         payload = json.loads(response)
         if payload.get("status") not in {"rendered", "render_error"} or "result_material_id" not in payload:
             return
-        self.rendered_calls[call_id] = RenderHistoryReference(
+        reference = RenderHistoryReference(
             candidate_id=payload["candidate_id"],
             code_material_id=payload["code_material_id"],
             result_material_id=payload["result_material_id"],
             preview_material_id=payload.get("preview_material_id"),
             render_record_material_id=payload.get("render_record_material_id"),
             status=payload["status"],
+            reused_compile_failure=payload.get("reused_compile_failure", False),
         )
+        self.rendered_calls[call_id] = reference
+        if reference.reused_compile_failure and self.failure != reference.candidate_id and reference.candidate_id not in self.compile_replay_views:
+            self.compile_replay_views[reference.candidate_id] = call_id, replace(reference, compile_failure=payload.get("compile_failure"))
 
     def bind_optimization(self, call_id: str, response: str) -> None:
         """保留一次完整的优化反馈, 此后在请求历史中仅保留回看入口."""
@@ -385,7 +390,8 @@ class GenerationMemory:
         views = self._read_views(set(defaults), _completed_calls(messages, "read_materials"))
         context = HumanMessage(content=blocks, id=f"generation-context:{self.task_id}")
         archived = {key: value for key, value in self.optimization_calls.items() if key not in self.new_optimizations}
-        return [context, *project_history(messages, rendered_calls=self.rendered_calls, read_contents=views, optimization_receipts=archived)]
+        renders = self.rendered_calls | dict(self.compile_replay_views.values())
+        return [context, *project_history(messages, rendered_calls=renders, read_contents=views, optimization_receipts=archived)]
 
     def _read_views(self, displayed: set[str], completed: set[str]) -> dict[str, list[str | dict[str, object]]]:
         views: dict[str, list[str | dict[str, object]]] = {}
@@ -408,12 +414,15 @@ class GenerationMemory:
         self.pending.clear()
         self.first_previews.clear()
         self.new_optimizations.clear()
+        self.compile_replay_views.clear()
         self.failure = None
         self.read_count = 0
 
     def verified_code(self, candidate_id: str) -> str:
-        """交付前按材料身份校验所选源码与完整预览."""
+        """使用前按材料身份校验所选源码、完整预览与实际参数."""
         material = self.candidates[candidate_id]
         if material.preview is not None:
             self.read_default(material.preview)
+        if material.render_record is not None:
+            self.read_default(material.render_record)
         return self.read_default(material.code).text or ""

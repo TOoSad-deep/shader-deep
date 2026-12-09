@@ -7,7 +7,7 @@ import json
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 from shader_deep.infrastructure.storage.snapshots import write_snapshot
 from shader_deep.workflows.optimization_workflow.contracts import WorkflowState
@@ -18,6 +18,15 @@ if TYPE_CHECKING:
 
 WORKFLOW_FILE = "workflow.json"
 EXHAUSTED_AT_GATE = "Global model budget exhausted; archived available candidates and outstanding findings"
+_AUTONOMY_LOCK = ".workflow-autonomy.lock"
+
+
+class _WorkflowBusyError(ValueError):
+    """运行或自主会话锁已由另一个调用方持有."""
+
+    def __init__(self, lock: str) -> None:
+        self.lock = lock
+        super().__init__("A workflow transition is already in progress")
 
 
 def _fingerprint(path: Path) -> str:
@@ -87,6 +96,23 @@ def _previous_gate(state: WorkflowState) -> dict[str, object]:
     return previous
 
 
+def _gate_submitted_since(state: WorkflowState, revision: int) -> bool:
+    try:
+        with (Path(state.directory) / "workflow-trace.jsonl").open(encoding="utf-8") as log:
+            for line in log:
+                row = json.loads(line)
+                if (
+                    isinstance(row, dict)
+                    and row.get("event") == "gate_submitted"
+                    and type(row.get("revision")) is int
+                    and revision <= row["revision"] < state.revision
+                ):
+                    return True
+    except (OSError, ValueError):
+        return False
+    return False
+
+
 def _budget_gate_from_history(state: WorkflowState) -> WorkflowState:
     """旧版可能在正式评审已落盘后因额度用尽自动归档, 仅恢复有完整证据的人工门禁视图."""
     if state.phase != "blocked" or state.delivery_path or not state.reason or not (state.review_only_gate or state.comparison_only_gate):
@@ -130,15 +156,44 @@ def read_workflow(directory: Path) -> WorkflowState:
     return state
 
 
+def read_workflow_view(directory: Path) -> WorkflowState:
+    """读取门禁视图, 为有完整历史证据的旧自动预算归档恢复人工操作入口.
+
+    Args:
+        directory: 整体流程运行目录.
+
+    Returns:
+        使用当前门禁语义解释的快照, 不改写磁盘状态.
+    """
+    return _budget_gate_from_history(read_workflow(directory))
+
+
+def workflow_artifact(directory: Path, relative: str) -> Path:
+    """解析运行内的材料路径并拒绝越界.
+
+    Args:
+        directory: 整体流程运行目录.
+        relative: 快照记录的相对路径.
+
+    Returns:
+        可供读取的材料路径.
+
+    Raises:
+        ValueError: 相对路径解析后指向运行目录以外.
+    """
+    return _asset(directory.resolve(), relative)
+
+
 @contextmanager
-def _lock(directory: Path) -> Iterator[None]:
+def _lock(
+    directory: Path, *, blocking: bool = False, name: Literal[".workflow.lock", ".workflow-autonomy.lock"] = ".workflow.lock"
+) -> Iterator[None]:
     # 文件描述符关闭时释放进程锁, 进程中断也不会留下无法续办的旧锁.
     import fcntl  # noqa: PLC0415  # 评审发布与控制面使用本地系统文件锁.
 
-    with (directory / ".workflow.lock").open("ab") as lock:
+    with (directory / name).open("ab") as lock:
         try:
-            fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.flock(lock.fileno(), fcntl.LOCK_EX if blocking else fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as exc:
-            msg = "A workflow transition is already in progress"
-            raise ValueError(msg) from exc
+            raise _WorkflowBusyError(name) from exc
         yield

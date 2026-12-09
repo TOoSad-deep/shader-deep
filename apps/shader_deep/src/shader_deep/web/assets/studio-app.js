@@ -14,7 +14,7 @@
     const gates = live.jobs.filter(job => ["gate_a", "gate_b"].includes(job.status)).length;
     byId("nav-pending-badge").textContent = String(gates);
     byId("nav-pending-badge").hidden = !gates;
-    byId("env-jobs").textContent = running + " 个执行中 · " + gates + " 个等待审批";
+    byId("env-jobs").textContent = running + " 个执行中 · " + gates + " 个等待人工处理";
     byId("env-origin").textContent = location.host;
     const indicator = byId("env-trigger");
     indicator.querySelector(".status-dot").classList.toggle("ok", online === true);

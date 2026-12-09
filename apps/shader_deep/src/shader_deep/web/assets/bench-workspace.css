@@ -18,6 +18,8 @@
   gap: 8px;
 }
 .bench-tools select { max-width: min(80vw, 420px); }
+.bench-budget label { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 6px; font-size: 12px; }
+.bench-budget input { width: 8rem; }
 .bench-queue-tools {
   justify-content: flex-start;
   background: var(--well);

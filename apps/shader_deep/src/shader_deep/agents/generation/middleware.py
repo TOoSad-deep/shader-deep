@@ -165,6 +165,9 @@ class GenerationLoopMiddleware(AgentMiddleware[AgentState[object], None, object]
                 else self.session.stop_reason
             )
             return ModelResponse(result=[AIMessage(content=content)])
+        if (failed := self.session.finish_compile_round()) is not None:
+            reason = self.session.interrupt_response("repeated_compile_error", failure_candidate_id=failed)
+            return ModelResponse(result=[AIMessage(content=reason)])
         response = handler(self._prepare(request))
         if self.session.vista is not None:
             self.session.vista.pending.clear()
@@ -180,15 +183,14 @@ class GenerationLoopMiddleware(AgentMiddleware[AgentState[object], None, object]
         if message is None:
             return response
         if message.response_metadata.get("finish_reason") == "length":
-            reason = "生成模型的单次回复达到输出上限 (finish_reason=length)。请缩小生成范围或选用更简洁的方案后重新运行。"
+            reason = self.session.interrupt_response("output_limit")
         else:
             empty = not (message.tool_calls or message.invalid_tool_calls or message.text.strip())
             repeated = empty and self.previous_empty
             self.previous_empty = empty
             if not repeated:
                 return response
-            reason = "生成模型连续两次没有返回正文或工具调用。请检查模型服务的工具调用配置后重新运行。"
-        self.session.stop_generation(reason, "try_another_scheme", [])
+            reason = self.session.interrupt_response("empty_responses")
         return ModelResponse(result=[AIMessage(content=reason)])
 
     def wrap_tool_call(self, request: ToolCallRequest, handler: Callable[[ToolCallRequest], object]) -> ToolMessage:
@@ -202,12 +204,14 @@ class GenerationLoopMiddleware(AgentMiddleware[AgentState[object], None, object]
             本轮工具的文本反馈或不执行该工具的错误说明.
         """
         if request.tool_call["name"] not in {tool.name for tool in self.allowed_tools}:
+            self.session.note_other_generation_tool()
             # 即使模型猜到框架内置工具名, 也在执行前返回错误, 不调用对应 handler.
             return ToolMessage(
                 content="本轮只允许 " + "、".join(tool.name for tool in self.allowed_tools), tool_call_id=request.tool_call["id"], status="error"
             )
         # 这些工具只返回字符串, 因此本流程的 handler 返回 ToolMessage.
         result = cast("ToolMessage", handler(request))
+        self._record_compile_round_activity(request.tool_call["name"], result)
         call_id = request.tool_call["id"]
         memory = self.session.memory
         if memory is not None and result.status != "error" and isinstance(call_id, str) and isinstance(result.content, str):
@@ -216,3 +220,13 @@ class GenerationLoopMiddleware(AgentMiddleware[AgentState[object], None, object]
             elif request.tool_call["name"] == "optimize_uniforms":
                 memory.bind_optimization(call_id, result.content)
         return result
+
+    def _record_compile_round_activity(self, name: str, result: ToolMessage) -> None:
+        if (
+            name in {"render_shader", "patch_shader"}
+            and result.status != "error"
+            and isinstance(result.content, str)
+            and json.loads(result.content).get("reused_compile_failure")
+        ):
+            return
+        self.session.note_other_generation_tool()

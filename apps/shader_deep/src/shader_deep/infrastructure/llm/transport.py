@@ -38,6 +38,10 @@ _T = TypeVar("_T")
 RAW_TOOL_CALLS = "analysis_raw_tool_calls"
 
 
+class PlanningOutputLimitError(ValueError):
+    """规划回复被供应商截断, 本条消息尚未执行任何工具."""
+
+
 def _reject_constant(value: str) -> object:
     """拒绝 JSON 标准未定义的 NaN 和 Infinity."""
     msg = f"Nonstandard JSON constant: {value}"
@@ -183,6 +187,8 @@ def validate_analysis_message(message: AIMessage, *, stage: Literal["Analysis", 
     finish = message.response_metadata.get("finish_reason")
     if finish == "length":
         msg = f"{stage} response reached output limit; no tools executed"
+        if stage == "Planning":
+            raise PlanningOutputLimitError(msg)
         raise ValueError(msg)
     raw = message.additional_kwargs.get(RAW_TOOL_CALLS, [])
     if not (raw or message.tool_calls or message.invalid_tool_calls):

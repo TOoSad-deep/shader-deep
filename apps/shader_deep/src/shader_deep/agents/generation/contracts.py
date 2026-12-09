@@ -5,12 +5,15 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 if TYPE_CHECKING:
     from pathlib import Path
 
     from shader_deep.domain.tasks import BlackboardState, CandidateRecord
+
+
+GenerationStopCause = Literal["output_limit", "empty_responses", "repeated_compile_error"]
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -25,6 +28,7 @@ class GenerationOutcome:
         attempts: 已执行的候选尝试次数.
         model_calls: 普通逻辑模型请求轮数, 不包含每轮最多两次 SDK 网络重试; 自动模型摘要已关闭.
         baked_code_path: 已选参数化候选的单文件 GLSL, 无参时为空.
+        technical_stop_cause: 程序主动终止生成的原因, 普通结束与模型主动停止时为空.
     """
 
     # outcome 返回最新业务快照; selected_candidate=None 时也可查看失败尝试与停止原因.
@@ -36,6 +40,7 @@ class GenerationOutcome:
     attempts: int
     model_calls: int
     baked_code_path: Path | None = None
+    technical_stop_cause: GenerationStopCause | None = None
 
 
 class GenerationLimitError(RuntimeError):

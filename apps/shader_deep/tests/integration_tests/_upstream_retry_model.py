@@ -4,11 +4,11 @@ from __future__ import annotations
 
 import sys
 from contextlib import ExitStack
-from dataclasses import replace
 from unittest.mock import patch
 
 import httpx2
 
+from shader_deep.workflows.configuration import apply_analysis_overrides
 from shader_deep.workflows.optimization_workflow import stages
 from tests.integration_tests import _studio_model
 from tests.integration_tests.test_optimization_workflow import WorkflowRoundTripTests
@@ -34,7 +34,7 @@ def run() -> int:
     scenario = sys.argv.pop(1)
     with ExitStack() as patches:
         if "start" in sys.argv and scenario == "retry_observation":
-            options = replace(stages.load_analysis_options(), max_request_retries=0, max_output_tokens=2048)
+            options = apply_analysis_overrides(stages.load_analysis_options(), {"max_request_retries": 0, "max_output_tokens": 2048})
             patches.enter_context(patch.object(stages, "load_analysis_options", return_value=options))
             patches.enter_context(patch.object(GenerationFixture, "respond", _disconnect))
         elif "start" in sys.argv and scenario == "replan":

@@ -3,24 +3,33 @@
 from __future__ import annotations
 
 import argparse
-import configparser
 import os
 import re
 import subprocess
 import sys
 import tempfile
 import zipfile
+from importlib.metadata import PathDistribution
 from pathlib import Path
 
 FRAMEWORKS = ("deepagents", "langchain", "langgraph", "openai", "anthropic")
 SOURCE_ROOT = Path(__file__).resolve().parents[1] / "src"
+CONSOLE_SCRIPTS = {
+    "shader-deep": "shader_deep.cli.generation:main",
+    "shader-deep-analyze": "shader_deep.cli.analysis:main",
+    "shader-deep-plan": "shader_deep.cli.planning:main",
+    "shader-deep-review": "shader_deep.cli.review:main",
+    "shader-deep-workflow": "shader_deep.cli.workflow:main",
+    "shader-deep-studio": "shader_deep.cli.web:main",
+}
 IMPORT_CHECK = """
 import sys, importlib, pkgutil
+from importlib.metadata import distributions
 from pathlib import Path
 import shader_deep
 
 def check_isolation(layer, *extra):
-    prefixes = (*sys.argv[1:], *extra)
+    prefixes = (*sys.argv[1].split(','), *extra)
     blocked = sorted(name for name in sys.modules if any(
         name == prefix or name.startswith((prefix + '.', prefix + '_')) for prefix in prefixes
     ))
@@ -59,18 +68,69 @@ if not DEFAULT_CONFIG.is_file() or load_analysis_options().max_tasks not in (2, 
 for item in pkgutil.walk_packages(shader_deep.__path__, shader_deep.__name__ + '.'):
     if not item.name.endswith('.__main__'):
         importlib.import_module(item.name)
+distribution, = distributions(path=[str(Path.cwd())])
+console_scripts = distribution.entry_points.select(group='console_scripts')
+for command in sys.argv[2:]:
+    if not callable(console_scripts[command].load()):
+        raise RuntimeError(f'Console script is not callable: {command}')
 if Path('runs').exists():
     raise RuntimeError('Import unexpectedly created a run')
 """
+WORKFLOW_SMOKE = """
+import hashlib
+import json
+import sys
+from contextlib import redirect_stdout
+from importlib.metadata import distributions
+from io import StringIO
+from pathlib import Path
+
+from PIL import Image
+
+distribution, = distributions(path=[str(Path.cwd())])
+workflow = distribution.entry_points.select(group='console_scripts')['shader-deep-workflow'].load()
+run = Path('workflow-smoke').resolve()
+run.mkdir()
+reference = run / 'reference.png'
+Image.new('RGB', (2, 2), (16, 32, 48)).save(reference)
+reference_bytes = reference.read_bytes()
+snapshot = run / 'workflow.json'
+snapshot.write_text(json.dumps({
+    'schema_version': 'shader_workflow_v1', 'revision': 3, 'directory': str(run), 'phase': 'gate_a',
+    'reference_sha256': hashlib.sha256(reference_bytes).hexdigest(), 'request': 'Replicate the reference',
+    'width': 2, 'height': 2, 'remaining_model_calls': 3,
+}), encoding='utf-8')
+
+def command(action, expected_code, *arguments):
+    sys.argv = ['shader-deep-workflow', action, str(run), *arguments]
+    with redirect_stdout(StringIO()) as stdout:
+        code = workflow()
+    if code != expected_code:
+        raise RuntimeError(f'Unexpected workflow exit code for {action}: {code}; output: {stdout.getvalue()}')
+    return json.loads(stdout.getvalue())
+
+original = snapshot.read_bytes()
+before = command('status', 0)
+if (before['phase'], before['revision']) != ('gate_a', 3) or snapshot.read_bytes() != original:
+    raise RuntimeError('The workflow CLI could not read the legacy snapshot without changing it')
+
+decision = run / 'decision.json'
+reason = 'Offline wheel smoke test'
+decision.write_text(json.dumps({'action': 'archive', 'expected_revision': 3, 'reason': reason}), encoding='utf-8')
+archived = command('advance', 1, str(decision))
+after = command('status', 1)
+if after != archived or (after['phase'], after['reason']) != ('blocked', reason) or after['revision'] <= before['revision']:
+    raise RuntimeError('The workflow CLI did not persist the Gate A archive decision')
+saved = json.loads(snapshot.read_bytes())
+if saved['revision'] != after['revision'] or saved['phase'] != 'blocked':
+    raise RuntimeError('The archived workflow was not saved to its original directory')
+if after['remaining_model_calls'] != before['remaining_model_calls'] or reference.read_bytes() != reference_bytes:
+    raise RuntimeError('Archiving changed the remaining model calls or the fixed reference')
+"""
 CLI_MODULES = (
     "shader_deep.cli",
-    "shader_deep.cli.analysis",
-    "shader_deep.cli.generation",
-    "shader_deep.cli.planning",
-    "shader_deep.cli.review",
-    "shader_deep.cli.web",
-    "shader_deep.cli.workflow",
     "shader_deep.analysis_cli",
+    *(entry.partition(":")[0] for entry in CONSOLE_SCRIPTS.values()),
 )
 
 
@@ -84,18 +144,16 @@ def _run(arguments: list[str], root: Path) -> str:
 
 def _check_console_scripts(archive: zipfile.ZipFile) -> None:
     metadata = [name for name in archive.namelist() if name.endswith(".dist-info/entry_points.txt")]
-    if len(metadata) != 1:
-        msg = "Wheel must contain one console script registration file"
+    if len(metadata) != 1 or metadata[0].count("/") != 1:
+        msg = "Wheel must contain one console script registration file in a root .dist-info directory"
         raise ValueError(msg)
-    parser = configparser.ConfigParser(interpolation=None)
-    parser.read_string(archive.read(metadata[0]).decode("utf-8"))
-    for command, entry in (
-        ("shader-deep-review", "shader_deep.cli.review:main"),
-        ("shader-deep-workflow", "shader_deep.cli.workflow:main"),
-        ("shader-deep-studio", "shader_deep.cli.web:main"),
-    ):
-        if parser.get("console_scripts", command, fallback=None) != entry:
-            msg = f"Wheel must register {command} = {entry}"
+    directory, _, _ = metadata[0].rpartition("/")
+    distribution = PathDistribution(zipfile.Path(archive, directory + "/"))
+    entries = distribution.entry_points.select(group="console_scripts")
+    for command, target in CONSOLE_SCRIPTS.items():
+        matches = [entry.value for entry in entries if entry.name == command]
+        if matches != [target]:
+            msg = f"Wheel must register {command} = {target} exactly once"
             raise ValueError(msg)
 
 
@@ -105,10 +163,13 @@ def _check_source_files(entries: set[str], source_root: Path) -> None:
     if extra := packaged - sources:
         msg = f"Wheel contains files absent from source: {', '.join(sorted(extra))}"
         raise ValueError(msg)
+    if missing := {name for name in sources if name.endswith(".py")} - packaged:
+        msg = f"Wheel is missing application modules: {', '.join(sorted(missing))}"
+        raise ValueError(msg)
 
 
 def check_wheel(wheel: Path, *, source_root: Path = SOURCE_ROOT) -> None:
-    """验证本地构建包的资源、导入隔离与当前 CLI.
+    """验证本地构建包的资源、导入隔离与真实工作流 CLI 操作.
 
     Args:
         wheel: 本仓库构建的受信 wheel; 导入检查会执行其中的 Python 代码.
@@ -140,18 +201,20 @@ def check_wheel(wheel: Path, *, source_root: Path = SOURCE_ROOT) -> None:
             }
             studio = "shader_deep/web/assets/studio.html"
             required.add(studio)
-            html = archive.read(studio).decode()
-            required.update("shader_deep/web/assets/" + name for name in re.findall(r'(?:src|href)="/([\w.-]+\.(?:css|js))"', html))
+            if studio in entries:
+                html = archive.read(studio).decode()
+                required.update("shader_deep/web/assets/" + name for name in re.findall(r'(?:src|href)="/([\w.-]+\.(?:css|js))"', html))
             if missing := required - entries:
                 msg = f"Wheel is missing required resources: {', '.join(sorted(missing))}"
                 raise ValueError(msg)
             _check_console_scripts(archive)
             archive.extractall(root)
-        _run(["-c", IMPORT_CHECK, *FRAMEWORKS], root)
+        _run(["-c", IMPORT_CHECK, ",".join(FRAMEWORKS), *CONSOLE_SCRIPTS], root)
         for module in CLI_MODULES:
             if "usage:" not in _run(["-m", module, "--help"], root):
                 msg = f"CLI did not display help: {module}"
                 raise ValueError(msg)
+        _run(["-c", WORKFLOW_SMOKE], root)
 
 
 def main() -> int:
@@ -166,7 +229,10 @@ def main() -> int:
     except ValueError as exc:
         sys.stderr.write(f"{exc}\n")
         return 1
-    sys.stdout.write(f"Wheel checks: OK (resources, import isolation, public API, {len(CLI_MODULES)} CLI modules)\n")
+    sys.stdout.write(
+        "Wheel checks: OK "
+        f"(resources, import isolation, public API, {len(CONSOLE_SCRIPTS)} console scripts, {len(CLI_MODULES)} CLI modules, workflow archive)\n"
+    )
     return 0
 
 

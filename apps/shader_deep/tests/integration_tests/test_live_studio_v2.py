@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import json
 import re
 import subprocess
 import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from functools import partial
 from io import BytesIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -26,11 +28,12 @@ from tests.unit_tests.test_web import png_bytes
 WAIT_FOR_CLI = 60_000
 
 
-def _local_workflow(root: Path, args: list[str]) -> subprocess.Popen[bytes]:
+def _local_workflow(root: Path, args: list[str], *, variant: str | None = None) -> subprocess.Popen[bytes]:
     if args[3] not in {"shader_deep.cli.generation", "shader_deep.cli.planning", "shader_deep.cli.workflow", "shader_deep.cli.review"}:
         msg = f"未配置本地模型替身的命令: {args[3]}"
         raise ValueError(msg)
-    return _launch(root, [sys.executable, "-u", "-m", "tests.integration_tests._studio_model", *args[3:]])
+    model_args = [variant] if variant else []
+    return _launch(root, [sys.executable, "-u", "-m", "tests.integration_tests._studio_model", *model_args, *args[3:]])
 
 
 def _rerender(code: str, size: tuple[int, int], time: float) -> bytes:
@@ -75,13 +78,10 @@ class LiveStudioTests(TestCase):
         return sent.value.request.post_data_json
 
     def branch_workflow(self, variant: str, *, scene_attempts: int | None = None) -> str:
-        def launch(root: Path, args: list[str]) -> subprocess.Popen[bytes]:
-            return _launch(root, [sys.executable, "-u", "-m", "tests.integration_tests._studio_model", variant, *args[3:]])
-
-        self.enterContext(patch("shader_deep.web.jobs._launch", side_effect=launch))
+        self.enterContext(patch("shader_deep.web.jobs._launch", side_effect=partial(_local_workflow, variant=variant)))
         self.open_workflow("从网页核验候选交付")
         if scene_attempts is not None:
-            self.page.locator("#nr-fields details summary").click()
+            self.page.get_by_text("渲染条件与预算", exact=True).click()
             self.page.get_by_label("每轮整图最多渲染次数").fill(str(scene_attempts))
         identity = self.submit_drawer()
         expect(self.page.locator("#gate-sketch")).to_be_visible(timeout=WAIT_FOR_CLI)
@@ -107,7 +107,7 @@ class LiveStudioTests(TestCase):
     def test_compare_selects_reviewed_branch_and_downloads_it(self) -> None:
         self.open_workflow("比较两套方案")
         # 七次上游应答加六次对照应答正好用尽额度, 后续人工决定不能再调用模型.
-        self.page.locator("#nr-fields details summary").click()
+        self.page.get_by_text("渲染条件与预算", exact=True).click()
         self.page.locator("#nr-tokens").fill("13")
         identity = self.submit_drawer()
         page = self.page
@@ -165,6 +165,72 @@ class LiveStudioTests(TestCase):
         for action in ("run_probe", "compare_plans"):
             expect(self.page.locator(f'#gate-action option[value="{action}"]')).to_be_disabled()
         expect(self.page.locator('#gate-action option[value="generate_scene"]')).to_be_enabled()
+
+    def test_strict_adoption_with_autonomy_waits_for_reason_and_preserves_review(self) -> None:
+        self.enterContext(patch("shader_deep.web.jobs._launch", side_effect=partial(_local_workflow, variant="--autonomous-minor-review")))
+        page = self.page
+        self.open_workflow("核对自主推进后的人工采用")
+        page.get_by_text(re.compile("^门禁设置")).click()
+        for policy in ("strict-adoption", "autonomous"):
+            toggle = page.locator(f"#nr-{policy}")
+            expect(toggle).not_to_be_checked()
+            toggle.check()
+        identity = self.submit_drawer()
+        expect(page.locator("#autonomy-status")).to_contain_text("请人工决定采用或修订", timeout=WAIT_FOR_CLI)
+        expect(page.locator("#studio-run-status")).to_contain_text("门禁 B")
+        expect(page.locator("#strict-adoption-status")).to_be_visible()
+        expect(page.locator("#gate-assessment")).to_contain_text("轻微色相差异")
+        job = self.server.jobs.items[identity]
+        current = job.details()["current_candidate"]
+        self.assertEqual((current["sketch_id"], current["minor_issue_count"]), ("S1", 1))
+        self.assertIsNone(job.details()["delivery_path"])
+
+        report_url = page.get_by_role("link", name="评审与像素测量").get_attribute("href")
+        report = page.request.get(self.server.origin + report_url)
+        self.assertTrue(report.ok, report.text())
+        reason = self.accept_minor_difference(identity)
+        self.assert_strict_delivery(identity, current, reason)
+
+        page.reload()
+        page.get_by_role("button", name="全部制品").click()
+        report_row = page.locator(".live-file").filter(has=page.locator(f'a[href="{report_url}"]'))
+        with page.expect_response(f"**{report_url}") as reopened:
+            report_row.get_by_role("button").click()
+        expect(page.locator("#studio-file-content")).to_contain_text("轻微色相差异")
+        self.assertEqual(reopened.value.body(), report.body())
+
+    def accept_minor_difference(self, identity: str) -> str:
+        page = self.page
+        page.locator("#gate-action").select_option("accept")
+        reason_input = page.locator("#gate-reason")
+        expect(reason_input).to_have_attribute("required", "")
+        reason_input.fill("  ")
+        page.locator("#gate-submit").click()
+        expect(page.locator("#gate-error")).to_contain_text("请填写")
+        expect(page.locator("#studio-run-status")).to_contain_text("门禁 B")
+        expect(page.locator('#studio-delivery a[download="preview.png"]')).to_have_count(0)
+        reason = "样品允许这一处轻微色相差异"
+        reason_input.fill(reason)
+        self.assertEqual(self.post_gate(identity)["reason"], reason)
+        return reason
+
+    def assert_strict_delivery(self, identity: str, candidate: dict, reason: str) -> None:
+        page = self.page
+        expect(page.locator("#studio-run-status")).to_contain_text("完成", timeout=WAIT_FOR_CLI)
+        job = self.server.jobs.items[identity]
+        run = job.workflow_directory()
+        with page.expect_download() as download:
+            page.locator('#studio-delivery a[download="acceptance.json"]').click()
+        acceptance = json.loads(download.value.path().read_bytes())
+        self.assertEqual(acceptance["reason"], reason)
+        self.assertEqual(acceptance["candidate_id"], candidate["id"])
+        self.assertEqual(acceptance["review_sha256"], candidate["review_sha256"])
+        with page.expect_download() as download:
+            page.locator('#studio-delivery a[download="preview.png"]').click()
+        preview = download.value.path()
+        self.assertEqual(preview.read_bytes(), (run / candidate["review_path"] / "rendered.png").read_bytes())
+        with Image.open(preview) as image:
+            self.assertEqual(image.convert("RGB").getpixel((4, 4)), (128, 0, 134))
 
     def assert_stable_history_switch(self, panel: Locator, inspector: Locator, reviewed_error: str) -> None:
         stage_height = inspector.evaluate("el => el.getBoundingClientRect().height")
@@ -257,7 +323,20 @@ class LiveStudioTests(TestCase):
                     self.assertEqual(job.request.prompt, expected)
                     self.assertEqual((job.root / "reference.png").read_bytes(), png_bytes())
 
+    def assert_minor_review_allows_acceptance_without_reason(self, identity: str, candidate_id: str) -> None:
+        response = self.page.request.get(f"{self.server.origin}/api/jobs/{identity}/candidates/{candidate_id}/assessment")
+        self.assertTrue(response.ok, response.text())
+        assessment = response.json()
+        self.assertEqual(assessment["status"], "differences_observed")
+        self.assertEqual([row["severity"] for row in assessment["differences"]], ["minor"])
+        panel = self.page.locator("#gate-assessment")
+        expect(panel).to_contain_text("轻微色相差异")
+        expect(panel).to_be_visible()
+        expect(panel).not_to_contain_text("全部匹配")
+        expect(self.page.locator("#gate-reason")).not_to_have_attribute("required", "")
+
     def test_upload_retry_then_approve_and_download(self) -> None:
+        self.enterContext(patch("shader_deep.web.jobs._launch", side_effect=partial(_local_workflow, variant="--minor-review")))
         self.open_workflow("验证上传的紫色参考图")
         with (
             patch("shader_deep.web.jobs._launch", side_effect=OSError("fixture")),
@@ -284,7 +363,9 @@ class LiveStudioTests(TestCase):
         job.process.wait(timeout=60)
         self.assertEqual(job.status(), "gate_b", job.snapshot()["log"])
         expect(self.page.locator("#gate-action option[value=accept]")).to_be_attached(timeout=WAIT_FOR_CLI)
+        self.assert_minor_review_allows_acceptance_without_reason(identity, job.details()["current_candidate"]["id"])
         accepted = self.submit_decision("accept", identity)
+        self.assertNotIn("reason", accepted)
         self.assertGreater(accepted["expected_revision"], approved["expected_revision"])
         expect(self.page.locator("#studio-run-status")).to_contain_text("完成", timeout=WAIT_FOR_CLI)
         self.page.reload()
@@ -297,7 +378,10 @@ class LiveStudioTests(TestCase):
         delivery = run / state["delivery_path"] / "preview.png"
         with self.page.expect_download() as downloaded:
             self.page.locator(f'#studio-delivery a[download][href="{job.url(delivery)}"]').click()
-        self.assertEqual(downloaded.value.path().read_bytes(), (run / candidates[-1]["preview_path"]).read_bytes())
+        preview = downloaded.value.path()
+        self.assertEqual(preview.read_bytes(), (run / candidates[-1]["preview_path"]).read_bytes())
+        with Image.open(preview) as image:
+            self.assertEqual(image.convert("RGB").getpixel((4, 4)), (128, 0, 134))
 
     def test_import_continue_from_observation_and_restore_selected_job(self) -> None:
         material = Path(self.enterContext(TemporaryDirectory()))
@@ -421,11 +505,14 @@ class LiveStudioTests(TestCase):
 
     def test_benchmark_single_task_opens_its_actual_job(self) -> None:
         self.page.locator('[data-nav="bench"]').click()
+        self.page.get_by_label("每题模型调用上限").fill("40")
+        self.page.get_by_label("每题输出 token 上限").fill("100000")
         with self.page.expect_response(lambda res: res.url.endswith("/api/bench/batches") and res.request.method == "POST") as started:
             self.page.locator("[data-quick-single]").first.click()
         self.assertTrue(started.value.ok, started.value.text())
         request = started.value.request.post_data_json
         self.assertEqual(len(request["task_ids"]), 1)
+        self.assertEqual((request["max_model_calls"], request["max_output_tokens"]), (40, 100_000))
         queue = self.page.locator("[data-enter-queue]")
         expect(queue).to_be_enabled(timeout=WAIT_FOR_CLI)
         queue.click()
@@ -433,6 +520,22 @@ class LiveStudioTests(TestCase):
         identity = next(iter(self.server.jobs.items))
         expect(self.page.locator(f'[data-job-id="{identity}"]')).to_be_visible()
         self.assertEqual(self.server.jobs.items[identity].status(), "gate_a")
+        state = self.server.jobs.items[identity].workflow_state()
+        self.assertIsNotNone(state)
+        self.assertEqual((state.max_model_calls, state.max_output_tokens), (40, 100_000))
+
+    def _assert_changed_reference_blocks_grade(self, grade: Locator) -> None:
+        asset = self.server.bench.data.loaded.asset_root / "media" / "c1.png"
+        saved = asset.read_bytes()
+        try:
+            asset.write_bytes(png_bytes())
+            with self.page.expect_response(lambda res: res.url.endswith("/grade/check")) as check:
+                grade.click()
+            self.assertEqual(check.value.status, 400)
+            expect(self.page.locator("[data-bench-message]")).to_contain_text("摘要不一致")
+            expect(self.page.locator("dialog[open] form[data-grade-form]")).to_have_count(0)
+        finally:
+            asset.write_bytes(saved)
 
     def test_benchmark_grading_rerun_and_comparable_matrix(self) -> None:
         task = "T-C7-R01"
@@ -450,6 +553,8 @@ class LiveStudioTests(TestCase):
             self.page.locator("[data-queue-exit]").click()
             grade = self.page.locator(f'[data-grade="{task}"]')
             expect(grade).to_be_enabled(timeout=WAIT_FOR_CLI)
+            if verdict == "fail":
+                self._assert_changed_reference_blocks_grade(grade)
             grade.click()
             form = self.page.locator("form[data-grade-form]")
             form.locator("select").select_option(verdict)

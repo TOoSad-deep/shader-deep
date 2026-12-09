@@ -7,23 +7,24 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from shader_deep.agents.generation.options import GenerationOptions
-from shader_deep.domain.generation import ScenePlanningBinding
-from shader_deep.domain.local_probe import probe_dependency_digest, probe_mechanism_ids
+from shader_deep.domain.generation_options import resolve_planning_options
+from shader_deep.domain.local_probe import ProbePlanningContext
 from shader_deep.domain.scene_observations import REFERENCE_MEASUREMENT_LIMIT
-from shader_deep.domain.scene_planning import effective_planning_sketch
 from shader_deep.domain.visual_review import PixelRegion
-from shader_deep.infrastructure.storage.parameterized_candidate import read_candidate_parameters
-from shader_deep.infrastructure.storage.planning_inputs import GenerationConstraints, package_asset
-from shader_deep.infrastructure.storage.planning_package import PLANNING_FILES, PlanningPackage, read_planning_package
+from shader_deep.infrastructure.storage.generation_inputs import _capture_baseline
+from shader_deep.infrastructure.storage.planning_package import PLANNING_FILES, capture_planning_package
 from shader_deep.infrastructure.storage.snapshots import write_snapshot
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
+    from shader_deep.domain.generation import ScenePlanningBinding
+    from shader_deep.domain.generation_options import GenerationOptions, RenderFrameOverrides
     from shader_deep.domain.local_probe import LocalProbeBinding, VerifiedSnippet
     from shader_deep.domain.scene_planning import EffectivePlanningSketch
     from shader_deep.domain.tasks import CandidateRecord
+    from shader_deep.infrastructure.storage.planning_inputs import GenerationConstraints
+    from shader_deep.infrastructure.storage.planning_package import PlanningPackage
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -42,6 +43,7 @@ class CapturedRevision:
     """由本轮复制的旧候选和已批准修订靶点."""
 
     guidance: str
+    candidate_id: str | None = None
     code: str | None = None
     preview_path: str | None = None
     parameterized_render: str | None = None
@@ -55,6 +57,7 @@ class CapturedPlanningInputs:
     binding: ScenePlanningBinding
     request: str
     reference_path: str
+    reference_bytes: bytes
     reference_url: str
     scheme_json: str
     files: tuple[str, ...]
@@ -92,23 +95,9 @@ class CapturedPlanningInputs:
             "complete": scheme["selected"]["complete"],
             "verified_snippets": [item.metadata_path for item in self.verified_snippets],
             "local_probe": scheme.get("local_probe"),
+            "revision_candidate_id": self.revision.candidate_id if self.revision is not None else None,
             "revision_inputs": list(self.revision.files) if self.revision is not None else [],
         }
-
-
-def _capture_package(source: Path, destination: Path) -> PlanningPackage:
-    original = read_planning_package(source)
-    contents = {name: package_asset(source, name).read_bytes() for name in PLANNING_FILES}
-    destination.mkdir(parents=True)
-    for name, content in contents.items():
-        path = destination / name
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(content)
-    captured = read_planning_package(destination)
-    if captured.content_sha256 != original.content_sha256:
-        msg = "规划包在生成捕获期间发生变化"
-        raise ValueError(msg)
-    return captured
 
 
 def _scheme(package: PlanningPackage, selected: EffectivePlanningSketch, options: GenerationOptions, probe: LocalProbeBinding | None) -> str:
@@ -132,57 +121,37 @@ def _scheme(package: PlanningPackage, selected: EffectivePlanningSketch, options
     return json.dumps(payload, ensure_ascii=False, indent=2)
 
 
-def _dependency_digest(package: PlanningPackage, chosen: EffectivePlanningSketch, probe: LocalProbeBinding) -> str:
+def _probe_context(package: PlanningPackage, chosen: EffectivePlanningSketch) -> ProbePlanningContext:
     source = package.source
-    return probe_dependency_digest(
-        source.observations, chosen, probe.target_ids, reference_sha256=source.observation_manifest.reference.sha256, request=source.request
+    return ProbePlanningContext(
+        planning_sha256=package.content_sha256,
+        reference_sha256=source.observation_manifest.reference.sha256,
+        request=source.request,
+        observations=source.observations,
+        selected=chosen,
     )
 
 
 def bind_probe_dependencies(probe: LocalProbeBinding, package: PlanningPackage) -> LocalProbeBinding:
     """从校验过的原规划包补齐旧试验绑定的依赖身份."""
-    if probe.planning_sha256 != package.content_sha256:
-        msg = "局部试验与原规划包指纹不匹配"
-        raise ValueError(msg)
-    source = package.source
-    original = effective_planning_sketch(
-        package.report,
-        source.observations,
-        probe.sketch_id,
-        alternative_index=probe.alternative_index,
-        upstream_gaps=source.observation_manifest.gaps,
-    )
-    if probe.mechanism_ids != probe_mechanism_ids(source.observations, original, probe.target_ids):
-        msg = "局部试验与原规划选定的方法不匹配"
-        raise ValueError(msg)
-    return probe.model_copy(update={"dependency_sha256": _dependency_digest(package, original, probe)})
+    original = package.select(probe.sketch_id, alternative_index=probe.alternative_index)
+    return _probe_context(package, original).bind_dependencies(probe)
 
 
 def can_reuse_probe(probe: LocalProbeBinding, package: PlanningPackage, chosen: EffectivePlanningSketch, canvas: tuple[int, int, float]) -> bool:
     """核对局部评审的参考图、目标依赖、方法内容和实际渲染条件."""
-    if canvas != (probe.width, probe.height, probe.time) or not set(probe.target_ids) <= package.source.observations.identities:
-        return False
-    if probe.context_mode == "scene_baseline_patch" and (
-        probe.planning_sha256 != package.content_sha256 or probe.sketch_id != chosen.sketch_id or probe.alternative_index != chosen.alternative_index
-    ):
-        # 片段是完整的旧场景着色器, 组合次序及其余对象都参与了这次局部评审.
-        return False
-    if set(probe.mechanism_ids) != set(probe_mechanism_ids(package.source.observations, chosen, probe.target_ids)):
-        return False
-    if probe.dependency_sha256 is None:
-        if probe.planning_sha256 != package.content_sha256:
-            return False
-        probe = bind_probe_dependencies(probe, package)
-    return probe.dependency_sha256 == _dependency_digest(package, chosen, probe)
+    legacy_origin = None
+    if probe.dependency_sha256 is None and probe.planning_sha256 == package.content_sha256:
+        legacy_origin = _probe_context(package, package.select(probe.sketch_id, alternative_index=probe.alternative_index))
+    return _probe_context(package, chosen).can_reuse(probe, canvas, legacy_origin=legacy_origin)
 
 
 def _capture_snippets(
     snippets: Sequence[VerifiedSnippet], directory: Path, package: PlanningPackage, chosen: EffectivePlanningSketch, options: GenerationOptions
 ) -> tuple[CapturedSnippet, ...]:
     result: list[CapturedSnippet] = []
-    canvas = (options.width, options.height, options.time)
     for number, snippet in enumerate(snippets, start=1):
-        if not can_reuse_probe(snippet.binding, package, chosen, canvas):
+        if not can_reuse_probe(snippet.binding, package, chosen, options.frame):
             msg = "局部片段的参考图、目标方法依赖或渲染条件与本次整图不匹配"
             raise ValueError(msg)
         path = directory / f"{number:03d}"
@@ -220,39 +189,14 @@ def _capture_revision(candidate: CandidateRecord | None, guidance: str | None, d
     if candidate.preview_path is None:
         msg = "修订基线需要成功渲染的预览"
         raise ValueError(msg)
-    directory.mkdir(parents=True)
-    code, preview = Path(candidate.code_path), Path(candidate.preview_path)
-    parameter_record = Path(candidate.render_record_path) if candidate.render_record_path is not None else None
-    if parameter_record is not None:
-        read_candidate_parameters(parameter_record, code, preview)
-    source, target_png = code.read_text(encoding="utf-8"), directory / "preview.png"
-    target_code = directory / "baseline.glsl"
-    target_code.write_text(source, encoding="utf-8")
-    target_png.write_bytes(preview.read_bytes())
-    files = [str(target_code), str(target_png)]
-    settings = None
-    if parameter_record is not None:
-        settings = parameter_record.read_text(encoding="utf-8")
-        target = directory / "render.json"
-        target.write_text(settings, encoding="utf-8")
-        files.append(str(target))
-    return CapturedRevision(guidance=guidance or "", code=source, preview_path=str(target_png), parameterized_render=settings, files=tuple(files))
-
-
-def _binding_matches(probe: LocalProbeBinding, package: PlanningPackage, sketch_id: str, alternative_index: int | None) -> bool:
-    observations = package.source.observations
-    if (
-        probe.planning_sha256 != package.content_sha256
-        or probe.sketch_id != sketch_id
-        or probe.alternative_index != alternative_index
-        or not set(probe.target_ids) <= observations.identities
-    ):
-        return False
-    chosen = effective_planning_sketch(
-        package.report, observations, sketch_id, alternative_index=alternative_index, upstream_gaps=package.source.observation_manifest.gaps
-    )
-    return probe.mechanism_ids == probe_mechanism_ids(observations, chosen, probe.target_ids) and (
-        probe.dependency_sha256 is None or probe.dependency_sha256 == _dependency_digest(package, chosen, probe)
+    baseline = _capture_baseline(candidate, directory, Path.cwd(), preview_name="preview.png")
+    return CapturedRevision(
+        guidance=guidance or "",
+        candidate_id=baseline.candidate_id,
+        code=baseline.code,
+        preview_path=baseline.preview_path,
+        parameterized_render=baseline.parameterized_render,
+        files=tuple(path for path in (baseline.code_path, baseline.preview_path, baseline.render_record_path) if path is not None),
     )
 
 
@@ -263,6 +207,8 @@ def capture_planning_generation_inputs(
     *,
     alternative_index: int | None = None,
     options: GenerationOptions | None = None,
+    frame_overrides: RenderFrameOverrides | None = None,
+    expected_planning_sha256: str | None = None,
     verified_snippets: Sequence[VerifiedSnippet] = (),
     local_probe: LocalProbeBinding | None = None,
     revision_candidate: CandidateRecord | None = None,
@@ -276,6 +222,8 @@ def capture_planning_generation_inputs(
         sketch_id: 显式选择的一套整图方案.
         alternative_index: 可选的一项零基局部备选.
         options: 完整执行配置, 省略时继承规划尺寸与时间.
+        frame_overrides: CLI 指定的尺寸或时刻, 其余值继承同一固定包.
+        expected_planning_sha256: 可选的上游已确认规划内容身份.
         verified_snippets: 局部通过的固定 GLSL、参数、预览与评审来源.
         local_probe: 局部运行的固定上下文与小预算.
         revision_candidate: 已有候选的固定源码和预览, 作为本轮修订参考.
@@ -289,41 +237,24 @@ def capture_planning_generation_inputs(
         OSError: 固定材料无法读取或写入.
     """
     destination = (run_dir / "inputs" / "planning").resolve()
-    package = _capture_package(Path(planning_dir), destination)
+    package = capture_planning_package(Path(planning_dir), destination, expected_planning_sha256=expected_planning_sha256)
     source = package.source
     constraints = source.constraints
-    if local_probe is not None:
-        if verified_snippets or not _binding_matches(local_probe, package, sketch_id, alternative_index):
-            msg = "局部绑定必须属于当前固定规划, 已验证片段仅供整图组合"
-            raise ValueError(msg)
-        actual = options or GenerationOptions(
-            width=local_probe.width, height=local_probe.height, time=local_probe.time, max_attempts=local_probe.max_attempts, optimize_parameters=True
-        )
-        if (actual.width, actual.height, actual.time) != (
-            local_probe.width,
-            local_probe.height,
-            local_probe.time,
-        ) or actual.max_attempts > local_probe.max_attempts:
-            msg = "局部渲染条件与尝试预算必须遵守已冻结的试验绑定"
-            raise ValueError(msg)
-    else:
-        actual = options or GenerationOptions(width=constraints.width, height=constraints.height, time=constraints.time, optimize_parameters=True)
-    selected = effective_planning_sketch(
-        package.report, source.observations, sketch_id, alternative_index=alternative_index, upstream_gaps=source.observation_manifest.gaps
+    selection = package.bind_selection(sketch_id, alternative_index=alternative_index)
+    selected = selection.selected
+    if local_probe is not None and (verified_snippets or not _probe_context(package, selected).matches_origin(local_probe)):
+        msg = "局部绑定必须属于当前固定规划, 已验证片段仅供整图组合"
+        raise ValueError(msg)
+    actual = resolve_planning_options(
+        (constraints.width, constraints.height, constraints.time), options, local_probe, frame_overrides=frame_overrides
     )
     snippets = _capture_snippets(verified_snippets, destination.parent / "snippets", package, selected, actual)
     revision = _capture_revision(revision_candidate, revision_guidance, destination.parent / "revision")
     return CapturedPlanningInputs(
-        binding=ScenePlanningBinding(
-            report_path=str(destination),
-            content_sha256=package.content_sha256,
-            observation_sha256=source.observation_sha256,
-            reference_sha256=source.observation_manifest.reference.sha256,
-            sketch_id=sketch_id,
-            alternative=alternative_index,
-        ),
+        binding=selection.binding,
         request=source.request,
         reference_path=str(source.reference_path),
+        reference_bytes=source.reference_bytes,
         reference_url=source.reference_url,
         scheme_json=_scheme(package, selected, actual, local_probe),
         files=(

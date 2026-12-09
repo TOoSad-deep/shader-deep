@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import base64
-import hashlib
 import re
 from typing import TYPE_CHECKING, Annotated, Self
 
@@ -14,7 +13,6 @@ from langchain_openai import ChatOpenAI
 from pydantic import ConfigDict, Field, ValidationError, model_validator
 
 from shader_deep.domain.local_probe import LocalProbeBinding, probe_dependency_digest, probe_mechanism_ids, probe_target_refs, validate_patch_fragment
-from shader_deep.domain.scene_planning import effective_planning_sketch
 from shader_deep.domain.visual_review import (
     DIMENSION_IDS,
     CheckSource,
@@ -30,8 +28,7 @@ from shader_deep.infrastructure.llm.budget import budget_active
 from shader_deep.infrastructure.llm.client import build_model
 from shader_deep.infrastructure.llm.messages import _message
 from shader_deep.infrastructure.llm.transport import invoke_with_transport_retry
-from shader_deep.infrastructure.storage.observation_package import read_observation_package
-from shader_deep.infrastructure.storage.planning_inputs import package_asset, reference_size
+from shader_deep.infrastructure.storage.observation_package import ObservationSnapshot, read_observation_snapshot, reference_size
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -142,7 +139,7 @@ class InvalidCriteriaOutputError(ValueError):
 
 
 def draft_scene_review_criteria(
-    observation_dir: Path,
+    observation_dir: Path | ObservationSnapshot,
     request: str,
     *,
     model: BaseChatModel | None = None,
@@ -153,7 +150,7 @@ def draft_scene_review_criteria(
     """用一次模型调用生成供门禁 A 审阅和编辑的整图 V2 标准草案.
 
     Args:
-        observation_dir: 已发布的固定观察包.
+        observation_dir: 已发布的固定观察包目录或来自本轮规划的已校验快照.
         request: 本轮用户要求.
         model: 可注入模型, 省略时读取当前服务配置.
         previous: 观察修订前人工批准的标准或未冻结草案.
@@ -169,12 +166,8 @@ def draft_scene_review_criteria(
     if not request.strip():
         msg = "整图标准需要非空用户要求"
         raise ValueError(msg)
-    manifest, observations = read_observation_package(observation_dir)
-    reference = package_asset(observation_dir, manifest.reference.path).read_bytes()
-    # 送模图像必须与刚验证的观察快照对应, 包目录可被外部重新拷贝或替换.
-    if hashlib.sha256(reference).hexdigest() != manifest.reference.sha256:
-        msg = "参考 PNG 已与固定观察包分离"
-        raise ValueError(msg)
+    snapshot = observation_dir if isinstance(observation_dir, ObservationSnapshot) else read_observation_snapshot(observation_dir)
+    manifest, observations, reference = snapshot.manifest, snapshot.observations, snapshot.reference_bytes
     width, height = reference_size(reference)
     reference_url = "data:image/png;base64," + base64.b64encode(reference).decode("ascii")
     inputs = {
@@ -462,11 +455,9 @@ def bind_local_probe(
         validate_patch_fragment(patch_source)
     observations = package.source.observations
     source = package.source
-    scheme = effective_planning_sketch(
-        package.report, observations, sketch_id, alternative_index=alternative_index, upstream_gaps=source.observation_manifest.gaps
-    )
+    scheme = package.select(sketch_id, alternative_index=alternative_index)
     methods = probe_mechanism_ids(observations, scheme, probe.target_ids)
-    width, height = reference_size(package.source.reference_bytes)
+    width, height = source.reference_dimensions
     canvas = PixelRegion(left=0, top=0, right=width, bottom=height)
     criteria = freeze_workflow_review(derive_local_review_request(scene_criteria, probe, observations, target_region, canvas=canvas))
     return LocalProbeBinding(

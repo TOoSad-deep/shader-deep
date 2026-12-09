@@ -30,7 +30,7 @@ from shader_deep.domain.visual_review import PixelRegion
 from shader_deep.imaging.png_display import display_pixels
 from shader_deep.infrastructure.llm.client import build_model
 from shader_deep.infrastructure.storage.artifacts import create_run_directory
-from shader_deep.infrastructure.storage.planning_inputs import reference_size
+from shader_deep.infrastructure.storage.observation_package import reference_size
 from shader_deep.infrastructure.storage.planning_package import read_planning_package
 from shader_deep.infrastructure.storage.snapshots import write_snapshot
 from shader_deep.optimization.objective import _display

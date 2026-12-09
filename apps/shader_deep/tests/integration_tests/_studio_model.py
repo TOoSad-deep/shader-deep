@@ -24,6 +24,14 @@ def _tunable_shader(fixture: WorkflowRoundTripTests, request: dict) -> dict:
     return fixture.call("render_shader", {"glsl_code": code, "parameter_specs": specs})
 
 
+def _minor_color_shader(fixture: WorkflowRoundTripTests, request: dict) -> dict:
+    reply = fixture.render_then_finish(request)
+    if reply["tool_calls"][0]["function"]["name"] != "render_shader":
+        return reply
+    code = "void mainImage(out vec4 c, in vec2 p) { c=vec4(128./255.,0.,134./255.,1.); }"
+    return fixture.call("render_shader", {"glsl_code": code})
+
+
 def _patch_trial(fixture: WorkflowRoundTripTests, request: dict) -> dict:
     results = tool_results(request)
     ok = [r for r in results if r["status"] == "rendered"]
@@ -55,9 +63,9 @@ def _select_plan(planned: dict) -> None:
             {"target_ids": ["F8"], "reason": "先核对后圆色场", "context_mode": "isolated_solid"},
             {"target_ids": ["F15"], "reason": "再核对前圆填充", "context_mode": "isolated_solid"},
         ]
-    elif sys.argv[1] == "--patch-history":
+    elif sys.argv[1] in {"--patch-history", "--minor-review"}:
         sys.argv.pop(1)
-    elif sys.argv[1] == "--single-plan":
+    elif sys.argv[1] in {"--single-plan", "--autonomous-minor-review"}:
         sys.argv.pop(1)
         planned["sketches"][0]["alternatives"] = []
 
@@ -68,11 +76,17 @@ def run() -> int:
     try:
         plan = read_planning_package(planning_report(fixture.root / "inputs"))
         planned = plan.report.model_dump(mode="json")
-        patch_history = sys.argv[1] == "--patch-history"
+        variant = sys.argv[1]
         _select_plan(planned)
         drafts = fixture._drafts(planned)
+        if variant == "--autonomous-minor-review":
+            drafts["save_observation_draft"][2]["open_questions"] = []
         module = sys.argv.pop(1)
         canvas = module == "shader_deep.web.canvas_worker"
+        minor_review = variant in {"--minor-review", "--autonomous-minor-review"}
+        render = (
+            _minor_color_shader if minor_review else {"--patch-history": _patch_trial, "shader_deep.web.canvas_worker": _tunable_shader}.get(variant)
+        )
 
         def reply(request: dict) -> dict:
             names = {tool["function"]["name"] for tool in request["tools"]}
@@ -85,14 +99,14 @@ def run() -> int:
             if {"record_review_batch", "finish_review"} & names:
                 evidence = json.loads(request["messages"][-1]["content"][0]["text"])
                 answers = [{"check_id": row["check_id"], "rationale": "检查已归档的双图"} for row in evidence["answerable_checks"]]
-                if canvas:
+                if canvas or minor_review:
                     answers[0]["findings"] = [
                         {
                             "region": "中央",
                             "reference_observation": "中心偏紫",
                             "rendered_observation": "中心偏蓝",
-                            "severity": "major",
-                            "impact": "主色偏移",
+                            "severity": "minor" if minor_review else "major",
+                            "impact": "轻微色相差异" if minor_review else "主色偏移",
                         }
                     ]
                 tool = "record_review_batch" if "record_review_batch" in names else "finish_review"
@@ -104,9 +118,7 @@ def run() -> int:
                 issues = json.loads(request["messages"][-1]["content"])["issues_to_diagnose"]
                 items = [{"issue_id": key, "route": "code_structure", "target": "修订中央颜色", "evidence": ["双图主色有差异"]} for key in issues]
                 return fixture.call("DiagnosisSubmission", {"items": items})
-            if canvas:
-                return _tunable_shader(fixture, request)
-            return _patch_trial(fixture, request) if patch_history else fixture.render_then_finish(request)
+            return render(fixture, request) if render else fixture.render_then_finish(request)
 
         fixture.response = reply
         if canvas:

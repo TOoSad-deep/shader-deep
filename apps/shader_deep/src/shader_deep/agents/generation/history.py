@@ -28,6 +28,8 @@ class RenderHistoryReference:
         status: 渲染动作的成功或失败, 不代表业务完成或视觉验收.
         preview_material_id: 成功渲染的完整预览材料, 失败时为空.
         render_record_material_id: 对应的实际参数材料, 无外置参数时为空.
+        compile_failure: 已定位到提交源码的简短驱动诊断.
+        reused_compile_failure: 此次调用返回既有失败候选的诊断.
     """
 
     candidate_id: str
@@ -36,10 +38,12 @@ class RenderHistoryReference:
     status: Literal["rendered", "render_error"]
     preview_material_id: str | None = None
     render_record_material_id: str | None = None
+    compile_failure: dict[str, object] | None = None
+    reused_compile_failure: bool = False
 
     def receipt(self) -> str:
         """返回供历史回看的简短响应, 原错误通过结果材料读取."""
-        payload = {
+        payload: dict[str, object] = {
             "status": self.status,
             "candidate_id": self.candidate_id,
             "code_material_id": self.code_material_id,
@@ -49,6 +53,10 @@ class RenderHistoryReference:
             payload["preview_material_id"] = self.preview_material_id
         if self.render_record_material_id is not None:
             payload["render_record_material_id"] = self.render_record_material_id
+        if self.compile_failure is not None:
+            payload["compile_failure"] = self.compile_failure
+        if self.reused_compile_failure:
+            payload["reused_compile_failure"] = True
         return json.dumps(payload, ensure_ascii=False)
 
     def code_reference(self) -> str:

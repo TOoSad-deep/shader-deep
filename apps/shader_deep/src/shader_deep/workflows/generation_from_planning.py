@@ -19,7 +19,7 @@ if TYPE_CHECKING:
     from langchain_core.language_models import BaseChatModel
 
     from shader_deep.agents.generation.contracts import GenerationOutcome
-    from shader_deep.agents.generation.options import GenerationOptions
+    from shader_deep.domain.generation_options import GenerationOptions, RenderFrameOverrides
     from shader_deep.domain.local_probe import LocalProbeBinding, VerifiedSnippet
     from shader_deep.domain.tasks import BlackboardState, CandidateRecord
 
@@ -57,6 +57,8 @@ def _prepare_planning_generation(
     *,
     alternative_index: int | None = None,
     options: GenerationOptions | None = None,
+    frame_overrides: RenderFrameOverrides | None = None,
+    expected_planning_sha256: str | None = None,
     verified_snippets: Sequence[VerifiedSnippet] = (),
     local_probe: LocalProbeBinding | None = None,
     revision_candidate: CandidateRecord | None = None,
@@ -70,6 +72,8 @@ def _prepare_planning_generation(
             sketch_id,
             alternative_index=alternative_index,
             options=options,
+            frame_overrides=frame_overrides,
+            expected_planning_sha256=expected_planning_sha256,
             verified_snippets=verified_snippets,
             local_probe=local_probe,
             revision_candidate=revision_candidate,
@@ -83,6 +87,18 @@ def _prepare_planning_generation(
         raise
 
 
+def _execute_planning_generation(prepared: PreparedPlanningGeneration, *, model: BaseChatModel | None = None) -> GenerationOutcome:
+    return _run_session(
+        prepared.state,
+        "G1",
+        Path.cwd().resolve(),
+        prepared.inputs.options,
+        run_dir=prepared.run_dir,
+        inputs=prepared.inputs,
+        model=model,
+    )
+
+
 def run_generation_from_planning(
     planning_dir: Path,
     *,
@@ -94,6 +110,7 @@ def run_generation_from_planning(
     revision_candidate: CandidateRecord | None = None,
     revision_guidance: str | None = None,
     model: BaseChatModel | None = None,
+    expected_planning_sha256: str | None = None,
 ) -> GenerationOutcome:
     """从正式规划包显式选择整图方案并执行有预算的生成.
 
@@ -107,6 +124,7 @@ def run_generation_from_planning(
         revision_candidate: 作为本次修改起点的历史已渲染候选.
         revision_guidance: 人工批准的修订靶点和保护要求.
         model: 可选的生成模型, 省略时使用默认模型.
+        expected_planning_sha256: 可选的上游已确认规划内容身份, 在生成前核对本轮副本.
 
     Returns:
         实际候选、预览、来源及结束状态.
@@ -120,17 +138,10 @@ def run_generation_from_planning(
         sketch_id,
         alternative_index=alternative_index,
         options=options,
+        expected_planning_sha256=expected_planning_sha256,
         verified_snippets=verified_snippets,
         local_probe=local_probe,
         revision_candidate=revision_candidate,
         revision_guidance=revision_guidance,
     )
-    return _run_session(
-        prepared.state,
-        "G1",
-        Path.cwd().resolve(),
-        prepared.inputs.options,
-        run_dir=prepared.run_dir,
-        inputs=prepared.inputs,
-        model=model,
-    )
+    return _execute_planning_generation(prepared, model=model)

@@ -106,7 +106,7 @@
 
 ## 单 Agent 观察、规划与历史报告约定
 
-- 默认分析采用一个原生 Deep Agents 观察角色. 工具为 save_observation_draft、read_file、edit_file、finish_analysis 和 stop_analysis. 草稿仅位于 /draft/observations.json, 可见工具和实际执行白名单均需验证.
+- 默认分析采用一个原生 Deep Agents 观察角色. 草稿仅位于 /draft/observations.json. 草稿读写、局部裁图、区域统计和结束操作的准入以[观察角色工具表](src/shader_deep/agents/analysis/native.py)中的 `ALLOWED_TOOLS` 为准; 可见工具和实际执行白名单均需验证.
 - F 在 E 下提交, 程序派生 feature_ids. R 可以涉及同元素或跨元素的 E/F. 首次保存完整草稿, 后续通过唯一匹配编辑局部内容. 字段结构在写入前校验, 跨条目引用问题可暂存并反馈具体位置, finish 接受时执行完整校验.
 - 草稿以磁盘字节为唯一可编辑来源. 同批工具按声明顺序串行执行, 每次编辑基于前一步提交版本, 终态后拒绝后续操作. 完成前必须完整回读最新版本并实际送入后续模型请求. 接受后的结束钩子位于 SDK 摘要和计数之前. 运行状态见[分析工作流](src/shader_deep/workflows/analysis/README.md).
 - scene_observations_v1 观察包使用独立读取入口. five_libraries_v1 及其证据、草图读取继续保留, 历史类型不构成多角色执行支持. 观察完成不等于 M/S 规划或视觉验收完成.

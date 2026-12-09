@@ -94,6 +94,120 @@ class RepositoryChecksTests(TestCase):
         self.assertEqual({finding.path for finding in findings}, {path})
         self.assertIn("shader_deep.compatibility", findings[0].message)
 
+    def test_workflow_frontends_use_only_public_workflow_interfaces(self) -> None:
+        cli = self.source_file("cli/workflow.py", "from ..workflows.optimization_workflow.storage import _save\n")
+        web = self.source_file("web/jobs.py", "from shader_deep.workflows import optimization_workflow as workflow\nworkflow.stages._observe()\n")
+        studio = self.source_file(
+            "studio.py",
+            'from importlib import import_module as load\nload("shader_deep.workflows.optimization_workflow.storage")\n',
+        )
+        self.source_file("workflows/optimization_workflow/query.py", "from .storage import read_workflow\n")
+        self.source_file("workflows/optimization_workflow/storage.py", "def read_workflow(): pass\n")
+        self.source_file(
+            "web/server.py",
+            "from shader_deep.workflows.optimization_workflow import advance_workflow\n"
+            "from shader_deep.workflows.optimization_workflow.query import read_workflow\n",
+        )
+        self.assertEqual({(finding.path, finding.line) for finding in check_imports(self.app)}, {(cli, 1), (web, 2), (studio, 2)})
+
+    def test_workflow_frontend_cannot_route_around_the_boundary_in_type_imports(self) -> None:
+        path = self.source_file(
+            "cli/workflow.py",
+            "from typing import TYPE_CHECKING as CHECK\nif CHECK:\n    from shader_deep.workflows.optimization_workflow import storage\n",
+        )
+        self.assertEqual([(finding.path, finding.line) for finding in check_imports(self.app)], [(path, 3)])
+
+    def test_workflow_frontend_cannot_reach_private_storage_through_a_local_alias(self) -> None:
+        path = self.source_file(
+            "web/jobs.py",
+            "def archive():\n    from shader_deep.workflows import optimization_workflow as workflow\n    return workflow.storage._save()\n",
+        )
+        self.assertEqual([(finding.path, finding.line) for finding in check_imports(self.app)], [(path, 3)])
+
+    def test_workflow_frontend_allows_public_local_alias_and_respects_parameter_scope(self) -> None:
+        self.source_file(
+            "web/jobs.py",
+            "from shader_deep.workflows import optimization_workflow as workflow\n"
+            "def read():\n"
+            "    from shader_deep.workflows import optimization_workflow as service\n"
+            "    return service.read_workflow()\n"
+            "def save_local_draft(workflow):\n"
+            "    return workflow.storage.save_draft()\n",
+        )
+        self.assertEqual(check_imports(self.app), [])
+
+    def test_storage_can_reference_execution_types_but_cannot_import_running_agents(self) -> None:
+        path = self.source_file(
+            "infrastructure/storage/planning_inputs.py",
+            "import typing as annotations\n"
+            "if not annotations.TYPE_CHECKING:\n"
+            "    from shader_deep.agents.generation import run_generation\n"
+            "else:\n"
+            "    from shader_deep.agents.generation import GenerationOutcome\n"
+            "def recreate():\n"
+            "    from shader_deep.workflows.planning import run_planning\n",
+        )
+        self.assertEqual([(finding.path, finding.line) for finding in check_imports(self.app)], [(path, 3), (path, 7)])
+
+    def test_benchmark_truth_stays_outside_production_and_http_adapters(self) -> None:
+        generation = self.source_file("agents/generation/agent.py", "from shader_deep.domain.benchmark import BenchmarkTask\n")
+        production = self.source_file(
+            "workflows/generation.py", "from .benchmark.service import BenchmarkService\nfrom shader_deep.web import bench_data\n"
+        )
+        web = self.source_file(
+            "web/bench.py",
+            "from shader_deep.infrastructure.storage import benchmark_dataset\n"
+            "from shader_deep.domain.benchmark import BenchmarkTask\n"
+            "from shader_deep.domain.benchmark_batch import StartBenchmark\n",
+        )
+        service = self.source_file(
+            "workflows/benchmark/service.py",
+            "from shader_deep.infrastructure.storage.benchmark_dataset import read_benchmark_dataset\nfrom shader_deep.web import jobs\n",
+        )
+        self.source_file("web/bench_data.py", "from shader_deep.workflows.benchmark.service import BenchmarkService\n")
+        self.assertEqual(
+            {(finding.path, finding.line) for finding in check_imports(self.app)},
+            {(generation, 1), (production, 1), (production, 2), (web, 1), (web, 2), (service, 2)},
+        )
+
+    def test_production_uses_the_captured_plan_and_cascade_uses_observation_values(self) -> None:
+        generation = self.source_file(
+            "agents/generation/tools/session.py",
+            "from shader_deep.infrastructure.storage.generation_planning_inputs import CapturedPlanningInputs\n"
+            "from shader_deep.infrastructure.storage.planning_package import read_planning_package\n",
+        )
+        cascade = self.source_file(
+            "workflows/planning/cascade.py",
+            "from typing import TYPE_CHECKING\n"
+            "from shader_deep.domain.scene_observations import SceneObservations\n"
+            "if TYPE_CHECKING:\n"
+            "    from shader_deep.infrastructure.storage.observation_package import ObservationSnapshot\n"
+            "from shader_deep.infrastructure.storage.observation_package import read_observation_snapshot\n",
+        )
+        self.assertEqual({(finding.path, finding.line) for finding in check_imports(self.app)}, {(generation, 2), (cascade, 5)})
+
+    def test_import_time_cycle_reports_the_modules_and_an_import_site(self) -> None:
+        first = self.source_file("domain/first.py", "from . import second\n")
+        second = self.source_file("domain/second.py", "from . import first\n")
+        findings = check_imports(self.app)
+        self.assertEqual(len(findings), 1)
+        finding = findings[0]
+        self.assertIn((finding.path, finding.line), {(first, 1), (second, 1)})
+        self.assertIn("循环依赖", finding.message)
+        self.assertIn("shader_deep.domain.first", finding.message)
+        self.assertIn("shader_deep.domain.second", finding.message)
+
+    def test_type_references_and_deferred_feedback_do_not_create_import_time_cycles(self) -> None:
+        self.source_file("domain/__init__.py", "from .first import First\n")
+        self.source_file("domain/first.py", "from . import second\nclass First: pass\n")
+        self.source_file(
+            "domain/second.py",
+            "from typing import TYPE_CHECKING as CHECK\n"
+            "if CHECK:\n    from .first import First\n"
+            "def feedback():\n    from .first import First\n    return First\n",
+        )
+        self.assertEqual(check_imports(self.app), [])
+
     def test_links_accept_encoded_paths_and_ignore_fenced_examples(self) -> None:
         (self.app / "设计 说明.md").write_text("# 说明\n", encoding="utf-8")
         (self.app / "README.md").write_text(
@@ -133,4 +247,12 @@ class RepositoryChecksTests(TestCase):
             archive.writestr("shader_deep/web/assets/obsolete.js", "")
             archive.writestr("shader_deep_app-0.1.0.dist-info/RECORD", "")
         with self.assertRaisesRegex(ValueError, r"files absent from source: shader_deep/web/assets/obsolete\.js$"):
+            check_wheel(wheel, source_root=self.source.parent)
+
+    def test_wheel_check_reports_omitted_application_modules(self) -> None:
+        self.source_file("workflows/optimization_workflow/query.py", "")
+        wheel = self.app / "fixture.whl"
+        with ZipFile(wheel, "w") as archive:
+            archive.writestr("shader_deep_app-0.1.0.dist-info/RECORD", "")
+        with self.assertRaisesRegex(ValueError, r"missing application modules: shader_deep/workflows/optimization_workflow/query\.py$"):
             check_wheel(wheel, source_root=self.source.parent)

@@ -9,8 +9,9 @@ from typing import TYPE_CHECKING
 
 from PIL import Image
 
-from shader_deep.agents.generation.options import GenerationOptions
-from shader_deep.api import read_planning_package, run_generation_from_planning, run_generation_from_report, run_shader
+from shader_deep.api import run_generation_from_report, run_shader
+from shader_deep.domain.generation_options import GenerationOptions
+from shader_deep.workflows.generation_from_planning import _execute_planning_generation, _prepare_planning_generation
 
 if TYPE_CHECKING:
     from shader_deep.agents.generation.contracts import GenerationOutcome
@@ -67,9 +68,14 @@ def parse_args() -> argparse.Namespace:
 
 def _run(args: argparse.Namespace) -> GenerationOutcome:
     if args.planning_report is not None:
-        return run_generation_from_planning(
-            args.planning_report, sketch_id=args.sketch, alternative_index=args.alternative, options=_planning_options(args)
+        prepared = _prepare_planning_generation(
+            args.planning_report,
+            args.sketch,
+            alternative_index=args.alternative,
+            options=_planning_options(args),
+            frame_overrides=(args.width, args.height, args.time),
         )
+        return _execute_planning_generation(prepared)
     if args.report is not None:
         return run_generation_from_report(
             args.report,
@@ -104,11 +110,7 @@ def _run(args: argparse.Namespace) -> GenerationOutcome:
 
 
 def _planning_options(args: argparse.Namespace) -> GenerationOptions:
-    constraints = read_planning_package(args.planning_report).source.constraints
     return GenerationOptions(
-        width=constraints.width if args.width is None else args.width,
-        height=constraints.height if args.height is None else args.height,
-        time=constraints.time if args.time is None else args.time,
         max_attempts=args.max_attempts,
         output_dir=args.output_dir,
         visual_memory=args.visual_memory,

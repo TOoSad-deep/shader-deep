@@ -105,6 +105,63 @@ def probe_dependency_digest(
     return hashlib.sha256(encoded).hexdigest()
 
 
+@dataclass(frozen=True, kw_only=True)
+class ProbePlanningContext:
+    """局部试验核对依赖时使用的固定规划和参考身份."""
+
+    planning_sha256: str
+    reference_sha256: str
+    request: str
+    observations: SceneObservations
+    selected: EffectivePlanningSketch
+
+    def _matches_selection(self, probe: LocalProbeBinding) -> bool:
+        return (
+            probe.planning_sha256 == self.planning_sha256
+            and probe.sketch_id == self.selected.sketch_id
+            and probe.alternative_index == self.selected.alternative_index
+        )
+
+    def _digest(self, probe: LocalProbeBinding) -> str:
+        return probe_dependency_digest(
+            self.observations, self.selected, probe.target_ids, reference_sha256=self.reference_sha256, request=self.request
+        )
+
+    def matches_origin(self, probe: LocalProbeBinding) -> bool:
+        """校验局部试验绑定确实来自当前固定方案和所选方法."""
+        return (
+            self._matches_selection(probe)
+            and set(probe.target_ids) <= self.observations.identities
+            and probe.mechanism_ids == probe_mechanism_ids(self.observations, self.selected, probe.target_ids)
+            and (probe.dependency_sha256 is None or probe.dependency_sha256 == self._digest(probe))
+        )
+
+    def bind_dependencies(self, probe: LocalProbeBinding) -> LocalProbeBinding:
+        """从原方案恢复旧记录缺失的局部依赖指纹."""
+        if probe.planning_sha256 != self.planning_sha256:
+            msg = "局部试验与原规划包指纹不匹配"
+            raise ValueError(msg)
+        if not self.matches_origin(probe):
+            msg = "局部试验与原规划选定的方法不匹配"
+            raise ValueError(msg)
+        return probe.model_copy(update={"dependency_sha256": self._digest(probe)})
+
+    def can_reuse(self, probe: LocalProbeBinding, frame: tuple[int, int, float], *, legacy_origin: ProbePlanningContext | None = None) -> bool:
+        """判断局部预览在当前帧与方案下是否仍能支持整图实现."""
+        if frame != (probe.width, probe.height, probe.time) or not set(probe.target_ids) <= self.observations.identities:
+            return False
+        if probe.context_mode == "scene_baseline_patch" and not self._matches_selection(probe):
+            # 被评审的是完整旧场景, 其余对象和组合次序也是试验条件.
+            return False
+        if set(probe.mechanism_ids) != set(probe_mechanism_ids(self.observations, self.selected, probe.target_ids)):
+            return False
+        if probe.dependency_sha256 is None:
+            if legacy_origin is None:
+                return False
+            probe = legacy_origin.bind_dependencies(probe)
+        return probe.dependency_sha256 == self._digest(probe)
+
+
 class LocalProbeBinding(RiskProbe):
     """独立试验所需的来源、像素坐标、冻结标准与三种上下文之一."""
 
