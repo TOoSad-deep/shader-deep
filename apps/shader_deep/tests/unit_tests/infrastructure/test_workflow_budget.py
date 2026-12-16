@@ -21,11 +21,11 @@ from shader_deep.agents.generation.agent import _generation_model
 from shader_deep.infrastructure.llm.budget import ModelBudgetExhaustedError, RequestBudget, TokenBalance, UnconfirmedRequest, meter_requests
 from shader_deep.infrastructure.llm.client import build_model, workflow_role_output_limit
 from shader_deep.infrastructure.llm.transport import configure_analysis_model
-from shader_deep.infrastructure.storage.snapshots import write_snapshot
 from shader_deep.workflows.optimization_workflow import WorkflowState, read_workflow
 from shader_deep.workflows.optimization_workflow.stages import _Context
 from shader_deep.workflows.options import AnalysisOptions
 from shader_deep.workflows.review import ReviewOptions
+from tests.unit_tests.fixtures.workflow_snapshot import save_fixture
 from tests.unit_tests.infrastructure.test_config import OPENROUTER
 
 if TYPE_CHECKING:
@@ -190,7 +190,7 @@ class WorkflowBudgetTests(unittest.TestCase):
         )
         snapshot = state.model_dump(mode="json")
         self.assertNotIn("unconfirmed_request_details", snapshot)
-        write_snapshot(directory / "workflow.json", snapshot)
+        save_fixture(WorkflowState.model_validate(snapshot))
         context = _Context(read_workflow(directory))
 
         def reply(_client: httpx2.Client, request: httpx2.Request, **_kwargs: object) -> httpx2.Response:
@@ -313,8 +313,7 @@ class WorkflowBudgetTests(unittest.TestCase):
             max_output_tokens=300,
             remaining_output_tokens=300,
         )
-        write_snapshot(directory / "workflow.json", state.model_dump(mode="json"))
-        return _Context(state)
+        return _Context(save_fixture(state))
 
     def _assert_later_receipt(self, state: WorkflowState, reason: str) -> None:
         self.assertEqual((state.remaining_output_tokens, state.request_attempts, state.reported_output_tokens), (150, 2, 50))

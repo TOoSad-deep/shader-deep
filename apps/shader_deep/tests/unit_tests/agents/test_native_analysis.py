@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import io
 import json
 import tempfile
 import unittest
+from importlib.resources import files
 from pathlib import Path
 from typing import TYPE_CHECKING
 from unittest.mock import patch
@@ -14,15 +16,22 @@ from unittest.mock import patch
 from deepagents.backends.utils import create_file_data
 from deepagents.middleware.summarization import SummarizationMiddleware
 from langchain_core.language_models import BaseChatModel
-from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, ToolMessage
+from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage, ToolMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
 from PIL import Image
 from pydantic import Field
 
-from shader_deep.agents.analysis.native import FixedInput, analysis_input, build_analysis_agent
+from shader_deep.agents.analysis.native import FixedInput, _skill_texts, analysis_input, build_analysis_agent
+from shader_deep.agents.planning.native import build_planning_agent, planning_input
 from shader_deep.domain.scene_observations import SceneObservationSubmission
+from shader_deep.infrastructure.storage.observation_package import read_observation_snapshot
+from shader_deep.infrastructure.storage.planning_inputs import capture_planning_source
+from shader_deep.workflows.analysis.entry import run_analysis
 from shader_deep.workflows.analysis.session import AnalysisSession
 from shader_deep.workflows.options import AnalysisOptions
+from shader_deep.workflows.planning.options import PlanningOptions
+from shader_deep.workflows.planning.session import PlanningSession
+from tests.unit_tests.agents.test_native_planning import PlanningModel, fixed_context
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -134,6 +143,79 @@ class NativeAnalysisTests(unittest.TestCase):
         self.assertEqual([block["image_url"]["url"] for block in images], [session.reference_url])
         self.assertEqual(context(model.requests[0])["scope"], "whole_scene")
         self.assertEqual([item.id for item in session.observations.features], ["F8", "F11"])
+
+    def test_accepted_group_summary_and_snapshot_identity_reach_the_planner(self) -> None:
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        reference = directory / "reference.png"
+        with Image.new("RGB", (8, 5), (40, 90, 150)) as image:
+            image.save(reference)
+        report = observation()
+        report["elements"][0]["features"][0]["description"] = "青蓝渐变的圆形边界"
+        summary = "E1、E3 均可见圆形边界, 分别见 F8、F11。"
+        report["context_notes"] = [summary]
+        observer = NativeRoutingModel(responses=[call("save_observation_draft", {"report": report})])
+        request = "按参考图复刻整张图"
+        options = AnalysisOptions(output_dir=directory / "analysis", max_request_retries=0)
+        with patch.dict("os.environ", {"SHADER_DEEP_TEMPLATE_REUSE_PILOT": "1"}):
+            rule = _skill_texts()["SKILL.md"]
+            outcome = run_analysis(reference, request, options=options, model=observer)
+
+        self.assertIsNotNone(outcome.report_dir)
+        snapshot = read_observation_snapshot(outcome.report_dir)
+        self.assertEqual(snapshot.content_sha256, outcome.observation_sha256)
+        self.assertEqual(snapshot.manifest.probe_reuse_scope, "selected_plan")
+        self.assertEqual(snapshot.manifest.context_notes, (summary,))
+        self.assertIn(summary, str(observer.requests[-1]))
+        system = next(item for item in observer.requests[0] if isinstance(item, SystemMessage))
+        self.assertIn(rule.strip(), system.text)
+        self.assertNotIn("context_notes 仅补充", system.text)
+        self.assertLess(system.text.index("查共性"), system.text.index("## 4. 首次保存完整草稿"))
+        self.assertNotIn(summary, str(observer.requests[0]))
+        final_system = next(item for item in observer.requests[-1] if isinstance(item, SystemMessage))
+        final_review = final_system.text.split("## 6. 回读最终版本并完成", maxsplit=1)[1]
+        self.assertIn("已有成员 E 和各自的 F", final_review)
+        self.assertIn("同一底层结构在未覆盖与各覆盖区域", final_review)
+        receipt = json.loads((outcome.run_dir / "result.json").read_text(encoding="utf-8"))["execution"]
+        self.assertEqual(receipt["rule_sha256"], hashlib.sha256(rule.encode("utf-8")).hexdigest())
+
+        source = capture_planning_source(outcome.report_dir, directory / "planning", request)
+        session = PlanningSession(source, PlanningOptions(max_request_retries=0, max_model_calls=1))
+        planner = PlanningModel(responses=[call("stop_planning", {"reason": "已记录第一轮请求"})])
+        build_planning_agent(planner, session, session.options).invoke(planning_input(session))
+        payload = fixed_context(planner.requests[0])
+        self.assertEqual(payload["observation_sha256"], snapshot.content_sha256)
+        self.assertEqual(payload["context_notes"], [summary])
+        self.assertEqual(payload["observations"], snapshot.observations.model_dump(mode="json"))
+        self.assertNotIn("probe_reuse_scope", str(planner.requests[0]))
+
+    def test_pilot_accepts_a_scene_without_group_evidence(self) -> None:
+        payload = {"elements": observation()["elements"][:1], "context_notes": []}
+        model = NativeRoutingModel(responses=[call("save_observation_draft", {"report": payload})])
+        session = self.make_session()
+        with patch.dict("os.environ", {"SHADER_DEEP_TEMPLATE_REUSE_PILOT": "1"}):
+            self.invoke(model, session)
+        result = session.finalize()
+        self.assertEqual(result.status, "completed")
+        self.assertEqual(result.submission.context_notes, ())
+
+    def test_default_observation_keeps_baseline_rule_and_manifest_format(self) -> None:
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        reference = directory / "reference.png"
+        with Image.new("RGB", (8, 5), (40, 90, 150)) as image:
+            image.save(reference)
+        observer = NativeRoutingModel()
+        options = AnalysisOptions(output_dir=directory / "analysis", max_request_retries=0)
+        with patch.dict("os.environ", {"SHADER_DEEP_TEMPLATE_REUSE_PILOT": ""}):
+            outcome = run_analysis(reference, "按参考图复刻整张图", options=options, model=observer)
+        self.assertIsNotNone(outcome.report_dir)
+        baseline = files("shader_deep.resources").joinpath("skills", "scene-observer", "SKILL.md").read_text(encoding="utf-8")
+        system = next(item for item in observer.requests[0] if isinstance(item, SystemMessage))
+        self.assertIn(baseline.strip(), system.text)
+        self.assertNotIn("首次保存前与草稿回读时的证据检查", system.text)
+        receipt = json.loads((outcome.run_dir / "result.json").read_text(encoding="utf-8"))["execution"]
+        self.assertEqual(receipt["rule_sha256"], hashlib.sha256(baseline.encode("utf-8")).hexdigest())
+        manifest = json.loads((outcome.report_dir / "manifest.json").read_text(encoding="utf-8"))
+        self.assertNotIn("probe_reuse_scope", manifest)
 
     def test_measurements_inject_real_crop_and_preserve_only_unique_in_bounds_anchors(self) -> None:
         session = self.make_session()

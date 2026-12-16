@@ -146,6 +146,10 @@ def _pin_candidate(delivery: VerifiedDelivery, staging: Path) -> WorkflowCandida
             "baked_code_sha256": _fingerprint(folder / "shader.baked.glsl"),
             "render_record_path": f"{SOURCE}/delivery/render.json",
             "render_record_sha256": _fingerprint(record_path),
+            # 原交付已在 verified_delivery 核对. 此处是重新封装参数的参考副本, 不能在子工作流查找原运行回执.
+            "selected_receipt_sha256": None,
+            "generation_operation_id": None,
+            "promoted_from_id": None,
             "vista_record": None,
         }
     )

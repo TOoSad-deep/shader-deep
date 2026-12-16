@@ -19,6 +19,7 @@ ReviewVerdict = Literal["needs_revision", "no_major_issue_observed", "inconclusi
 DIMENSION_IDS: tuple[DimensionId, ...] = ("content", "layout", "shape", "color", "surface", "relations")
 PROFILE_VERSION = "1"
 CheckSource = Annotated[str, StringConstraints(strict=True, pattern=r"^(?:[EFR][1-9][0-9]*|user_requirement)$")]
+MemberId = Annotated[str, StringConstraints(strict=True, pattern=r"^E[1-9][0-9]*$")]
 
 
 class ReviewModel(BaseModel):
@@ -59,12 +60,33 @@ class PixelRegion(ReviewModel):
         return self.left <= other.left < other.right <= self.right and self.top <= other.top < other.bottom <= self.bottom
 
 
+class RegionStatistics(ReviewModel):
+    """从输入图像测出的区域均值及位置."""
+
+    region: PixelRegion
+    mean_rgb: tuple[float, float, float]
+    mean_luma: float
+    pixel_count: int
+
+
+class FrozenReferenceFact(ReviewModel):
+    """在看到候选前从固定参考图测得的成员区域事实."""
+
+    image_sha256: Digest
+    member_key: Text
+    method: Literal["region_stats"] = "region_stats"
+    units: Literal["encoded_RGB_0_255"] = "encoded_RGB_0_255"
+    alpha_background: Literal["white"] = "white"
+    statistics: RegionStatistics
+
+
 class ReviewSample(ReviewModel):
     """调用方选定的成对统计区域, 均使用各自输入 PNG 的坐标."""
 
     label: Text
     reference_region: PixelRegion
     rendered_region: PixelRegion
+    reference_fact: FrozenReferenceFact | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class RequiredRegion(ReviewModel):
@@ -108,6 +130,7 @@ class DimensionCriteria(ReviewModel):
     excluded_checks: tuple[Text, ...] = ()
     tolerances: tuple[Text, ...] = ()
     source_refs: tuple[CheckSource, ...] = Field(default=(), exclude_if=lambda value: not value)
+    member_ids: tuple[MemberId | None, ...] = Field(default=(), exclude_if=lambda value: not value)
 
     @model_validator(mode="after")
     def _explained(self) -> Self:
@@ -117,6 +140,12 @@ class DimensionCriteria(ReviewModel):
             "invalid_check_sources",
             f"/dimensions/{self.id}/source_refs",
             "提供上游来源时必须与必查项一一对应",
+        )
+        _require(
+            not self.member_ids or len(self.member_ids) == len(self.source_refs) == len(self.required_checks),
+            "invalid_members",
+            f"/dimensions/{self.id}/member_ids",
+            "提供成员绑定时须与必查项和来源一一对应, 整组项填 null",
         )
         return self
 
@@ -150,6 +179,12 @@ class ReviewRequest(ReviewModel):
             (self.scope == "local") == (self.target_kind is not None), "invalid_scope", "/target_kind", "局部必须提供特征或元素类型, 整图省略局部类型"
         )
         _check_dimensions(tuple(item.id for item in self.dimensions), "/dimensions")
+        _require(
+            self.protocol == "visual_review_v2" or not any(item.member_ids for item in self.dimensions),
+            "invalid_member_protocol",
+            "/protocol",
+            "逐成员要求必须使用 V2 评审协议",
+        )
         if self.protocol == "visual_review_v2":
             for dimension in self.dimensions:
                 _unique(dimension.required_checks, f"/dimensions/{dimension.id}/required_checks")
@@ -188,6 +223,14 @@ class FrozenReviewCheck(ReviewModel):
     dimension: DimensionId
     check: Text
     source_ref: CheckSource | None = Field(default=None, exclude_if=lambda value: value is None)
+    member_id: MemberId | None = Field(default=None, exclude_if=lambda value: value is None)
+    requirement_id: Text | None = Field(default=None, exclude_if=lambda value: value is None)
+
+    @property
+    def stable_key(self) -> str:
+        """跨同标准的多份报告定位成员要求, 不使用报告内的问题序号."""
+        key = f"{self.source_ref or 'user_requirement'}:{self.check_id}"
+        return f"{key}:{self.member_id}:{self.requirement_id}" if self.member_id else key
 
 
 class BoundReviewCriteria(ReviewModel):
@@ -221,18 +264,24 @@ def _digest(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
+def _freeze_check(dimension: DimensionCriteria, index: int, check: str) -> FrozenReviewCheck:
+    source = dimension.source_refs[index] if dimension.source_refs else None
+    member = dimension.member_ids[index] if dimension.member_ids else None
+    return FrozenReviewCheck(
+        check_id=f"{dimension.id}-{_digest(check)[:12]}",
+        dimension=dimension.id,
+        check=check,
+        source_ref=source,
+        member_id=member,
+        requirement_id=f"req-{_digest(f'{source}:{dimension.id}:{check}')[:16]}" if member else None,
+    )
+
+
 def _freeze_checks(request: ReviewRequest) -> tuple[FrozenReviewCheck, ...]:
     if request.protocol == "visual_review_v1":
         return ()
     checks = tuple(
-        FrozenReviewCheck(
-            check_id=f"{dimension.id}-{_digest(check)[:12]}",
-            dimension=dimension.id,
-            check=check,
-            source_ref=dimension.source_refs[index] if dimension.source_refs else None,
-        )
-        for dimension in request.dimensions
-        for index, check in enumerate(dimension.required_checks)
+        _freeze_check(dimension, index, check) for dimension in request.dimensions for index, check in enumerate(dimension.required_checks)
     )
     _require(len({check.check_id for check in checks}) == len(checks), "ambiguous_check_id", "/dimensions", "不同必查项不能共用标识")
     return checks
@@ -333,15 +382,6 @@ class UnassessedItem(ReviewModel):
     subject: Text
     reason: Text
     evidence_gap: EvidenceGap | None = Field(default=None, exclude_if=lambda value: value is None)
-
-
-class RegionStatistics(ReviewModel):
-    """从输入图像测出的区域均值及位置."""
-
-    region: PixelRegion
-    mean_rgb: tuple[float, float, float]
-    mean_luma: float
-    pixel_count: int
 
 
 class PairedRegionStatistics(ReviewModel):

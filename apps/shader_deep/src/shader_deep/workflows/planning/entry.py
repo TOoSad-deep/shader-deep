@@ -12,6 +12,7 @@ from langchain_core.callbacks import UsageMetadataCallbackHandler
 
 from shader_deep.agents.planning.native import build_planning_agent, planning_input
 from shader_deep.infrastructure.analysis_logging import log_analysis
+from shader_deep.infrastructure.configuration import template_reuse_pilot_enabled
 from shader_deep.infrastructure.llm.client import build_model
 from shader_deep.infrastructure.llm.transport import PlanningOutputLimitError
 from shader_deep.infrastructure.llm.usage import reported_tokens
@@ -194,7 +195,12 @@ def run_planning(
     selected = options or PlanningOptions()
     directory = create_run_directory(selected.output_dir)
     source = capture_planning_source(
-        observation_dir, directory, request, generation_options=generation_options, expected_observation_sha256=expected_observation_sha256
+        observation_dir,
+        directory,
+        request,
+        generation_options=generation_options,
+        expected_observation_sha256=expected_observation_sha256,
+        probe_reuse_scope="selected_plan" if template_reuse_pilot_enabled() else None,
     )
     if revision is not None:
         revision.require_observation(source.observation_sha256)

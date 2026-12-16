@@ -27,6 +27,7 @@ from shader_deep.web.server import Handler
 from shader_deep.workflows.optimization_workflow import WorkflowCandidate, WorkflowState
 from shader_deep.workflows.optimization_workflow.query import workflow_panel
 from tests.unit_tests.fixtures._legacy_report_fixture import FIVE_LIBRARY_REPORT, package_libraries, write_report_fixture
+from tests.unit_tests.fixtures.workflow_snapshot import save_fixture
 
 
 def png_bytes() -> bytes:
@@ -367,7 +368,7 @@ class WebJobsTests(TestCase):
             planning_path="planning",
             reason="criteria: unknown source",
         )
-        (directory / "workflow.json").write_text(state.model_dump_json())
+        state = save_fixture(state)
         (job.root / "stderr.log").touch()
         trace = directory / "workflow-trace.jsonl"
         failure = {
@@ -380,7 +381,7 @@ class WebJobsTests(TestCase):
             "invalid_output": True,
         }
         stop = {"event": "state", "phase": "blocked", "revision": 8}
-        decision = b'{"action":"retry_criteria","expected_revision":8}'
+        decision = b'{"action":"retry_criteria","run_id":"run-criteria","expected_revision":8}'
         trace.write_text("\n".join(map(json.dumps, ({**failure, "invalid_output": False}, stop))))
         with patch("shader_deep.web.jobs._launch") as launch:
             workflow = job.snapshot()["workflow"]
@@ -395,9 +396,9 @@ class WebJobsTests(TestCase):
             self.assertEqual(workflow["allowed_actions"], ["retry_criteria"])
             self.assertEqual(workflow["allowed_actions"], workflow_panel(state)["allowed_actions"])
             with self.assertRaisesRegex(ValueError, "已变化"):
-                self.jobs.advance(job.identity, b'{"action":"retry_criteria","expected_revision":7}')
+                self.jobs.advance(job.identity, b'{"action":"retry_criteria","run_id":"run-criteria","expected_revision":7}')
             with self.assertRaisesRegex(ValueError, "仅支持原样重试"):
-                self.jobs.advance(job.identity, b'{"action":"archive","expected_revision":8}')
+                self.jobs.advance(job.identity, b'{"action":"archive","run_id":"run-criteria","expected_revision":8}')
             launch.assert_not_called()
             launch.return_value.poll.return_value = 0
             self.jobs.advance(job.identity, decision)
@@ -471,7 +472,6 @@ class WebJobsTests(TestCase):
         directory = job.root / "output/run-automatic"
         directory.mkdir(parents=True)
         (job.root / "stderr.log").touch()
-        path = directory / "workflow.json"
         state = WorkflowState(
             directory=str(directory),
             request="复刻",
@@ -481,12 +481,12 @@ class WebJobsTests(TestCase):
             revision=4,
             remaining_model_calls=10,
         )
-        path.write_text(state.model_dump_json())
+        state = save_fixture(state)
         endpoint = "/api/autonomy/job"
         with patch("shader_deep.web.jobs._launch", return_value=ArchivedProcess(0)) as launch:
             self.assertEqual(self.post(endpoint + "/run", {"expected_revision": 4})[0], 400)
             state = state.model_copy(update={"autonomous": True})
-            path.write_text(state.model_dump_json())
+            state = save_fixture(state)
             self.assertTrue(job.snapshot()["workflow"]["autonomy_can_continue"])
             self.assertEqual(self.post(endpoint + "/run", {"expected_revision": 3})[0], 400)
             launch.assert_not_called()

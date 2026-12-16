@@ -50,18 +50,27 @@ class PlanningGenerationTests(GenerationFixture):
         self.addCleanup(renderer.stop)
 
     def test_whole_scene_and_both_gap_sources_reach_requests_and_selected_result(self) -> None:
+        package = read_planning_package(self.report)
+        default = package.select("S1")
+        alternative = package.select("S1", alternative_index=0)
+        self.assertNotEqual(default.composition, alternative.composition)
+
         def respond(request: dict[str, object]) -> dict[str, object]:
             if len(self.requests) == 1:
                 shutil.rmtree(self.report)
             return self.render_then_finish(request)
 
         self.response = respond
-        outcome = run_generation_from_planning(self.report, sketch_id="S1", alternative_index=0, options=self.execution)
+        with patch.dict("os.environ", {"SHADER_DEEP_TEMPLATE_REUSE_PILOT": "1"}):
+            outcome = run_generation_from_planning(self.report, sketch_id="S1", alternative_index=0, options=self.execution)
         self.assertEqual(outcome.stop_reason, "completed")
         self.assertIsNotNone(outcome.selected_candidate)
         for request in self.requests:
+            self.assertIn("落实共享、独立或部分共享的画法", self.assert_input_rules(request, "planning_scheme"))
             payload = task_payloads(request)[0]
             scheme = payload["planning_scheme"]
+            self.assertEqual(scheme["content_sha256"], package.content_sha256)
+            self.assertEqual(scheme["selected"]["composition"], alternative.composition)
             self.assertEqual(len(scheme["observations"]["elements"]), 2)
             self.assertEqual(len(scheme["observations"]["relations"]), 2)
             self.assertEqual(scheme["selected"]["choices"]["R9"], ["M1", "M2"])
@@ -77,7 +86,7 @@ class PlanningGenerationTests(GenerationFixture):
 
     def test_system_prompt_matches_planning_input_with_or_without_memory(self) -> None:
         for memory in (False, True):
-            with self.subTest(visual_memory=memory):
+            with self.subTest(visual_memory=memory), patch.dict("os.environ", {"SHADER_DEEP_TEMPLATE_REUSE_PILOT": "0"}):
                 self.requests.clear()
                 options = replace(self.execution, visual_memory=memory)
                 outcome = run_generation_from_planning(self.report, sketch_id="S1", options=options)
@@ -85,6 +94,7 @@ class PlanningGenerationTests(GenerationFixture):
                 self.assertGreaterEqual(len(self.requests), 2)
                 for request in self.requests:
                     prompt = self.assert_input_rules(request, "planning_scheme")
+                    self.assertNotIn("落实共享、独立或部分共享的画法", prompt)
                     self.assertEqual("read_materials" in prompt, memory)
                 self.assertIn("planning_scheme", task_payloads(self.requests[0])[0])
 
@@ -232,8 +242,9 @@ class PlanningGenerationTests(GenerationFixture):
         self.assertEqual((metadata["sketch_id"], metadata["alternative_index"]), ("S1", 0))
 
     def test_scoped_edit_keeps_baseline_and_requires_one_observed_target(self) -> None:
-        options = replace(self.execution, scoped_refinements=True, max_model_calls=8)
+        options = replace(self.options, scoped_refinements=True, max_model_calls=8)
         prepared = _prepare_planning_generation(self.report, "S1", alternative_index=0, options=options)
+        self.enterContext(patch.object(ThreadBoundRenderer, "render", return_value=prepared.inputs.reference_bytes))
         source = "void mainImage(out vec4 c, in vec2 p) { c = vec4(0.25); }"
         region = PixelRegion(left=0, top=0, right=4, bottom=4)
         with RenderSession(prepared.state, "G1", options, self.root, run_dir=prepared.run_dir, inputs=prepared.inputs) as session:

@@ -27,6 +27,7 @@ from shader_deep.web.server import LocalServer
 from shader_deep.workflows.optimization_workflow import WorkflowCandidate, WorkflowState
 from tests.unit_tests.fixtures._planning_fixture import planning_report
 from tests.unit_tests.fixtures._review_fixture import review_request
+from tests.unit_tests.fixtures.workflow_snapshot import save_fixture
 from tests.unit_tests.test_web import png_bytes
 
 if TYPE_CHECKING:
@@ -118,7 +119,14 @@ class WebHTTPTests(TestCase):
             page.locator("#gate-submit").click()
         self.assertEqual(
             tuned.value.post_data_json,
-            {"action": "reroute", "route": "numeric_tuning", "reason": "检查半径", "expected_revision": 8, "candidate_id": "current"},
+            {
+                "action": "reroute",
+                "route": "numeric_tuning",
+                "reason": "检查半径",
+                "run_id": "run-A",
+                "expected_revision": 8,
+                "candidate_id": "current",
+            },
         )
 
     def assert_explicit_numeric_reroute(self, page: Page) -> None:
@@ -137,6 +145,7 @@ class WebHTTPTests(TestCase):
                 "action": "reroute",
                 "route": "numeric_tuning",
                 "reason": "检查外置参数",
+                "run_id": "run-A",
                 "expected_revision": 9,
                 "candidate_id": "current",
                 "parameter_names": ["uRed", "uRadius"],
@@ -158,7 +167,7 @@ class WebHTTPTests(TestCase):
         page.locator("#gate-reason").clear()
         with page.expect_request("**/api/advance/archived") as rollback:
             page.locator("#gate-submit").click()
-        self.assertEqual(rollback.value.post_data_json, {"action": "rollback", "candidate_id": "best", "expected_revision": 9})
+        self.assertEqual(rollback.value.post_data_json, {"action": "rollback", "candidate_id": "best", "run_id": "run-A", "expected_revision": 9})
 
     def assert_preview_sources(self, page: Page, *sources: str) -> None:
         page.wait_for_function(
@@ -203,7 +212,8 @@ class WebHTTPTests(TestCase):
         with page.expect_request("**/api/advance/archived") as accepted:
             page.locator("#gate-submit").click()
         self.assertEqual(
-            accepted.value.post_data_json, {"action": "accept", "candidate_id": "current", "reason": "接受当前差异", "expected_revision": 7}
+            accepted.value.post_data_json,
+            {"action": "accept", "candidate_id": "current", "reason": "接受当前差异", "run_id": "run-A", "expected_revision": 7},
         )
 
     def test_gate_uses_archived_pair_while_another_image_is_staged(self) -> None:
@@ -299,7 +309,7 @@ class WebHTTPTests(TestCase):
             page.locator("#gate-action").select_option("revise")
             with page.expect_request("**/api/advance/archived") as revised:
                 page.locator("#gate-submit").click()
-            self.assertEqual(revised.value.post_data_json, {"action": "revise", "expected_revision": 7, "candidate_id": "current"})
+            self.assertEqual(revised.value.post_data_json, {"action": "revise", "run_id": "run-A", "expected_revision": 7, "candidate_id": "current"})
             self.assert_numeric_reroute(page, state, diagnosis)
 
             current["render_record_path"] = "parameters.json"
@@ -342,7 +352,7 @@ class WebHTTPTests(TestCase):
             expect(page.locator("#gate-action")).to_have_value("retry_review")
             with page.expect_request("**/api/advance/fixed") as retry:
                 page.locator("#gate-submit").click()
-            self.assertEqual(retry.value.post_data_json, {"action": "retry_review", "candidate_id": "C1", "expected_revision": 4})
+            self.assertEqual(retry.value.post_data_json, {"action": "retry_review", "candidate_id": "C1", "run_id": "fixed", "expected_revision": 4})
 
             current.update(review_path="review", verdict="needs_revision", diagnosis_path="card.json")
             workflow["acceptance"] = {"candidate_id": "C1", "effect": "deliver_scene", "reason_required": True}
@@ -357,7 +367,8 @@ class WebHTTPTests(TestCase):
             with page.expect_request("**/api/advance/fixed") as revise:
                 page.locator("#gate-submit").click()
             self.assertEqual(
-                revise.value.post_data_json, {"action": "revise", "candidate_id": "C1", "expected_revision": 5, "disputed_ids": ["F2", "R1"]}
+                revise.value.post_data_json,
+                {"action": "revise", "candidate_id": "C1", "run_id": "fixed", "expected_revision": 5, "disputed_ids": ["F2", "R1"]},
             )
             workflow.pop("acceptance")
             workflow["allowed_actions"] = ["archive", "reroute"]
@@ -416,7 +427,8 @@ class WebHTTPTests(TestCase):
         with page.expect_request("**/api/advance/fixed") as reroute:
             page.locator("#gate-submit").click()
         self.assertEqual(
-            reroute.value.post_data_json, {"action": "reroute", "route": "planning_limit", "reason": "更换本轮路线", "expected_revision": 6}
+            reroute.value.post_data_json,
+            {"action": "reroute", "route": "planning_limit", "reason": "更换本轮路线", "run_id": "fixed", "expected_revision": 6},
         )
 
     def publish_gate_a(self) -> WorkflowState:
@@ -443,7 +455,7 @@ class WebHTTPTests(TestCase):
             criteria_path="draft.json",
             remaining_model_calls=10,
         )
-        (run / "workflow.json").write_text(state.model_dump_json(), encoding="utf-8")
+        state = save_fixture(state)
         self.server.jobs.items["start"] = Job("start", root, Submission(mode="workflow", prompt=state.request), ArchivedProcess(0))
         return state
 
@@ -468,7 +480,7 @@ class WebHTTPTests(TestCase):
             events.append({"event": "state", "phase": phase, "revision": revision})
         run = Path(state.directory)
         (run / "workflow-trace.jsonl").write_text("".join(json.dumps(event) + "\n" for event in events), encoding="utf-8")
-        (run / "workflow.json").write_text(state.model_dump_json(), encoding="utf-8")
+        state = save_fixture(state)
 
     def test_gate_a_submits_two_regions_and_compares_without_accidentally_selecting_a_probe(self) -> None:
         region = {"target_region": {"left": 0, "top": 0, "right": 4, "bottom": 4}}
@@ -488,12 +500,14 @@ class WebHTTPTests(TestCase):
                 page.locator(f"#{field}").fill(json.dumps(region))
             with page.expect_request("**/api/advance/start") as local:
                 page.locator("#gate-submit").click()
+            self.assertEqual((local.value.post_data_json["run_id"], local.value.post_data_json["expected_revision"]), ("run-A", state.revision))
             self.assertEqual(local.value.post_data_json["probes"], [{**region, "probe_id": i} for i in range(2)])
             page.locator("#gate-action").select_option("compare_plans")
             page.locator("#gate-rival").select_option(index=1)
             with page.expect_request("**/api/advance/start") as comparison:
                 page.locator("#gate-submit").click()
             payload = comparison.value.post_data_json
+            self.assertEqual((payload["run_id"], payload["expected_revision"]), ("run-A", state.revision))
             self.assertEqual(payload["comparison_plan"], {"sketch_id": "S1", "alternative_index": 0})
             self.assertNotIn("probe_id", payload)
 
@@ -502,21 +516,23 @@ class WebHTTPTests(TestCase):
             page.locator("#gate-reason").fill("补充边缘核对")
             with page.expect_request("**/api/advance/start") as redraft:
                 page.locator("#gate-submit").click()
-            self.assertEqual(redraft.value.post_data_json, {"action": "retry_criteria", "reason": "补充边缘核对", "expected_revision": 4})
+            self.assertEqual(
+                redraft.value.post_data_json, {"action": "retry_criteria", "run_id": "run-A", "reason": "补充边缘核对", "expected_revision": 4}
+            )
 
             self.publish_criteria_failure(state, blocked=False)
             expect(page.locator("#gate-action")).to_have_value("retry_criteria")
             expect(page.locator("#gate-reason-field")).to_be_hidden()
             with page.expect_request("**/api/advance/start") as retry:
                 page.locator("#gate-submit").click()
-            self.assertEqual(retry.value.post_data_json, {"action": "retry_criteria", "expected_revision": 5})
+            self.assertEqual(retry.value.post_data_json, {"action": "retry_criteria", "run_id": "run-A", "expected_revision": 5})
 
             self.publish_criteria_failure(state, blocked=True)
             expect(page.locator("#gate-title")).to_have_text("标准草拟受阻")
             expect(page.locator("#gate-reason-field")).to_be_hidden()
             with page.expect_request("**/api/advance/start") as retry:
                 page.locator("#gate-submit").click()
-            self.assertEqual(retry.value.post_data_json, {"action": "retry_criteria", "expected_revision": 6})
+            self.assertEqual(retry.value.post_data_json, {"action": "retry_criteria", "run_id": "run-A", "expected_revision": 6})
 
     def test_workflow_budget_and_time_are_submitted_only_when_set(self) -> None:
         with sync_playwright() as playwright, playwright.chromium.launch(channel="chromium", headless=True, chromium_sandbox=True) as browser:
@@ -590,14 +606,16 @@ class WebHTTPTests(TestCase):
         self.assertNotIn("criteria", json.loads(data)[0]["workflow"])
 
         invalid_text = "不要在错误响应回显这段内容"
-        decision = {"action": "generate_scene", "expected_revision": 1, "sketch_id": "S1", "criteria": {"target": [invalid_text]}}
+        decision = {"action": "generate_scene", "run_id": run.name, "expected_revision": 1, "sketch_id": "S1", "criteria": {"target": [invalid_text]}}
         with patch("shader_deep.web.jobs._launch") as launch:
             status, data = self.request("POST", "/api/advance/workflow", json.dumps(decision).encode(), self.headers())
             self.assertEqual(status, 400)
             message = json.loads(data)["error"]
             self.assertIn("criteria.target", message)
             self.assertNotIn(invalid_text, message)
-            status, data = self.request("POST", "/api/advance/workflow", b'{"action":"archive","expected_revision":1}', self.headers())
+            status, data = self.request(
+                "POST", "/api/advance/workflow", b'{"action":"archive","run_id":"run-A","expected_revision":1}', self.headers()
+            )
             self.assertEqual(status, 400)
             self.assertIn("无法校验", json.loads(data)["error"])
             launch.assert_not_called()
@@ -645,7 +663,7 @@ class WebHTTPTests(TestCase):
             frozen_criteria_path=candidate.scene_criteria_path,
             frozen_criteria_sha256=candidate.scene_criteria_sha256,
         )
-        (run / "workflow.json").write_text(state.model_dump_json())
+        save_fixture(state)
         (run / "params.json").write_text('{"parameter_specs":[{"name":"uRed"}]}')
         (root / "stderr.log").touch()
         request = Submission(mode="workflow", prompt="画圆")
@@ -654,7 +672,15 @@ class WebHTTPTests(TestCase):
         status, data = self.request("GET", "/api/jobs")
         self.assertEqual(status, 200)
         self.assertEqual(json.loads(data)[0]["workflow"]["parameter_names"], ["uRed"])
-        decision = {"action": "reroute", "route": "numeric_tuning", "expected_revision": 9, "reason": "检查红色", "parameter_names": ["uRed"]}
+        decision = {
+            "action": "reroute",
+            "route": "numeric_tuning",
+            "candidate_id": "C1",
+            "run_id": "run-A",
+            "expected_revision": 9,
+            "reason": "检查红色",
+            "parameter_names": ["uRed"],
+        }
         with patch("shader_deep.web.jobs._launch", return_value=stopped) as launch:
             status, _ = self.request("POST", "/api/advance/workflow", json.dumps(decision).encode(), self.headers())
         self.assertEqual(status, 202)

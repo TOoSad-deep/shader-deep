@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Annotated, Literal
 
 from pydantic import Field, field_validator
 
+from shader_deep.domain.local_probe import ProbeReuseScope  # noqa: TC001  # Pydantic 运行时解析持久规划约束.
 from shader_deep.domain.scene_planning import PlanningModel
 from shader_deep.infrastructure.storage.observation_package import (
     OBSERVATION_FILES,
@@ -39,6 +40,7 @@ class GenerationConstraints(PlanningModel):
     passes: Literal[1] = 1
     uniforms: tuple[Literal["iResolution"], Literal["iTime"]] = ("iResolution", "iTime")
     external_textures: Literal[False] = False
+    probe_reuse_scope: ProbeReuseScope | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @field_validator("time", mode="before")
     @classmethod
@@ -83,6 +85,11 @@ class CapturedPlanningSource:
     def observation_manifest(self) -> ObservationManifest:
         """返回同一固定观察的元数据."""
         return self.observation.manifest
+
+    @property
+    def probe_reuse_scope(self) -> ProbeReuseScope | None:
+        """读取规划中冻结的范围, 或继承原观察包的范围."""
+        return self.constraints.probe_reuse_scope or self.observation_manifest.probe_reuse_scope
 
     @property
     def observations(self) -> SceneObservations:
@@ -162,6 +169,7 @@ def capture_planning_source(
     *,
     generation_options: GenerationOptions | PlanningRenderOverrides | None = None,
     expected_observation_sha256: str | None = None,
+    probe_reuse_scope: ProbeReuseScope | None = None,
 ) -> CapturedPlanningSource:
     """校验一次观察文件并将同一批材料固定到规划运行.
 
@@ -171,6 +179,7 @@ def capture_planning_source(
         request: 本次整图规划要求.
         generation_options: 完整生成配置或单项渲染覆盖. 默认继承原图宽高与零时刻.
         expected_observation_sha256: 工作流此前已固定的观察内容身份.
+        probe_reuse_scope: 规划要求的局部复用范围, 已由原观察固定时无需重复写入.
 
     Returns:
         后续请求与发布共用的固定输入.
@@ -184,6 +193,8 @@ def capture_planning_source(
     observation.require_content(expected_observation_sha256)
     size = reference_size(observation.reference_bytes)
     constraints = _constraints(generation_options, size)
+    if probe_reuse_scope is not None and observation.manifest.probe_reuse_scope is None:
+        constraints = constraints.model_copy(update={"probe_reuse_scope": probe_reuse_scope})
     inputs = run_dir / "inputs"
     destination = inputs / "observation"
     inputs.mkdir(parents=True)

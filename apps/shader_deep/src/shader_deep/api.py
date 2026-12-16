@@ -39,6 +39,7 @@ from shader_deep.workflows.optimization_workflow import (
     run_autonomy,
     start_exploration,
     start_workflow,
+    workflow_decision_receipt,
 )
 from shader_deep.workflows.options import AnalysisOptions
 from shader_deep.workflows.outcomes import AnalysisOutcome
@@ -111,4 +112,5 @@ __all__ = [
     "select_generation_comparison",
     "start_exploration",
     "start_workflow",
+    "workflow_decision_receipt",
 ]

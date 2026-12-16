@@ -8,7 +8,7 @@ import re
 from dataclasses import dataclass
 from math import isfinite
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Annotated, Self
+from typing import TYPE_CHECKING, Annotated, Literal, Self
 
 from pydantic import Field, model_validator
 
@@ -24,6 +24,9 @@ if TYPE_CHECKING:
     from shader_deep.domain.scene_planning import EffectivePlanningSketch
     from shader_deep.domain.shader_parameters import UniformValue
 
+ProbeReuseScope = Literal["selected_plan"]
+CompositionVersion = Literal["proxy_v2", "solid_v2"]
+COMPOSITION_VERSIONS: Mapping[str, CompositionVersion] = MappingProxyType({"proxy_context": "proxy_v2", "isolated_solid": "solid_v2"})
 ColorChannel = Annotated[float, Field(strict=True, ge=0, le=1)]
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 _PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
@@ -86,7 +89,13 @@ def probe_observation_dependencies(observations: SceneObservations, target_ids: 
 
 
 def probe_dependency_digest(
-    observations: SceneObservations, sketch: EffectivePlanningSketch, target_ids: tuple[str, ...], *, reference_sha256: str, request: str
+    observations: SceneObservations,
+    sketch: EffectivePlanningSketch,
+    target_ids: tuple[str, ...],
+    *,
+    reference_sha256: str,
+    request: str,
+    probe_reuse_scope: ProbeReuseScope | None = None,
 ) -> str:
     """按目标比较跨规划可复用的观察、选择和机制正文, 保留每个目标内部的方法次序."""
     dependencies = probe_observation_dependencies(observations, target_ids)
@@ -101,6 +110,8 @@ def probe_dependency_digest(
         "conditions": sketch.conditions,
         "gaps": [gap.model_dump(mode="json") for gap in (*sketch.gaps, *sketch.observation_gaps) if not gap.refs or dependencies.keys() & gap.refs],
     }
+    if probe_reuse_scope is not None:
+        material["probe_reuse_scope"] = probe_reuse_scope
     encoded = json.dumps(material, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
     return hashlib.sha256(encoded).hexdigest()
 
@@ -114,6 +125,8 @@ class ProbePlanningContext:
     request: str
     observations: SceneObservations
     selected: EffectivePlanningSketch
+    observation_sha256: str | None = None
+    probe_reuse_scope: ProbeReuseScope | None = None
 
     def _matches_selection(self, probe: LocalProbeBinding) -> bool:
         return (
@@ -123,9 +136,45 @@ class ProbePlanningContext:
         )
 
     def _digest(self, probe: LocalProbeBinding) -> str:
-        return probe_dependency_digest(
-            self.observations, self.selected, probe.target_ids, reference_sha256=self.reference_sha256, request=self.request
+        local = probe_dependency_digest(
+            self.observations,
+            self.selected,
+            probe.target_ids,
+            reference_sha256=self.reference_sha256,
+            request=self.request,
+            probe_reuse_scope=self.probe_reuse_scope,
         )
+
+        if probe.composition_version is None:
+            return local
+        if probe.composition_version == "solid_v2":
+            # 每个选择先核对自己的合成摘要, 再比较局部输入. 缺证的来源不能流向后来补证的选择.
+            data = {"version": "solid_v2", "local": local, "solid_rgba": probe.solid_rgba, "features": self._isolated_inputs(probe)}
+        else:
+            data = self._proxy_inputs(probe, local)
+        return hashlib.sha256(json.dumps(data, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()
+
+    def _proxy_inputs(self, probe: LocalProbeBinding, local: str) -> dict[str, object]:
+        # 代理底色可能来自任一层, 因此同时绑定完整观察、实际生效方案与代理取样说明.
+        return {
+            "version": probe.composition_version,
+            "local": local,
+            "observation": self.observation_sha256 or self.observations.model_dump(mode="json"),
+            "selection": self.selected.model_dump(mode="json"),
+            "proxy": probe.proxy_context,
+            # 旧备选无结构化依赖时只能在原包内沿用同一份确认.
+            "legacy_origin": self.planning_sha256 if self.selected.alternative_index is not None and self.selected.dependencies is None else None,
+        }
+
+    def _isolated_inputs(self, probe: LocalProbeBinding) -> dict[str, str] | None:
+        """每个目标 F 都须有独立依据. 元素覆盖全部 F, R 及依赖外部条件的方法不放宽."""
+        if any(method.conditions for method in self.selected.mechanisms if method.id in probe.mechanism_ids):
+            return None
+        targets = {ref for ref in probe_target_refs(self.observations, probe.target_ids) if not ref.startswith("E")}
+        features = self.selected.independent_features
+        if not targets or not targets <= features.keys():
+            return None
+        return {ref: features[ref] for ref in targets}
 
     def matches_origin(self, probe: LocalProbeBinding) -> bool:
         """校验局部试验绑定确实来自当前固定方案和所选方法."""
@@ -133,7 +182,10 @@ class ProbePlanningContext:
             self._matches_selection(probe)
             and set(probe.target_ids) <= self.observations.identities
             and probe.mechanism_ids == probe_mechanism_ids(self.observations, self.selected, probe.target_ids)
-            and (probe.dependency_sha256 is None or probe.dependency_sha256 == self._digest(probe))
+            and (
+                probe.dependency_sha256 is None
+                or (self.probe_reuse_scope == probe.probe_reuse_scope and probe.dependency_sha256 == self._digest(probe))
+            )
         )
 
     def bind_dependencies(self, probe: LocalProbeBinding) -> LocalProbeBinding:
@@ -144,21 +196,28 @@ class ProbePlanningContext:
         if not self.matches_origin(probe):
             msg = "局部试验与原规划选定的方法不匹配"
             raise ValueError(msg)
-        return probe.model_copy(update={"dependency_sha256": self._digest(probe)})
+        return probe.model_copy(update={"dependency_sha256": self._digest(probe), "probe_reuse_scope": self.probe_reuse_scope})
+
+    def _requires_same_selection(self, probe: LocalProbeBinding) -> bool:
+        # 试点和整图补丁使用原方案. 旧指纹未记录合成上下文, 不能跨选择.
+        if self.probe_reuse_scope or probe.probe_reuse_scope or probe.context_mode == "scene_baseline_patch":
+            return True
+        if probe.context_mode == "proxy_context":
+            return probe.composition_version != "proxy_v2"
+        return probe.composition_version != "solid_v2" or self._isolated_inputs(probe) is None
 
     def can_reuse(self, probe: LocalProbeBinding, frame: tuple[int, int, float], *, legacy_origin: ProbePlanningContext | None = None) -> bool:
         """判断局部预览在当前帧与方案下是否仍能支持整图实现."""
         if frame != (probe.width, probe.height, probe.time) or not set(probe.target_ids) <= self.observations.identities:
             return False
-        if probe.context_mode == "scene_baseline_patch" and not self._matches_selection(probe):
-            # 被评审的是完整旧场景, 其余对象和组合次序也是试验条件.
-            return False
+        if probe.dependency_sha256 is None:
+            if not self._matches_selection(probe):
+                return False
+            return self.matches_origin(legacy_origin.bind_dependencies(probe) if legacy_origin is not None else probe)
+        if self._requires_same_selection(probe):
+            return self.matches_origin(probe)
         if set(probe.mechanism_ids) != set(probe_mechanism_ids(self.observations, self.selected, probe.target_ids)):
             return False
-        if probe.dependency_sha256 is None:
-            if legacy_origin is None:
-                return False
-            probe = legacy_origin.bind_dependencies(probe)
         return probe.dependency_sha256 == self._digest(probe)
 
 
@@ -166,7 +225,9 @@ class LocalProbeBinding(RiskProbe):
     """独立试验所需的来源、像素坐标、冻结标准与三种上下文之一."""
 
     planning_sha256: Digest
+    composition_version: CompositionVersion | None = Field(default=None, exclude_if=lambda value: value is None)
     dependency_sha256: Digest | None = Field(default=None, exclude_if=lambda value: value is None)
+    probe_reuse_scope: ProbeReuseScope | None = Field(default=None, exclude_if=lambda value: value is None)
     sketch_id: SketchId
     alternative_index: Annotated[int, Field(strict=True, ge=0)] | None = None
     mechanism_ids: MechanismIds
@@ -198,6 +259,9 @@ class LocalProbeBinding(RiskProbe):
         return self
 
     def _validate_mode(self) -> None:
+        if self.composition_version is not None and self.composition_version != COMPOSITION_VERSIONS.get(self.context_mode):
+            msg = "局部依赖指纹版本与试验上下文不匹配"
+            raise ValueError(msg)
         supplied = frozenset(name for name in ("solid_rgba", "proxy_context", "baseline_glsl", "patch_source") if getattr(self, name) is not None)
         expected = {
             "isolated_solid": {"solid_rgba"},

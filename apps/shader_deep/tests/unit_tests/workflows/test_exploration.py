@@ -19,6 +19,7 @@ from shader_deep.api import (
     advance_workflow,
     classify_exploration,
     read_exploration,
+    read_workflow,
     start_exploration,
 )
 from shader_deep.domain.review_items import CheckAnswer, CheckFinding, summarize_checks
@@ -42,6 +43,8 @@ from tests.unit_tests.agents.test_generation_memory import _image_url, _preview,
 from tests.unit_tests.fixtures._generation_fixture import GenerationFixture, task_payloads
 from tests.unit_tests.fixtures._planning_fixture import planning_report
 from tests.unit_tests.fixtures._review_fixture import review_request
+from tests.unit_tests.fixtures.gate_decision import approved
+from tests.unit_tests.fixtures.workflow_snapshot import save_fixture
 
 if TYPE_CHECKING:
     from shader_deep.infrastructure.storage.review_package import ReviewPackage
@@ -110,8 +113,8 @@ class ExplorationTests(GenerationFixture):
             candidates=(candidate,),
         )
         write_snapshot(self.source / "criteria.json", criteria.model_dump(mode="json"))
-        write_snapshot(self.source / "workflow.json", state.model_dump(mode="json"))
-        return advance_workflow(self.source, GateBDecision(action="accept"))
+        state = save_fixture(state)
+        return advance_workflow(self.source, approved(state, GateBDecision(action="accept")))
 
     @staticmethod
     def _criteria(requirements: str) -> BoundReviewCriteria:
@@ -202,7 +205,7 @@ class ExplorationTests(GenerationFixture):
         self.assertEqual(result.phase, "gate_b", result.reason)
         child = Path(result.directory)
         self.assertIsNotNone(result.current_candidate)
-        done = advance_workflow(child, GateBDecision(action="accept", expected_revision=result.revision))
+        done = advance_workflow(child, approved(result, GateBDecision(action="accept", expected_revision=result.revision)))
         self.assertEqual(done.phase, "completed")
         return child, done.current_candidate.id
 
@@ -311,9 +314,9 @@ class ExplorationTests(GenerationFixture):
         choice = GateBDecision(action="reroute", route="evidence_gap", reason="复核另一时刻", time=2.5, expected_revision=started.revision)
         with patch("shader_deep.workflows.numeric_revision.WebGL2Renderer") as renderer:
             renderer.return_value.__enter__.return_value.render.return_value = _preview("orange")
-            recaptured = advance_workflow(child, choice)
+            recaptured = advance_workflow(child, approved(started, choice))
         self.assertEqual(recaptured.current_candidate.time, 2.5)
-        completed = advance_workflow(child, GateBDecision(action="accept", expected_revision=recaptured.revision))
+        completed = advance_workflow(child, approved(recaptured, GateBDecision(action="accept", expected_revision=recaptured.revision)))
         decision = ExplorationClassification(
             relationship="different_implementation", expected_candidate_id=completed.current_candidate.id, reason="试将另一个时刻归为另一种画法"
         )
@@ -385,14 +388,16 @@ class ExplorationTests(GenerationFixture):
         self.assertEqual([row["action"] for row in trace if row["event"] == "autonomy_command"], ["revise"])
         self.assertEqual(len(_Renderer.calls), 2)
         with self.assertRaisesRegex(ValueError, "必须填写人工采用理由"):
-            advance_workflow(child, GateBDecision(action="accept", expected_revision=result.revision))
-        final = advance_workflow(child, GateBDecision(action="accept", expected_revision=result.revision, reason="接受轻微轮廓差异"))
+            advance_workflow(child, approved(result, GateBDecision(action="accept", expected_revision=result.revision)))
+        final = advance_workflow(
+            child, approved(result, GateBDecision(action="accept", expected_revision=result.revision, reason="接受轻微轮廓差异"))
+        )
         self.assertEqual(final.phase, "completed")
         self.assertEqual(self._artifacts(self.source), self.original)
 
     def test_older_requests_and_captures_default_to_manual_without_inheriting_parent_policies(self) -> None:
         source = self.source_state.model_copy(update={"strict_adoption": True, "autonomous": True})
-        write_snapshot(self.source / "workflow.json", source.model_dump(mode="json"))
+        save_fixture(source)
         original = self._artifacts(self.source)
         payload = self._request("legacy-policies").model_dump_json(exclude={"strict_adoption", "autonomous"})
         request = ExplorationRequest.model_validate_json(payload)
@@ -414,6 +419,20 @@ class ExplorationTests(GenerationFixture):
         with self.assertRaisesRegex(ValueError, "uniforms.json"):
             start_exploration(self.source, self._request("tampered"))
         self.assertFalse(self.requests)
+
+    def test_new_exploration_checks_the_parent_receipt_before_copying_the_delivery(self) -> None:
+        middle, _ = self._complete("middle")
+        candidate = read_workflow(middle).current_candidate
+        receipt = middle / candidate.run_path / f"receipt-{candidate.selected_receipt_sha256}.json"
+        payload = json.loads(receipt.read_bytes())
+        payload["generation"]["reference_sha256"] = "0" * 64
+        write_snapshot(receipt, payload)
+        original = self._artifacts(middle)
+        calls = len(self.requests), len(_Renderer.calls)
+        with self.assertRaisesRegex(ValueError, "回执与来源封存不一致"):
+            start_exploration(middle, self._request("third-generation"))
+        self.assertEqual((len(self.requests), len(_Renderer.calls)), calls)
+        self.assertEqual(self._artifacts(middle), original)
 
     def test_legacy_delivery_newline_normalization_keeps_verified_render_parameters(self) -> None:
         self.source = self.source.with_name("run-legacy")

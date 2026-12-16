@@ -19,16 +19,18 @@ from PIL import Image, UnidentifiedImageError
 from pydantic import Field, JsonValue
 
 from shader_deep.domain.review_actions import ReviewActionSummary, summarize_review_actions
-from shader_deep.domain.review_assessment import ReviewAssessment, summarize_assessment
+from shader_deep.domain.review_assessment import ReviewAssessment, member_assessments, summarize_assessment
 from shader_deep.domain.review_coverage import validate_coverage
 from shader_deep.domain.review_items import CheckAnswer, summarize_checks, validate_check_revisions
 from shader_deep.domain.visual_review import (
     BoundReviewCriteria,
     EvidenceGap,
+    FrozenReferenceFact,
     PixelRegion,
     ReviewEvidence,
     ReviewModel,
     ReviewRequest,
+    ReviewSample,
     ReviewSubmission,
     ReviewVerdict,
     bind_review_criteria,
@@ -41,10 +43,17 @@ from shader_deep.imaging.png16 import BIT_DEPTH, decode_png16
 from shader_deep.imaging.png_chunks import expand_low_depth_gray, is_low_depth_gray, png_chunks, png_color_chunks
 from shader_deep.imaging.png_crop import crop_png
 from shader_deep.imaging.review_comparison import review_difference_window
-from shader_deep.imaging.review_evidence import classify_review_gaps, inherit_workflow_samples, label_review_png, measure_review_evidence
+from shader_deep.imaging.review_evidence import (
+    classify_review_gaps,
+    inherit_workflow_samples,
+    label_review_png,
+    measure_review_evidence,
+    reference_statistics,
+)
 from shader_deep.infrastructure.storage.package_bytes import content_sha256, parse_json
 
 if TYPE_CHECKING:
+    from shader_deep.domain.review_assessment import MemberAssessment
     from shader_deep.domain.visual_review import CoverageEvidence, ReviewSource
     from shader_deep.imaging.review_evidence import WorkflowEvidence
 
@@ -138,6 +147,21 @@ class CapturedReviewSource:
         focus = review_difference_window(contents["reference.png"], contents["rendered.png"], origin=origin)
         return (*images, (focus[0], _url(focus[1]))) if focus else images
 
+    @cached_property
+    def model_evidence(self) -> dict[str, JsonValue]:
+        """记录固定双图、图外角色栏、实际误差窗、测量及上下文, 不混入候选身份."""
+        views: list[JsonValue] = [
+            {"label": label, "png_sha256": hashlib.sha256(base64.b64decode(url.split(",", 1)[1], validate=True)).hexdigest()}
+            for label, url in self.model_images
+        ]
+        measured = self.evidence.model_dump(mode="json") if self.evidence is not None else None
+        return {
+            "version": 1,
+            "criteria_sha256": self.criteria.criteria_sha256,
+            "images": views,
+            "measurements_sha256": hashlib.sha256(_json_bytes(measured)).hexdigest(),
+        }
+
 
 @dataclass(frozen=True, kw_only=True)
 class ReviewPackage:
@@ -147,6 +171,19 @@ class ReviewPackage:
     manifest: ReviewManifest
     source: CapturedReviewSource
     report: ReviewReport
+
+    @property
+    def member_assessments(self) -> dict[str, MemberAssessment]:
+        """从正式评审中提取按成员要求对齐的全部 V2 判断, 保留旧版整组项."""
+        return member_assessments(self.source.criteria, self.report.submission, self.report.check_answers)
+
+    @property
+    def evidence_sha256(self) -> str | None:
+        """只对有成功请求且能复核的观察材料判等, 历史或不可复现的证据返回未知."""
+        receipt = self.report.metadata.get("model_evidence")
+        if not isinstance(receipt, dict) or receipt != self.source.model_evidence:
+            return None
+        return hashlib.sha256(_json_bytes(self.source.model_evidence)).hexdigest()
 
     @property
     def assessment_summary(self) -> ReviewAssessment:
@@ -389,6 +426,8 @@ def _source(directory: Path, contents: dict[str, bytes], *, capturing: bool = Fa
     sizes = (reference_size, rendered_size)
     if request.samples:
         images = (_measurement_input(images[0], reference_size), _measurement_input(images[1], rendered_size))
+    evidence = measure_review_evidence(request, images, sizes, directory)
+    _verify_reference_facts(criteria, evidence, contents["reference.png"])
     return CapturedReviewSource(
         directory=directory,
         criteria=criteria,
@@ -399,7 +438,7 @@ def _source(directory: Path, contents: dict[str, bytes], *, capturing: bool = Fa
         images=_images(contents, request),
         reference_size=reference_size,
         rendered_size=rendered_size,
-        evidence=measure_review_evidence(request, images, sizes, directory),
+        evidence=evidence,
         workflow_criteria=workflow_criteria,
     )
 
@@ -463,11 +502,63 @@ def _rule_material(request: ReviewRequest) -> tuple[str, str]:
     return rule_text, profile_text
 
 
-def freeze_workflow_review(request: ReviewRequest) -> BoundReviewCriteria:
+def _member_windows(criteria: BoundReviewCriteria) -> dict[str, PixelRegion]:
+    coverage = criteria.request.coverage
+    if coverage is None:
+        return {}
+    regions = {(row.dimension, row.check): row.region for row in coverage.required_regions}
+    return {row.stable_key: regions[row.dimension, row.check] for row in criteria.checks if row.member_id and (row.dimension, row.check) in regions}
+
+
+def _freeze_reference_facts(criteria: BoundReviewCriteria, reference: bytes) -> ReviewRequest:
+    request = criteria.request
+    windows = _member_windows(criteria)
+    samples = tuple(item for item in request.samples if item.reference_fact is None)
+    if not windows:
+        return request.model_copy(update={"samples": samples})
+    size = review_png_size(reference)
+    canvas = PixelRegion(left=0, top=0, right=size[0], bottom=size[1])
+    coverage = request.coverage
+    if coverage is None or canvas != coverage.reference_window or canvas != coverage.rendered_window:
+        msg = "冻结成员统计需要同原点完整画布"
+        raise ValueError(msg)
+    digest = hashlib.sha256(reference).hexdigest()
+    stats = reference_statistics(_measurement_input(reference, size), tuple(windows.values()))
+    facts = tuple(
+        ReviewSample(
+            label=f"成员定位 {key}",
+            reference_region=region,
+            rendered_region=region,
+            reference_fact=FrozenReferenceFact(image_sha256=digest, member_key=key, statistics=stats[region]),
+        )
+        for key, region in windows.items()
+    )
+    return request.model_copy(update={"samples": (*samples, *facts)})
+
+
+def _verify_reference_facts(criteria: BoundReviewCriteria, evidence: ReviewEvidence | None, reference: bytes) -> None:
+    if evidence is None or not any(item.reference_fact for item in criteria.request.samples):
+        return
+    digest = hashlib.sha256(reference).hexdigest()
+    windows = _member_windows(criteria)
+    for sample, actual in zip(criteria.request.samples, evidence.samples, strict=True):
+        fact = sample.reference_fact
+        if fact is not None and (
+            fact.image_sha256 != digest
+            or fact.statistics != actual.reference
+            or windows.get(fact.member_key) != sample.reference_region
+            or sample.reference_region != sample.rendered_region
+        ):
+            msg = f"成员 {fact.member_key} 的冻结参考统计与原图或检查窗口不符"
+            raise ValueError(msg)
+
+
+def freeze_workflow_review(request: ReviewRequest, *, reference_png: bytes | None = None) -> BoundReviewCriteria:
     """在浏览候选前冻结门禁 A 审定的 V2 检查标准.
 
     Args:
         request: 人在门禁 A 选定的范围、上游引用和必查标准.
+        reference_png: 新工作流在完整画布上审批的原图, 用于冻结独立成员窗口的区域统计.
 
     Returns:
         与 V2 规则和本轮模板绑定的固定标准.
@@ -478,6 +569,10 @@ def freeze_workflow_review(request: ReviewRequest) -> BoundReviewCriteria:
     prepared = request.model_copy(update={"protocol": "visual_review_v2"})
     criteria = bind_review_criteria(prepared, *_rule_material(prepared))
     _check_workflow_criteria(criteria)
+    if reference_png is not None and prepared.scope == "scene":
+        enriched = _freeze_reference_facts(criteria, reference_png)
+        if enriched != prepared:
+            return bind_review_criteria(enriched, *_rule_material(enriched))
     return criteria
 
 

@@ -21,7 +21,7 @@ from shader_deep.infrastructure.llm.client import model_configuration_status
 from shader_deep.web.bench import Bench
 from shader_deep.web.canvas import CanvasRuns
 from shader_deep.web.jobs import ANALYSIS_PERSPECTIVES_MIGRATION, Jobs, Submission
-from shader_deep.workflows.optimization_workflow.query import candidate_assessment
+from shader_deep.workflows.optimization_workflow.query import candidate_assessment, preview_protection
 
 ASSETS = Path(__file__).parent / "assets"
 STATIC_TYPES = {".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8"}
@@ -267,11 +267,11 @@ class Handler(BaseHTTPRequestHandler):
                     self.server.jobs.items[identity].stop()
                 self._json(200, {"ok": True})
             case ["api", "advance", identity]:
-                self.server.jobs.advance(identity, body)
-                self._json(202, {"ok": True})
+                replay = self.server.jobs.advance(identity, body)
+                self._json(200 if replay else 202, {"ok": True, **(replay or {})})
             case ["api", "canvas", *resource]:
                 self._canvas_post(resource, body)
-            case ["api", ("explore" | "autonomy") as service, *resource]:
+            case ["api", ("explore" | "autonomy" | "protection-preview") as service, *resource]:
                 self._workflow_control_post(service, resource, body)
             case ["api", "bench", "batches"]:
                 self._json(201, self.server.bench.start(body))
@@ -301,6 +301,13 @@ class Handler(BaseHTTPRequestHandler):
 
     def _workflow_control_post(self, service: str, resource: list[str], body: bytes) -> None:
         match service, resource:
+            case "protection-preview", [identity]:
+                with self.server.jobs.lock:
+                    state = self.server.jobs.items[identity].workflow_state()
+                if not state or len(body) > 256 * 1024:
+                    msg = "工作流状态无效或门禁决定过大"
+                    raise ValueError(msg)
+                self._json(200, preview_protection(state, body))
             case "explore", [identity]:
                 job = self.server.jobs.explore(identity, ExplorationRequest.model_validate_json(body))
                 self._json(201, {"id": job.identity})

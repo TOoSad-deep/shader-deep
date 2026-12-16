@@ -18,6 +18,7 @@ from langchain.agents.middleware import AgentMiddleware, AgentState, hook_config
 from langchain_core.messages import AIMessage, ToolMessage
 from typing_extensions import override
 
+from shader_deep.infrastructure.llm.evidence import trace_tool
 from shader_deep.infrastructure.storage.json_draft import DraftError
 
 if TYPE_CHECKING:
@@ -52,6 +53,7 @@ class DraftToolSession(Protocol):
     """共享运行辅助依赖的会话动作, 领域接受由具体角色实现."""
 
     request_revision: str | None
+    model_calls: int
 
     @property
     def directory(self) -> Path:
@@ -303,13 +305,15 @@ class DraftToolGuard(AgentMiddleware[AgentState[object], None]):
     def wrap_tool_call(self, request: ToolCallRequest, handler: Callable[[ToolCallRequest], ToolMessage | Command]) -> ToolMessage | Command:
         """按模型给出的顺序执行同批工具, 各操作仍独立校验."""
         if request.tool_call["name"] not in self.allowed_tools:
-            return self._execute(request, handler)
+            with trace_tool(self.session.directory, self.session.model_calls, dict(request.tool_call)) as record:
+                return record(self._execute(request, handler))
         batch, index = self._ordered_batch(request)
         if index:
             batch.sync[index - 1].wait()
         try:
-            self._begin_tool(batch)
-            return self._execute(request, handler)
+            with trace_tool(self.session.directory, self.session.model_calls, dict(request.tool_call)) as record:
+                self._begin_tool(batch)
+                return record(self._execute(request, handler))
         except BaseException:
             batch.failed = True
             raise
@@ -322,13 +326,15 @@ class DraftToolGuard(AgentMiddleware[AgentState[object], None]):
     ) -> ToolMessage | Command:
         """异步路径按同一顺序等待, 不阻塞事件循环."""
         if request.tool_call["name"] not in self.allowed_tools:
-            return await self._aexecute(request, handler)
+            with trace_tool(self.session.directory, self.session.model_calls, dict(request.tool_call)) as record:
+                return record(await self._aexecute(request, handler))
         batch, index = self._ordered_batch(request)
         if index:
             await batch.asynchronous[index - 1].wait()
         try:
-            self._begin_tool(batch)
-            return await self._aexecute(request, handler)
+            with trace_tool(self.session.directory, self.session.model_calls, dict(request.tool_call)) as record:
+                self._begin_tool(batch)
+                return record(await self._aexecute(request, handler))
         except BaseException:
             batch.failed = True
             raise

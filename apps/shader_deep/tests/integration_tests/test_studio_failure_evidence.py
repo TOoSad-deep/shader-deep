@@ -11,9 +11,20 @@ from unittest import TestCase
 
 from playwright.sync_api import expect, sync_playwright
 
+from shader_deep.domain.review_items import CheckAnswer, summarize_checks
+from shader_deep.domain.visual_review import ReviewSource
+from shader_deep.imaging.review_evidence import WorkflowEvidence
+from shader_deep.infrastructure.storage.review_package import (
+    capture_workflow_review_source,
+    freeze_workflow_review,
+    read_review_package,
+    write_review_package,
+)
 from shader_deep.web.server import LocalServer
 from shader_deep.workflows.optimization_workflow.contracts import WorkflowCandidate, WorkflowState
 from tests.unit_tests.fixtures._planning_fixture import planning_report
+from tests.unit_tests.fixtures.workflow_snapshot import save_fixture
+from tests.unit_tests.workflows.test_upstream_review_criteria import scene_task
 
 
 def _seed(root: Path, name: str, *, failed: bool) -> Path:
@@ -39,7 +50,7 @@ def _seed(root: Path, name: str, *, failed: bool) -> Path:
         reason=budget if failed else None,
         budget_stop=budget if failed else None,
     )
-    (run / "workflow.json").write_text(state.model_dump_json())
+    save_fixture(state)
     events = (
         [
             {"event": "stage_error", "stage": "generation", "revision": 77, "error": budget},
@@ -82,11 +93,19 @@ class StudioFailureEvidenceTests(TestCase):
         self.page.locator("#gate-route").select_option("observation_error")
         self.page.locator("#gate-reason").fill("核对观察的局部颜色")
 
-    def test_budget_gate_actions_follow_the_active_plan_and_comparison(self) -> None:
-        path = self.waiting / "workflow.json"
-        prior = WorkflowState.model_validate_json(path.read_bytes())
+    def _reviewed(self, prior: WorkflowState) -> WorkflowCandidate:
         digest = prior.reference_sha256
-        candidate = WorkflowCandidate(
+        bound = freeze_workflow_review(scene_task().model_copy(update={"requirements": prior.request}))
+        image = self.waiting / "reference.png"
+        source = capture_workflow_review_source(
+            image, image, self.waiting / "assessment-input", bound, WorkflowEvidence(), source=ReviewSource(candidate_id="C1")
+        )
+        answers = tuple(CheckAnswer(check_id=row.check_id, rationale="核对冻结区域一致") for row in source.criteria.checks)
+        result = summarize_checks(source.criteria, source.coverage, answers, summary="固定图一致")
+        review = read_review_package(write_review_package(self.waiting / "review", source, result, check_answers=answers))
+        code = b"void mainImage(out vec4 c, in vec2 p){c=vec4(0.0);}"
+        (self.waiting / "source.glsl").write_bytes(code)
+        return WorkflowCandidate(
             id="C1",
             native_id="C1",
             task_id="T1",
@@ -96,17 +115,22 @@ class StudioFailureEvidenceTests(TestCase):
             observation_path="observations",
             planning_path="plan-v1",
             scene_criteria_path="criteria.json",
-            scene_criteria_sha256=digest,
-            criteria_sha256=digest,
+            scene_criteria_sha256=bound.criteria_sha256,
+            criteria_sha256=bound.criteria_sha256,
             run_path="generation",
             code_path="source.glsl",
             preview_path="reference.png",
-            code_sha256=digest,
+            code_sha256=hashlib.sha256(code).hexdigest(),
             preview_sha256=digest,
             review_path="review",
-            review_sha256=digest,
+            review_sha256=review.content_sha256,
             verdict="no_major_issue_observed",
         )
+
+    def test_budget_gate_actions_follow_the_active_plan_and_comparison(self) -> None:
+        path = self.waiting / "workflow.json"
+        prior = WorkflowState.model_validate_json(path.read_bytes())
+        candidate = self._reviewed(prior)
         reviewed = prior.model_copy(
             update={
                 "remaining_model_calls": 0,
@@ -115,25 +139,31 @@ class StudioFailureEvidenceTests(TestCase):
                 "planning_path": candidate.planning_path,
                 "sketch_id": candidate.sketch_id,
                 "frozen_criteria_path": candidate.scene_criteria_path,
-                "frozen_criteria_sha256": digest,
+                "frozen_criteria_sha256": candidate.scene_criteria_sha256,
             }
         )
         compared = reviewed.model_copy(update={"phase": "gate_a", "comparison_candidate_ids": (candidate.id,), "comparison_path": "comparison.json"})
+        missing = candidate.model_copy(update={"review_path": "missing-report"})
         cases = (
             (reviewed, "review_only_gate", True, ["accept", "archive"]),
+            (reviewed.model_copy(update={"current_candidate": missing, "candidates": (missing,)}), "review_only_gate", True, ["archive"]),
             (reviewed.model_copy(update={"planning_path": "plan-v2"}), "review_only_gate", False, ["archive"]),
             (compared, "comparison_only_gate", True, ["select_comparison", "archive"]),
             (compared.model_copy(update={"comparison_path": None}), "comparison_only_gate", False, ["archive"]),
         )
-        for state, flag, limited, actions in cases:
+        for index, (state, flag, limited, actions) in enumerate(cases):
             with self.subTest(gate=flag, limited=limited):
-                path.write_text(state.model_dump_json())
+                save_fixture(state.model_copy(update={"revision": prior.revision + index + 1}))
                 jobs = self.page.request.get(self.origin + "/api/jobs").json()
                 job = next(item for item in jobs if item["id"] == "web-dispute")
                 self.assertIs(job["workflow"][flag], limited)
                 if self.page.url == "about:blank":
                     self.page.goto(self.origin + "/?run=web-dispute")
-                menu = self.page.locator("#gate-action option")
+                menu = self.page.locator("#gate-action option:enabled")
+                if state.current_candidate == missing:
+                    disabled = self.page.locator('#gate-action option[value="accept"]')
+                    expect(disabled).to_be_disabled()
+                    expect(disabled).to_contain_text(job["workflow"]["unavailable_actions"]["accept"])
                 expect(menu).to_have_count(len(actions))
                 self.assertEqual(menu.evaluate_all("items => items.map(item => item.value)"), actions)
                 self.assertEqual(job["workflow"]["allowed_actions"], sorted(actions))
@@ -141,6 +171,10 @@ class StudioFailureEvidenceTests(TestCase):
                     response = self.page.request.get(self.origin + "/api/jobs/web-dispute/candidates/C1/assessment")
                     self.assertTrue(response.ok, response.text())
                     evidence = response.json()
+                    if "accept" in actions:
+                        self.assertEqual(evidence["status"], "all_checks_match")
+                        expect(self.page.locator("#gate-assessment")).to_contain_text("冻结检查项全部匹配")
+                        continue
                     self.assertEqual(evidence["status"], "unknown")
                     self.assertEqual(evidence["samples"], [])
                     assessment = self.page.locator("#gate-assessment")

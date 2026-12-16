@@ -42,6 +42,13 @@
 .live-studio .exploration-form [role="status"] {color: var(--red);}
 .live-studio #gate-budget {font: 11px/1.5 var(--mono); white-space: normal;}
 .live-studio #gate-comparison img {max-width: 100%; max-height: 200px; object-fit: contain;}
+.live-studio #gate-pair {display: grid; gap: 6px; min-width: 0;}
+.live-studio .revision-choices {display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 6px;}
+.live-studio .revision-choices button {display: grid; gap: 4px; padding: 5px; color: var(--ink-2); background: var(--well); border: 1px solid var(--line); border-radius: 6px; cursor: pointer; font-size: 12px;}
+.live-studio .revision-choices img {width: 100%; height: 80px; object-fit: contain;}
+.live-studio .revision-choices [aria-pressed="true"] {color: var(--violet); border-color: var(--violet);}
+.live-studio #gate-pair summary, .live-studio #gate-request-field summary {cursor: pointer; font-size: 12px;}
+.live-studio #gate-pair pre {max-height: 240px; overflow: auto; white-space: pre-wrap; font: 12px/1.5 var(--mono);}
 .live-studio #gate-diagnosis {white-space: pre-wrap; font: 12px/1.5 var(--mono);}
 .live-studio #gate-submit {background: var(--violet); color: #14121b; border-radius: 6px; padding: 8px; font-weight: 650;}
 #studio-handoffs {display: flex; flex-wrap: wrap; gap: 5px;}

@@ -1,0 +1,38 @@
+{
+  "scope": "round3/A/review-fixes",
+  "independent_signoff": false,
+  "versions": {
+    "source": "c465a5f8aa82164ed65aa7acc509b15499c05293b4a66e10f982138c4d73d159",
+    "evaluator": "05ebe72cad99e5e4d4f6c5d869705f4c42f095353a6f032c58f54068292cb327",
+    "dependencies": "f6bdfb84522b241dcc6f92c9e9dab4e158751161134c8437ca2647d7cb475f9f"
+  },
+  "new_paid_model_runs": 0,
+  "checks": {
+    "unit": 1036,
+    "integration": 109,
+    "focused_unit_subset": 121,
+    "wheel": "Wheel checks: OK (resources, import isolation, public API, 6 console scripts, 8 CLI modules, workflow archive)"
+  },
+  "tests_sha256": {
+    "tests/unit_tests/workflows/test_upstream_recovery.py": "44c1d7c6554c2e3fa9c2060d2f99f829652e393352e645d2a82beae7181bef48",
+    "tests/unit_tests/workflows/test_exploration_interruptions.py": "e172bea4608f1a260caed18e0ae6e6b5bbf88fae07addb40691e2c0d344ba65a",
+    "tests/unit_tests/workflows/test_interrupted_restore.py": "40c634e68797396440d32f3c1359e1869220368a892c0f8241d4cd954fc7e6ac",
+    "tests/unit_tests/workflows/test_generation_handoff.py": "fb2d415e2a13ab3b0d804d69c075ddcba4c7682a135d027bd6897462a61d0cd3",
+    "tests/unit_tests/agents/test_generation_capture.py": "dc375161571676255ae979c4398a6b91eb94bf67c96473fc76737388c1a8bd72",
+    "tests/unit_tests/workflows/test_gate_authority.py": "96ef74daedd87c86dab8b437be6d0f35a23c612e314a6d96103c9319afc38812",
+    "tests/unit_tests/infrastructure/test_model_evidence.py": "87fbcca4ebe2c68252b9b7507000b84a78ab749ad02bf80f252cd6396ba4ab8f",
+    "tests/unit_tests/agents/test_revision_inheritance.py": "ec51eb48203093b9ad40849c1eab54939f43773ade2b3c6439d316079cfad73b",
+    "tests/unit_tests/agents/test_generation_memory.py": "cf043e9768f85fbe207b8a1ef54d8e0e2ae7c1915abc9409fea8f17bbfb77cf1",
+    "tests/unit_tests/workflows/test_revision_settlement.py": "4259eaef26e299a85594a0b0a254312be3d40ffc309556a5c3b6740acf587a86",
+    "tests/unit_tests/workflows/test_upstream_review_criteria.py": "83907cbf45fce8f13d25dd80f16dc8d6d02703ec2d4419dbee3b609c9a76288c",
+    "tests/unit_tests/workflows/test_lock_coverage.py": "79ba8f399c083970d768c3e5d3aaeb22305d9611ca1904a066a9e3030d9a44ac",
+    "tests/unit_tests/test_round3_evaluation.py": "5871a077b12f2e67ca7d0a191c803a741717c51f1ba028dea6e881c7cbcacf69"
+  },
+  "wheel_sha256": "99d920b0236f69c2603787380808b0d6d5b9ff8c57cf20dbd19b64802928ff52",
+  "sha256": {
+    "check.txt": "5cbdc5ff578994f920f6a123996e598776e9128d3d03f4f5453d8f56d22c208a",
+    "integration.txt": "1b4347c2d45cb7dd6169e59b5f3a2f893951b7e1d53326a49c5da32db0ab3e14",
+    "focused.txt": "7e304335aaa17d6f52b6e5fda2d3e5822d28b986a8bb9fd1cc601e9d5936d07f",
+    "historical.json": "4ca351ecb7d34b338b1bb2d7ebf44c5468f0fbfe82e2c7484044ef7355368f71"
+  }
+}

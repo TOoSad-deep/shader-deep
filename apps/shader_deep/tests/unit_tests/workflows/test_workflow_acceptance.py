@@ -14,8 +14,8 @@ from langsmith import tracing_context
 from PIL import Image
 
 from shader_deep.cli.workflow import _panel
-from shader_deep.domain.local_probe import LocalProbeBinding
 from shader_deep.domain.review_items import CheckAnswer, CheckFinding, summarize_checks
+from shader_deep.domain.scene_planning import RiskProbe
 from shader_deep.domain.visual_review import PixelRegion, ReviewSource
 from shader_deep.imaging.review_evidence import WorkflowEvidence
 from shader_deep.infrastructure.storage.review_package import (
@@ -29,6 +29,9 @@ from shader_deep.web.jobs import ArchivedProcess, Job, Submission
 from shader_deep.workflows.optimization_workflow import GateBDecision, advance_workflow, read_workflow
 from shader_deep.workflows.optimization_workflow.contracts import WorkflowCandidate, WorkflowState
 from tests.unit_tests.fixtures._review_fixture import review_request
+from tests.unit_tests.fixtures.gate_decision import approved
+from tests.unit_tests.fixtures.workflow_snapshot import save_fixture
+from tests.unit_tests.workflows import test_optimization_workflow as fixture
 
 if TYPE_CHECKING:
     from shader_deep.domain.visual_review import BoundReviewCriteria
@@ -109,8 +112,7 @@ class WorkflowAcceptanceTests(TestCase):
             candidates=(candidate,) if candidate is not None else (),
             pending_probe=candidate.probe if candidate is not None else None,
         )
-        (self.root / "workflow.json").write_text(state.model_dump_json(), encoding="utf-8")
-        return state
+        return save_fixture(state)
 
     def test_minor_difference_remains_in_the_formal_report_after_acceptance_without_reason(self) -> None:
         state = self._save_workflow(self.candidate)
@@ -122,7 +124,7 @@ class WorkflowAcceptanceTests(TestCase):
         self.assertEqual([item["severity"] for item in assessment["differences"]], ["minor"])
         review_path = self.root / "formal-review" / "review.json"
         evidence = review_path.read_bytes()
-        completed = advance_workflow(self.root, GateBDecision(action="accept", expected_revision=state.revision))
+        completed = advance_workflow(self.root, approved(state, GateBDecision(action="accept", expected_revision=state.revision)))
         self.assertEqual(completed.phase, "completed")
         self.assertEqual(review_path.read_bytes(), evidence)
         record = json.loads((self.root / "delivery" / "acceptance.json").read_bytes())
@@ -136,9 +138,11 @@ class WorkflowAcceptanceTests(TestCase):
         original = evidence.read_bytes()
         self.assertTrue(_panel(state)["acceptance"]["reason_required"])
         with self.assertRaisesRegex(ValueError, "必须填写人工采用理由"):
-            advance_workflow(self.root, GateBDecision(action="accept", expected_revision=state.revision))
+            advance_workflow(self.root, approved(state, GateBDecision(action="accept", expected_revision=state.revision)))
         self.assertFalse((self.root / "delivery").exists())
-        accepted = advance_workflow(self.root, GateBDecision(action="accept", expected_revision=state.revision, reason="已复核轻微圆弧偏差"))
+        accepted = advance_workflow(
+            self.root, approved(state, GateBDecision(action="accept", expected_revision=state.revision, reason="已复核轻微圆弧偏差"))
+        )
         self.assertEqual(accepted.phase, "completed")
         self.assertEqual(evidence.read_bytes(), original)
         record = json.loads((self.root / "delivery" / "acceptance.json").read_bytes())
@@ -152,7 +156,7 @@ class WorkflowAcceptanceTests(TestCase):
         self.assertNotIn("acceptance", panel)
         self.assertEqual(panel["gate_b_status"], "needs_decision")
         with self.assertRaises(ValueError):
-            advance_workflow(self.root, GateBDecision(action="accept", expected_revision=state.revision, reason="已人工确认"))
+            advance_workflow(self.root, approved(state, GateBDecision(action="accept", expected_revision=state.revision, reason="已人工确认")))
         self.assertFalse((self.root / "delivery").exists())
 
     def test_workbench_and_benchmark_refresh_gate_b_when_only_evidence_changes(self) -> None:
@@ -196,7 +200,7 @@ class WorkflowAcceptanceTests(TestCase):
                 self.assertNotIn("acceptance", panel)
                 self.assertEqual(panel["visual_assessment"]["status"], "unknown")
                 with self.assertRaisesRegex(ValueError, error):
-                    advance_workflow(self.root, GateBDecision(action="accept", reason="人工确认"))
+                    advance_workflow(self.root, approved(state, GateBDecision(action="accept", reason="人工确认")))
                 self.assertFalse((self.root / "delivery").exists())
 
     def test_gate_b_status_describes_the_current_available_step(self) -> None:
@@ -210,7 +214,11 @@ class WorkflowAcceptanceTests(TestCase):
         state = self._save_workflow(self.candidate.model_copy(update={"regressions": ("shape-check",)}))
         self.assertEqual(_panel(state)["acceptance"], {"candidate_id": self.candidate.id, "effect": "deliver_scene", "reason_required": True})
         command = {
-            "operation": {"action": "advance", "run_id": self.root.name, "decision": {"action": "accept", "expected_revision": state.revision}}
+            "operation": {
+                "action": "advance",
+                "run_id": self.root.name,
+                "decision": {"action": "accept", "expected_revision": state.revision, "run_id": self.root.name, "candidate_id": self.candidate.id},
+            }
         }
         with patch("shader_deep.studio._ROOT", self.studio), tracing_context(enabled=False):
             with self.assertRaisesRegex(ValueError, "written reason"):
@@ -221,25 +229,28 @@ class WorkflowAcceptanceTests(TestCase):
         self.assertEqual(result["workflow"]["reason"], "接受此处回归")
 
     def test_failed_or_regressed_local_probe_cannot_be_promoted_with_a_reason(self) -> None:
-        probe = LocalProbeBinding(
-            target_ids=("F1",),
-            reason="测试圆弧",
-            context_mode="isolated_solid",
-            planning_sha256=self.candidate.scene_criteria_sha256,
-            sketch_id="S1",
-            mechanism_ids=("M1",),
-            width=8,
-            height=8,
+        # 用真实试画的局部评审与规划绑定, 避免用整图报告冒充局部晋升依据.
+        workflow = fixture.OptimizationWorkflowTests()
+        self.addCleanup(workflow.doCleanups)
+        workflow.setUp()
+        ready = workflow.generate_one()
+        root = Path(ready.directory)
+        choice = GateBDecision(
+            action="reroute",
+            reason="复核局部色场",
+            route="code_structure",
             target_region=PixelRegion(left=0, top=0, right=8, bottom=8),
-            criteria=_criteria(scope="local", target_kind="feature"),
-            solid_rgba=(0.0, 0.0, 0.0, 1.0),
+            probe_override=RiskProbe(target_ids=("F8",), reason="检验渐变", context_mode="isolated_solid"),
         )
-        local = self.candidate.model_copy(update={"scope": "local", "probe": probe})
-        self.assertEqual(_panel(self._save_workflow(local))["acceptance"]["effect"], "promote_probe")
+        probed = advance_workflow(root, approved(ready, choice))
+        local = probed.current_candidate
+        self.assertEqual(_panel(probed)["acceptance"]["effect"], "promote_probe")
         for updates in ({"verdict": "inconclusive"}, {"regressions": ("shape-check",)}, {"review_sha256": None}):
             with self.subTest(updates=updates):
-                state = self._save_workflow(local.model_copy(update=updates))
+                changed = local.model_copy(update=updates)
+                candidates = tuple(changed if row.id == local.id else row for row in probed.candidates)
+                state = save_fixture(probed.model_copy(update={"current_candidate": changed, "candidates": candidates}))
                 self.assertNotIn("acceptance", _panel(state))
                 with self.assertRaisesRegex(ValueError, "Only a passing, reviewed local candidate can be promoted"):
-                    advance_workflow(self.root, GateBDecision(action="accept", reason="人工确认"))
-                self.assertFalse(read_workflow(self.root).verified_probes)
+                    advance_workflow(root, approved(state, GateBDecision(action="accept", reason="人工确认")))
+                self.assertFalse(read_workflow(root).verified_probes)

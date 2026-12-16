@@ -22,7 +22,9 @@ from shader_deep.workflows.optimization_workflow import (
     project_workflow_acceptance,
     read_workflow_view,
     submit_workflow_decision,
+    workflow_decision_receipt,
 )
+from shader_deep.workflows.optimization_workflow.query import workflow_gate_options
 
 if TYPE_CHECKING:
     from langgraph.graph.state import CompiledStateGraph
@@ -64,11 +66,8 @@ class _StudioInput(ReviewModel):
 class _StudioOutput(ReviewModel):
     run_id: str
     workflow: dict[str, JsonValue]
-
-
-class _Continuation(ReviewModel):
-    run_id: str
-    revision: int
+    gate: dict[str, JsonValue]
+    decision_receipt: dict[str, JsonValue] | None = None
 
 
 class _Submission(ReviewModel):
@@ -81,6 +80,12 @@ class _Submission(ReviewModel):
         return schema.model_validate(self.fields)
 
 
+class _Continuation(ReviewModel):
+    run_id: str
+    revision: int
+    submission: _Submission | None = None
+
+
 class _StepState(ReviewModel):
     continuation: _Continuation | None = None
     submission: _Submission | None = None
@@ -89,6 +94,8 @@ class _StepState(ReviewModel):
 class _StudioState(_StudioInput, _StepState):
     run_id: str | None = None
     workflow: dict[str, JsonValue] | None = None
+    gate: dict[str, JsonValue] | None = None
+    decision_receipt: dict[str, JsonValue] | None = None
 
 
 def _local_entry(directory: Path, name: str) -> Path:
@@ -114,18 +121,28 @@ def _expect(value: object, expected: type[_T]) -> _T:
     return value
 
 
-def _status(state: WorkflowState) -> Command[str]:
+def _status(state: WorkflowState, submission: _Submission | None = None) -> Command[str]:
+    receipt = workflow_decision_receipt(state, submission.decision()) if submission else None
     return Command[str](
-        goto=END, update={"run_id": Path(state.directory).name, "workflow": state.model_dump(mode="json"), "submission": None, "continuation": None}
+        goto=END,
+        update={
+            "run_id": Path(state.directory).name,
+            "workflow": state.model_dump(mode="json"),
+            "gate": workflow_gate_options(state),
+            "decision_receipt": receipt.model_dump(mode="json") if receipt else None,
+            "submission": None,
+            "continuation": None,
+        },
     )
 
 
-def _follow(state: WorkflowState) -> Command[str]:
+def _follow(state: WorkflowState, submission: _Submission | None = None) -> Command[str]:
     stage = state.pending_stage
     if stage is None:
-        return _status(state)
+        return _status(state, submission)
     run_id = Path(state.directory).name
-    return Command[str](goto=stage, update={"run_id": run_id, "continuation": {"run_id": run_id, "revision": state.revision}, "submission": None})
+    continuation = _Continuation(run_id=run_id, revision=state.revision, submission=submission)
+    return Command[str](goto=stage, update={"run_id": run_id, "continuation": continuation.model_dump(mode="json"), "submission": None})
 
 
 def _entry(state: _StudioInput) -> str:
@@ -160,6 +177,9 @@ def _read_decision(state: _StudioInput) -> Command[str]:
     decision = parse_workflow_decision(current, operation.decision, require_revision=True)
     gate = "gate_b" if isinstance(decision, GateBDecision) else "gate_a"
     submission = _Submission(run_id=operation.run_id, gate=gate, fields=decision.model_dump(mode="json", exclude_unset=True))
+    # 重放仅展示已登记的决定, 不能把其他提交的待执行节点挂到本次图上.
+    if current.pending_stage and workflow_decision_receipt(current, decision) is not None:
+        return _status(current, submission)
     return Command[str](
         goto=gate,
         update={"submission": submission.model_dump(mode="json", exclude_unset=True), "continuation": None},
@@ -170,7 +190,7 @@ def _stage(state: _StepState, name: WorkflowStage) -> Command[str]:
     continuation = _expect(state.continuation, _Continuation)
     result = advance_workflow_stage(_run_dir(continuation.run_id), name, expected_revision=continuation.revision)
     # 门禁结算后若其他调用方先提交, 该待执行节点属于对方的图.
-    return _status(result) if name in {"gate_a", "gate_b"} else _follow(result)
+    return _status(result, continuation.submission) if name in {"gate_a", "gate_b"} else _follow(result, continuation.submission)
 
 
 def _decide_a(state: _StepState) -> Command[str]:
@@ -182,6 +202,7 @@ def _decide_a(state: _StepState) -> Command[str]:
             "archive": "archive_run",
             "compare_plans": "compare_plans",
             "select_comparison": "select_comparison",
+            "restore_protected": "restore_protected",
             "retry_criteria": "retry_criteria",
             "replan": "replan_or_reobserve",
             "revise_observation": "replan_or_reobserve",
@@ -204,6 +225,7 @@ def _decide_b(state: _StepState) -> Command[str]:
         goto={
             "archive": "archive_run",
             "retry_review": "retry_review",
+            "keep_baseline": "keep_baseline",
             "retry_diagnosis": "retry_diagnosis",
             "revise": "revise_candidate",
             "reroute": "revise_candidate",
@@ -214,11 +236,20 @@ def _decide_b(state: _StepState) -> Command[str]:
 
 def _apply_decision(state: _StepState) -> Command[str]:
     submission = _expect(state.submission, _Submission)
-    return _follow(submit_workflow_decision(_run_dir(submission.run_id), submission.decision()))
+    return _follow(submit_workflow_decision(_run_dir(submission.run_id), submission.decision()), submission)
 
 
-_GATE_A_ACTIONS = ("archive_run", "compare_plans", "select_comparison", "retry_criteria", "replan_or_reobserve")
-_GATE_B_ACTIONS = ("archive_run", "retry_review", "retry_diagnosis", "revise_candidate", "rollback", "promote_probe", "deliver_shader")
+_GATE_A_ACTIONS = ("restore_protected", "archive_run", "compare_plans", "select_comparison", "retry_criteria", "replan_or_reobserve")
+_GATE_B_ACTIONS = (
+    "archive_run",
+    "retry_review",
+    "keep_baseline",
+    "retry_diagnosis",
+    "revise_candidate",
+    "rollback",
+    "promote_probe",
+    "deliver_shader",
+)
 
 
 def _build_graph() -> CompiledStateGraph[_StudioState, None, _StudioInput, _StudioOutput]:
@@ -227,7 +258,7 @@ def _build_graph() -> CompiledStateGraph[_StudioState, None, _StudioInput, _Stud
     )
     builder.add_node("prepare_reference", _start, destinations=("observe_reference",))
     builder.add_node("inspect_run", _inspect, destinations=(END,))
-    builder.add_node("read_gate_decision", _read_decision, destinations=("gate_a", "gate_b"))
+    builder.add_node("read_gate_decision", _read_decision, destinations=("gate_a", "gate_b", END))
     builder.add_conditional_edges(START, _entry, ["prepare_reference", "inspect_run", "read_gate_decision"])
     stages: tuple[tuple[WorkflowStage, tuple[str, ...]], ...] = (
         ("observe_reference", ("plan_scene", END)),

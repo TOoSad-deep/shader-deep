@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Literal, Protocol
 
 from shader_deep.domain.shader_parameters import bake_uniforms, resolve_uniforms
@@ -86,6 +86,8 @@ class OptimizationResult:
     baseline_render: bytes
     best_render: bytes | None
     turning_points: tuple[TurningPoint, ...] = ()
+    start_scores: tuple[float, float | None] | None = field(default=None, kw_only=True)
+    end_scores: tuple[float, float | None] | None = field(default=None, kw_only=True)
 
 
 def _vector(value: UniformValue) -> tuple[float, ...]:
@@ -175,7 +177,8 @@ def _run(session: _Session, objective: _Objective, parameters: _Parameters, budg
         return session.read_regions(values, objective.boxes)
 
     with display_samples(objective, read(baseline)) as initial:
-        start = objective.error(initial)
+        start, roi, anchor = objective.scores(initial)
+        scores = {parameters.origin: (roi, anchor)}
         if start < _MIN_GAIN:
             return OptimizationResult(
                 status="baseline_satisfied",
@@ -186,6 +189,8 @@ def _run(session: _Session, objective: _Objective, parameters: _Parameters, budg
                 evaluations=1,
                 boundary_parameters=parameters.at_boundary(parameters.origin),
                 rejected_trials=0,
+                start_scores=scores[parameters.origin],
+                end_scores=scores[parameters.origin],
                 baseline_render=session.render(baseline),
                 best_render=None,
             )
@@ -198,7 +203,9 @@ def _run(session: _Session, objective: _Objective, parameters: _Parameters, budg
                 if objective.regresses(initial, candidate):
                     rejected += 1
                     return math.inf
-                return objective.error(candidate)
+                total, roi, anchor = objective.scores(candidate)
+                scores[point] = roi, anchor
+                return total
 
         search = _minimize(score, parameters.origin, budget)
     improved = start - search.error >= _MIN_GAIN
@@ -214,6 +221,8 @@ def _run(session: _Session, objective: _Objective, parameters: _Parameters, budg
         rejected_trials=rejected,
         baseline_render=session.render(baseline),
         best_render=session.render(best) if improved else None,
+        start_scores=scores[parameters.origin],
+        end_scores=scores[search.best if improved else parameters.origin],
         turning_points=_turning_points(session, parameters, search.cache, search.best, start) if improved else (),
     )
 

@@ -18,6 +18,7 @@ from shader_deep.web.bench import Bench
 from shader_deep.web.jobs import ArchivedProcess, Job, Jobs, Submission
 from shader_deep.web.server import Handler
 from shader_deep.workflows.optimization_workflow import WorkflowState
+from tests.unit_tests.fixtures.workflow_snapshot import save_fixture
 from tests.unit_tests.infrastructure.test_benchmark_dataset import _build_temp_dataset
 
 if TYPE_CHECKING:
@@ -306,10 +307,13 @@ class WebBenchTests(unittest.TestCase):
             remaining_model_calls=4,
             revision=4,
         )
-        cases = (("no_candidate", state.model_dump_json()), ("read_only", '{"phase":"gate_b","revision":5}'))
+        cases = (("no_candidate", None), ("read_only", '{"phase":"gate_b","revision":5}'))
         for expected, payload in cases:
             with self.subTest(expected=expected):
-                snapshot.write_text(payload, encoding="utf-8")
+                if payload is None:
+                    save_fixture(state)
+                else:
+                    snapshot.write_text(payload, encoding="utf-8")
                 workbench = job.snapshot()["workflow"]
                 row = self.bench.batches()[0]["items"][0]
                 self.assertEqual((row["status"], row["gate_b_status"]), ("gate_b", expected))

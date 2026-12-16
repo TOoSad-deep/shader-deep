@@ -17,6 +17,7 @@ from shader_deep.agents.review.context import review_input, review_message
 from shader_deep.agents.review.middleware import ReviewGuard
 from shader_deep.domain.review_items import CheckAnswer, RevisionNumber  # noqa: TC001  # 工具 schema 在运行时解析单项回答和版本.
 from shader_deep.domain.visual_review import ReviewSubmission, Text  # noqa: TC001  # 工具 schema 在运行时解析类型.
+from shader_deep.infrastructure.llm.evidence import model_evidence
 from shader_deep.infrastructure.llm.openrouter import is_openrouter
 from shader_deep.infrastructure.llm.options import ResolvedModelOptions, reasoning_effort
 from shader_deep.infrastructure.llm.transport import _retryable, configure_analysis_model, validate_analysis_message
@@ -81,6 +82,7 @@ class FixedReviewInput(AgentMiddleware[AgentState[object], None]):
 
     def __init__(self, session: ReviewSession, allowed_tools: frozenset[str], *, transport_guard: bool) -> None:
         """绑定固定材料与响应原文校验开关."""
+        self._attempts: dict[int, int] = {}
         self.session, self.allowed_tools, self.transport_guard = session, allowed_tools, transport_guard
 
     def _prepare(self, request: ModelRequest) -> ModelRequest:
@@ -92,19 +94,30 @@ class FixedReviewInput(AgentMiddleware[AgentState[object], None]):
         return request.override(messages=[*request.messages, review_message(self.session)], tools=tools, model_settings=settings)
 
     def _validate(self, response: ModelResponse) -> ModelResponse:
-        if not self.transport_guard:
-            return response
-        return replace(
-            response, result=[validate_analysis_message(item, stage="Review") if isinstance(item, AIMessage) else item for item in response.result]
-        )
+        if self.transport_guard:
+            response = replace(
+                response,
+                result=[validate_analysis_message(item, stage="Review") if isinstance(item, AIMessage) else item for item in response.result],
+            )
+        if self.session.source.workflow_criteria is not None:
+            self.session.record_runtime({"model_evidence": self.session.source.model_evidence})
+        return response
 
     def wrap_model_call(self, request: ModelRequest, handler: Callable[[ModelRequest], ModelResponse]) -> ModelResponse:
         """同步请求采用同一固定双图与工具白名单."""
-        return self._validate(handler(self._prepare(request)))
+        prepared = self._prepare(request)
+        with model_evidence(self.session.directory, "review", self.session.model_calls, prepared, self._attempts) as evidence:
+            response = handler(prepared)
+            evidence.complete(response)
+        return self._validate(response)
 
     async def awrap_model_call(self, request: ModelRequest, handler: Callable[[ModelRequest], Awaitable[ModelResponse]]) -> ModelResponse:
         """异步请求在执行工具之前完成原文校验."""
-        return self._validate(await handler(self._prepare(request)))
+        prepared = self._prepare(request)
+        with model_evidence(self.session.directory, "review", self.session.model_calls, prepared, self._attempts) as evidence:
+            response = await handler(prepared)
+            evidence.complete(response)
+        return self._validate(response)
 
 
 def _runtime_metadata(model: BaseChatModel, session: ReviewSession) -> dict[str, JsonValue]:

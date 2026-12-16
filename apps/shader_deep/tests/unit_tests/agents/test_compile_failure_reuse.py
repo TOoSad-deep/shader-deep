@@ -233,6 +233,7 @@ class CompileFailureReuseTests(GenerationFixture):
         path = planning_report(self.root / "planning")
         options = replace(self.options, scoped_refinements=True, max_attempts=3)
         run = _prepare_planning_generation(path, "S1", options=options)
+        self.render.side_effect = lambda code, *_args: run.inputs.reference_bytes if code == _FIXED else self.render_code(code)
         region = PixelRegion(left=0, top=0, right=6, bottom=5)
         with RenderSession(run.state, "G1", options, self.root, run_dir=run.run_dir, inputs=run.inputs) as session:
             baseline = json.loads(session.render_shader(_FIXED))["candidate_id"]

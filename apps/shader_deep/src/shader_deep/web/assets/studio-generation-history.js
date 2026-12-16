@@ -26,6 +26,8 @@ window.SDGenerationHistory = function({episodes, initial, files, published, brow
       if (choice?.summary) summary.append(disclosure("选择理由 · 模型自述",node("p",choice.summary)));
       const pending = run.selection_check?.remaining_targets;
       if (pending?.length) summary.append(node("small","待解决目标　" + pending.join("、")));
+    } else if (run.stop_reason === "keep_baseline") {
+      summary.append(node("p","生成角色保留修订起点　"+(run.keep_reason || "未记录原因")));
     } else summary.append(node("p","生成状态　"+(run.stop_reason || run.phase)));
     return summary;
   }
@@ -73,6 +75,30 @@ window.SDGenerationHistory = function({episodes, initial, files, published, brow
   function comparisonText(name, before, after) {
     return name+"　白底 RGB MAE "+before.rgb_mae+" → "+after.rgb_mae+" · Alpha MAE "+before.alpha_mae+" → "+after.alpha_mae;
   }
+  function originalScale(run, evidence) {
+    const group = node("div");
+    const metric = n => Number.isFinite(n) ? n.toFixed(3) : "未测";
+    const roles = [["起点 B", "baseline"], ["父稿 P","parent"], ["试稿 C","candidate"]];
+    const describe = error => "白底 RGB MAE "+metric(error?.white_rgb_mae)+" · Alpha MAE "+metric(error?.alpha_mae);
+    for(const [role, key] of roles) {
+      const id=evidence[key+"_id"], error=evidence[key+"_error"];
+      if (!id) continue;
+      const sample=run.candidate_pixel_comparisons?.[id];
+      group.append(node("p",role+"　"+id+" · "+describe(error)+(sample?" · 缩略 RGB MAE "+sample.white_rgb_mae:"")));
+      for(const [target,value] of Object.entries(error?.targets || {})) group.append(node("small",target+"　"+describe(value)));
+    }
+    for(const [name,delta] of [["本次 P → C",evidence.direct],["整轮 B → C",evidence.cumulative]]) {
+      if(!delta) continue;
+      group.append(node("p",name+" · 目标并集 "+(delta.target_union_changed_pixels ?? "未测")+
+        " · 框外 "+(delta.outside_target_changed_pixels ?? "未测")+" · 变化范围 "+(delta.bbox?.join(", ") || "无")));
+    }
+    if (evidence.target_effects && Object.keys(evidence.target_effects).length) {
+      group.append(node("small","区域变化只说明像素有差异。属性是否改善仍须独立评审。"));
+    }
+    if (run.selection_check?.candidate_id === evidence.candidate_id && run.selection_check.comparison_request != null)
+      group.append(node("p","选稿请求 #"+run.selection_check.comparison_request+" 已提供同轮对照"));
+    return disclosure("原尺寸对照 · 各稿与参考图的差异", group);
+  }
   function attempts(dir, run, plan, official, review, optimizations) {
     const entries=Object.values(run.blackboard?.candidates || {});
     const number = id=>Number(id?.match(/-c(\d+)/)?.[1] || 0);
@@ -98,6 +124,14 @@ window.SDGenerationHistory = function({episodes, initial, files, published, brow
       if (follow) preview({id:c.id, label, file:png, reference, candidateId:candidate?.id, region:patch?.region,
         message:png?"":c.preview_path?"预览文件缺失":"无渲染图"});
       if(c.limitations?.length) details.append(node("p",c.limitations.join(" · ")));
+      const evidence = run.revision_evidence?.[c.id];
+      if (evidence) {
+        details.append(node("p",window.SDGates.changeSummary(evidence)));
+        if (evidence.candidate_error) details.append(originalScale(run,evidence));
+        if (evidence.reason) details.append(node("p",evidence.reason));
+        if (evidence.pending_targets?.length) details.append(node("small","待核实目标　"+evidence.pending_targets.join("、")));
+        details.append(disclosure("本次与整轮变化、锁定区域检查",node("pre",JSON.stringify(evidence,null,2),"live-code")));
+      }
       if(patch) {
         details.append(node("p",`基线 ${badge(patch.baseline_id)} → ${patch.target_ref} · ${patch.mechanisms.join("、")}　${patch.expected_change}`));
         const r=patch.region;
@@ -115,7 +149,10 @@ window.SDGenerationHistory = function({episodes, initial, files, published, brow
       if(png && reference) controls.append(control("与参考图对照",()=>compare(reference,png,"版本 "+badge(c.id),patch?.region)));
       if(code) controls.append(control("查看此版 GLSL",()=>viewFile(code)));
       details.append(controls);
-      if(plan) details.append(mapping(plan,patch?.target_ref || opt?.target_ref,accepted?review:null));
+      if(plan) {
+        const target=run.revision_policy?.targets?.find(item=>item.key===patch?.target_key);
+        details.append(mapping(plan,target?.approved_refs?.[0] || target?.source_ref || patch?.target_ref || opt?.target_ref,accepted?review:null));
+      }
       if(accepted) details.append(node("small","独立评审结论　"+(candidate.verdict || review?.verdict || "已归档")));
     }
     for(const c of entries) {

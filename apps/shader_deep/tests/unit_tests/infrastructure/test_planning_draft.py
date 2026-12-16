@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -10,7 +11,7 @@ from langchain_core.messages import ToolMessage
 
 from shader_deep.agents.draft_runtime import DraftReadTracker
 from shader_deep.domain.scene_observations import SceneObservationSubmission, build_scene_observations
-from shader_deep.domain.scene_planning import ScenePlanningSubmission
+from shader_deep.domain.scene_planning import ScenePlanningSubmission, effective_planning_sketch
 from shader_deep.infrastructure.storage.json_draft import DraftError
 from shader_deep.infrastructure.storage.planning_draft import PlanningDraftStore
 
@@ -65,6 +66,22 @@ class PlanningDraftTests(unittest.TestCase):
             self.store.edit('"M1"', '"M2"', expected_revision=self.store.revision)
         self.assertEqual(caught.exception.path, "/draft/planning.json")
         self.assertNotEqual(self.store.read()[0], current)
+
+    def test_solid_isolation_requires_the_actual_selected_context_and_known_features(self) -> None:
+        receipt = self.store.create(report())
+        default, option = receipt["validation"]["solid_contexts"]
+        self.assertNotEqual(default["context_sha256"], option["context_sha256"])
+        proof = {"context_sha256": default["context_sha256"], "features": {"F1": "只按局部距离构造遮罩"}}
+        original = '"name": "整图圆形"'
+        self.store.edit(original, f'{original}, "solid_isolation": {json.dumps(proof)}', expected_revision=self.store.revision)
+        verified = self.store.report()
+        self.assertEqual(effective_planning_sketch(verified, self.observations, "S1").independent_features, proof["features"])
+        self.assertFalse(effective_planning_sketch(verified, self.observations, "S1", alternative_index=0).independent_features)
+        changed = self.store.edit("在中央应用", "改变取样后应用", expected_revision=self.store.revision)
+        self.assertNotEqual(changed["validation"]["solid_contexts"][0]["context_sha256"], default["context_sha256"])
+        self.assertFalse(effective_planning_sketch(self.store.report(), self.observations, "S1").independent_features)
+        invalid = self.store.edit('"features": {"F1"', '"features": {"F2"', expected_revision=self.store.revision)
+        self.assertEqual(invalid["validation"]["issues"][0]["code"], "invalid_isolated_feature")
 
     def test_same_revision_pages_must_actually_reach_model_and_edits_require_a_new_read(self) -> None:
         self.store.create(report())

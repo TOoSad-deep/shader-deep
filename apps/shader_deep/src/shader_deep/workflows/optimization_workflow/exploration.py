@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Literal
 from shader_deep.agents.generation.options import WORKFLOW_SCENE_ATTEMPTS
 from shader_deep.domain.exploration import ExplorationGroup, ExplorationStatus
 from shader_deep.domain.visual_review import BoundReviewCriteria
+from shader_deep.infrastructure.configuration import template_reuse_pilot_enabled
 from shader_deep.infrastructure.llm.budget import DEFAULT_OUTPUT_BUDGET
 from shader_deep.infrastructure.storage.package_bytes import content_sha256
 from shader_deep.infrastructure.storage.review_package import read_review_package
@@ -109,6 +110,9 @@ def _start_state(directory: Path, capture: ExplorationCapture) -> WorkflowState:
         raise ValueError(msg)
     criteria = BoundReviewCriteria.model_validate_json((directory / SOURCE / "criteria.json").read_bytes())
     return WorkflowState(
+        schema_version="shader_workflow_v2",
+        template_reuse_pilot=template_reuse_pilot_enabled(),
+        runtime_protocol="round3/A/1",
         directory=str(directory),
         phase="gate_b",
         pending_stage=_PENDING,

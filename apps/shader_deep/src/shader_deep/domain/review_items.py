@@ -156,6 +156,8 @@ def bound_checks(criteria: BoundReviewCriteria, coverage: CoverageEvidence | Non
             dimension=item.dimension,
             check=item.check,
             source_ref=item.source_ref,
+            member_id=item.member_id,
+            requirement_id=item.requirement_id,
             unassessed=gaps.get((item.dimension, item.check)),
         )
         for item in criteria.checks

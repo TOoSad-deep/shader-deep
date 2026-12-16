@@ -37,9 +37,10 @@ from shader_deep.workflows.optimization_workflow import (
 )
 from shader_deep.workflows.optimization_workflow.autonomy import _begin
 from shader_deep.workflows.optimization_workflow.stages import _trace
-from shader_deep.workflows.optimization_workflow.storage import _save
 from shader_deep.workflows.outcomes import AnalysisOutcome
 from tests.unit_tests.agents.test_native_planning import PlanningModel, call, observation_package
+from tests.unit_tests.fixtures.gate_decision import approved
+from tests.unit_tests.fixtures.workflow_snapshot import save_fixture as _save
 from tests.unit_tests.infrastructure.test_config import OPENROUTER
 from tests.unit_tests.workflows import test_optimization_workflow as workflow_fixture
 
@@ -67,7 +68,7 @@ class WorkflowProgressionTests(TestCase):
                 def interrupt(*_args: object, output: Path = output, **_kwargs: object) -> None:
                     (directory,) = output.glob("run-*")
                     active = read_workflow(directory)
-                    decision = GateADecision(action="archive", expected_revision=active.revision)
+                    decision = approved(active, GateADecision(action="archive"))
                     for submit in (advance_workflow, submit_workflow_decision):
                         with self.assertRaisesRegex(ValueError, "transition is already in progress"):
                             submit(directory, decision)
@@ -91,7 +92,7 @@ class WorkflowProgressionTests(TestCase):
                     with self.assertRaisesRegex(ValueError, "Workflow stage changed"):
                         advance_workflow_stage(directory, "observe_reference", expected_revision=interrupted.revision)
                 decide = submit_workflow_decision if stepped else advance_workflow
-                archived = decide(directory, GateADecision(action="archive", expected_revision=interrupted.revision))
+                archived = decide(directory, approved(interrupted, GateADecision(action="archive")))
                 self.assertEqual((archived.phase, archived.pending_stage, archived.inflight), ("blocked", None, None))
                 self.assertEqual(archived.remaining_model_calls, interrupted.remaining_model_calls)
 
@@ -115,7 +116,7 @@ class WorkflowProgressionTests(TestCase):
             with self.subTest(revision=revision), self.assertRaisesRegex(ValueError, error):
                 advance_workflow_stage(directory, "observe_reference", expected_revision=revision)
         self.assertEqual(len(fixture.requested_revisions), 1)
-        archived = advance_workflow(directory, GateADecision(action="archive", expected_revision=saved.revision))
+        archived = advance_workflow(directory, approved(saved, GateADecision(action="archive")))
         self.assertEqual((archived.phase, archived.pending_stage, archived.inflight, archived.remaining_model_calls), ("blocked", None, None, 8))
 
     def test_interrupted_synchronous_review_does_not_offer_another_paid_review(self) -> None:
@@ -131,25 +132,31 @@ class WorkflowProgressionTests(TestCase):
                 raise KeyboardInterrupt
 
         with patch("shader_deep.workflows.optimization_workflow.stages._trace", side_effect=interrupt), self.assertRaises(KeyboardInterrupt):
-            advance_workflow(directory, GateADecision(action="generate_scene", sketch_id="S1", expected_revision=initial.revision))
+            advance_workflow(directory, approved(initial, GateADecision(action="generate_scene", sketch_id="S1")))
         saved = read_workflow(directory)
         self.assertEqual(saved.inflight, "review")
         self.assertIsNone(saved.current_candidate.review_path)
         self.assertEqual(workflow_actions(saved), {"archive"})
         self.assertEqual(len(tuple(directory.glob("review/run-*/report"))), 1)
         with self.assertRaisesRegex(ValueError, "Interrupted during review"):
-            advance_workflow(directory, GateBDecision(action="retry_review", expected_revision=saved.revision))
+            advance_workflow(directory, approved(saved, GateBDecision(action="retry_review", expected_revision=saved.revision)))
         self.assertEqual(read_workflow(directory), saved)
         self.assertEqual(len(tuple(directory.glob("review/run-*/report"))), 1)
 
     def test_archiving_waiting_stage_invalidates_checkpoint_without_starting_it(self) -> None:
         state = prepare_workflow(self.reference, "复现参考图", output_dir=self.root / "runs")
         directory = Path(state.directory)
+        view = {"run_id": directory.name, "expected_revision": state.revision}
         with self.assertRaisesRegex(ValueError, "still at observe_reference"):
-            parse_workflow_decision(state, {"action": "replan", "expected_revision": state.revision}, require_revision=True)
+            parse_workflow_decision(state, {"action": "replan", **view}, require_revision=True)
         with self.assertRaisesRegex(ValueError, "expected_revision"):
             parse_workflow_decision(state, {"action": "archive"}, require_revision=True)
-        archived = advance_workflow(directory, parse_workflow_decision(state, b'{"action":"archive"}'))
+        for missing in view:
+            partial = {key: value for key, value in view.items() if key != missing}
+            with self.subTest(missing=missing), self.assertRaisesRegex(ValueError, missing):
+                parse_workflow_decision(state, {"action": "archive", **partial})
+        payload = json.dumps({"action": "archive", **view}).encode()
+        archived = advance_workflow(directory, parse_workflow_decision(state, payload))
         with (
             patch("shader_deep.workflows.optimization_workflow.stages.run_analysis") as observe,
             self.assertRaisesRegex(ValueError, "state changed"),
@@ -192,14 +199,14 @@ class WorkflowProgressionTests(TestCase):
             try:
                 self.assertTrue(waiting.wait(timeout=5))
                 (directory,) = output.glob("run-*")
-                waiting_revision = read_workflow(directory).revision
-                archived = advance_workflow(directory, GateADecision(action="archive", reason="人工归档", expected_revision=waiting_revision))
+                gate = read_workflow(directory)
+                archived = advance_workflow(directory, approved(gate, GateADecision(action="archive", reason="人工归档")))
             finally:
                 resume.set()
             self.assertEqual(starting.result(timeout=5), archived)
         self.assertEqual((archived.phase, archived.reason, archived.autonomy_status), ("blocked", "人工归档", None))
         with self.assertRaisesRegex(ValueError, "state changed"):
-            run_autonomy(directory, expected_revision=waiting_revision)
+            run_autonomy(directory, expected_revision=gate.revision)
 
     def test_studio_final_gate_does_not_execute_pending_stage_owned_by_a_concurrent_submission(self) -> None:
         fixture = workflow_fixture.OptimizationWorkflowTests()
@@ -210,7 +217,7 @@ class WorkflowProgressionTests(TestCase):
         shutil.copyfile(fixture.reference, studio_root / "inputs" / "reference.png")
 
         def submit_while_handing_off(directory: Path, *, expected_revision: int, model: BaseChatModel | None) -> WorkflowState:
-            decision = GateADecision(action="generate_scene", sketch_id="S1", expected_revision=expected_revision)
+            decision = GateADecision(action="generate_scene", sketch_id="S1", run_id=directory.name, expected_revision=expected_revision)
             pending = submit_workflow_decision(directory, decision)
             self.assertEqual(pending.pending_stage, "generate_shader")
             return run_autonomy(directory, expected_revision=expected_revision, model=model)
@@ -254,7 +261,8 @@ class WorkflowProgressionTests(TestCase):
             try:
                 self.assertTrue(handoff.wait(timeout=5))
                 (directory,) = output.glob("run-*")
-                explicit = pool.submit(run_autonomy, directory)
+                waiting = read_workflow(directory)
+                explicit = pool.submit(run_autonomy, directory, expected_revision=waiting.revision)
                 handed_off = starting.result(timeout=5)
                 self.assertEqual(handed_off, read_workflow(directory))
                 with self.assertRaisesRegex(ValueError, "transition is already in progress"):
@@ -276,7 +284,7 @@ class WorkflowProgressionTests(TestCase):
         shutil.copytree(plan, capture)
         identities = {"planning_sha256": None, "observation_sha256": None}
         _save(ready.model_copy(update={**identities, "current_candidate": candidate, "best_candidate": candidate, "candidates": (candidate,)}))
-        restored = advance_workflow(directory, GateBDecision(action="rollback", candidate_id=candidate.id))
+        restored = advance_workflow(directory, approved(ready, GateBDecision(action="rollback", candidate_id=candidate.id)))
         package = read_planning_package(capture)
         verified = {"planning_sha256": package.content_sha256, "observation_sha256": package.source.observation_sha256}
         rebound = candidate.model_copy(update=verified)
@@ -297,10 +305,12 @@ class WorkflowProgressionTests(TestCase):
             patch("shader_deep.workflows.optimization_workflow.entry.run_generation_from_planning", side_effect=fixture.generate) as generate,
             self.assertRaisesRegex(ValueError, "规划包版本已改变"),
         ):
-            advance_workflow(directory, revision)
+            advance_workflow(directory, approved(restored, revision))
         generate.assert_not_called()
         with self.assertRaisesRegex(ValueError, "规划包版本已改变"):
-            advance_workflow(directory, GateBDecision(action="rollback", candidate_id=candidate.id, expected_revision=restored.revision))
+            advance_workflow(
+                directory, approved(restored, GateBDecision(action="rollback", candidate_id=candidate.id, expected_revision=restored.revision))
+            )
         self.assertEqual(read_workflow(directory), restored)
 
     def test_only_real_planning_output_limit_opens_replan(self) -> None:

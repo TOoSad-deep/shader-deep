@@ -13,7 +13,8 @@ from unittest.mock import patch
 import httpx2
 
 from shader_deep.agents.generation.options import GenerationOptions
-from shader_deep.domain.local_probe import LocalProbeBinding, VerifiedSnippet
+from shader_deep.api import run_generation_from_planning
+from shader_deep.domain.local_probe import LocalProbeBinding, VerifiedSnippet, probe_dependency_digest
 from shader_deep.domain.scene_planning import RiskProbe
 from shader_deep.domain.visual_review import (
     DIMENSION_IDS,
@@ -28,6 +29,8 @@ from shader_deep.domain.visual_review import (
 from shader_deep.infrastructure.llm.budget import RequestBudget, TokenBalance, meter_requests
 from shader_deep.infrastructure.storage.generation_planning_inputs import CapturedPlanningInputs, capture_planning_generation_inputs
 from shader_deep.infrastructure.storage.planning_package import read_planning_package, write_planning_package
+from shader_deep.workflows.planning.entry import run_planning
+from shader_deep.workflows.planning.options import PlanningOptions
 from shader_deep.workflows.planning.review_criteria import (
     NoLocalReviewChecksError,
     bind_local_probe,
@@ -35,7 +38,8 @@ from shader_deep.workflows.planning.review_criteria import (
     draft_scene_review_criteria,
 )
 from tests.unit_tests.agents.test_native_analysis import NativeRoutingModel, call
-from tests.unit_tests.fixtures._planning_fixture import planning_report
+from tests.unit_tests.agents.test_native_planning import PlanningModel, call as planning_call
+from tests.unit_tests.fixtures._planning_fixture import planning_report, with_independent_gradient
 from tests.unit_tests.infrastructure.test_config import OPENROUTER
 from tests.unit_tests.infrastructure.test_openrouter_transport import _response
 
@@ -61,6 +65,27 @@ class UpstreamReviewCriteriaTests(unittest.TestCase):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.package = read_planning_package(planning_report(self.root))
         self.target = PixelRegion(left=1, top=1, right=7, bottom=7)
+
+    def test_member_subrequirements_compile_to_separate_frozen_checks(self) -> None:
+        result = {key: {"reason": "此维无适用检查"} for key in DIMENSION_IDS}
+        result["shape"] = {
+            "checks": [
+                {
+                    "check": "圆板直边",
+                    "member_id": "E2",
+                    "source_ref": "F8",
+                    "additional_checks": ["圆板孔位", "圆板孔径"],
+                    "region": self.target.model_dump(),
+                    "tolerance": None,
+                }
+            ]
+        }
+        model = NativeRoutingModel(responses=[call("SceneCriteriaDraft", result)])
+        request = draft_scene_review_criteria(self.package.source.observation_dir, "复现参考图", model=model, member_checks=True)
+        criteria = bind_review_criteria(request, "rules", "profile")
+        self.assertEqual({x.check for x in criteria.checks}, {"圆板直边", "圆板孔位", "圆板孔径"})
+        self.assertEqual(len({x.stable_key for x in criteria.checks}), 3)
+        self.assertEqual([x.region for x in request.coverage.required_regions], [self.target] * 3)
 
     def test_organizer_uses_reference_only_and_rejects_unknown_observations(self) -> None:
         draft = scene_task()
@@ -298,10 +323,18 @@ class UpstreamReviewCriteriaTests(unittest.TestCase):
                 scene, probe, self.package.source.observations, self.target, canvas=PixelRegion(left=0, top=0, right=32, bottom=24)
             )
 
-    def _verified(self) -> VerifiedSnippet:
+    def _verified(self, *, proxy_context: str | None = None) -> VerifiedSnippet:
         scene = bind_review_criteria(scene_task(), "rules", "scene")
-        probe = RiskProbe(target_ids=("F8",), reason="检验渐变", context_mode="isolated_solid")
-        binding = bind_local_probe(self.package, "S1", probe, scene, self.target, solid_rgba=(0.0, 0.0, 0.0, 1.0))
+        probe = RiskProbe(target_ids=("F8",), reason="检验渐变", context_mode="isolated_solid" if proxy_context is None else "proxy_context")
+        binding = bind_local_probe(
+            self.package,
+            "S1",
+            probe,
+            scene,
+            self.target,
+            solid_rgba=(0.0, 0.0, 0.0, 1.0) if proxy_context is None else None,
+            proxy_context=proxy_context,
+        )
         return VerifiedSnippet(
             binding=binding,
             glsl_code="void mainImage(out vec4 c, in vec2 p) { c = vec4(1.0); }",
@@ -311,10 +344,15 @@ class UpstreamReviewCriteriaTests(unittest.TestCase):
             review_report_sha256="a" * 64,
         )
 
-    def _scene(self, directory: Path, snippet: VerifiedSnippet, *, time: float = 1.5) -> CapturedPlanningInputs:
+    def _scene(self, directory: Path, snippet: VerifiedSnippet, *, time: float = 1.5, alternative_index: int | None = None) -> CapturedPlanningInputs:
         run = Path(tempfile.mkdtemp(dir=self.root))
         return capture_planning_generation_inputs(
-            directory, run, "S1", options=GenerationOptions(width=32, height=24, time=time), verified_snippets=(snippet,)
+            directory,
+            run,
+            "S1",
+            alternative_index=alternative_index,
+            options=GenerationOptions(width=32, height=24, time=time),
+            verified_snippets=(snippet,),
         )
 
     def test_public_capture_rejects_foreign_reference_and_wrong_frame(self) -> None:
@@ -327,7 +365,162 @@ class UpstreamReviewCriteriaTests(unittest.TestCase):
         legacy = replace(snippet, binding=snippet.binding.model_copy(update={"dependency_sha256": None}))
         self.assertEqual(self._scene(self.package.directory, legacy).verified_snippets[0].code, snippet.glsl_code)
 
+    def test_pilot_probe_cannot_cross_composition_or_alternative_changes(self) -> None:
+        baseline, baseline_snippet = self.package, self._verified()
+        self.package = read_planning_package(planning_report(self.root / "pilot", probe_reuse_scope="selected_plan"))
+        report = self.package.report
+        sketch = report.sketches[0]
+        changes = (
+            ("order", "先画 [[E7]], 再于其前方画 [[E2]]。沿用原方法计算交叠。"),
+            ("angle", sketch.composition + "将渐变方向顺时针旋转 6°。"),
+        )
+        directories = tuple(
+            write_planning_package(
+                self.root / name,
+                self.package.source,
+                report.model_copy(update={"sketches": (sketch.model_copy(update={"composition": composition}),)}),
+            )
+            for name, composition in changes
+        )
+        for proxy in (None, "分别求值后层渐变及暴露的边缘, 保留前圆颜色"):
+            snippet = self._verified(proxy_context=proxy)
+            for (name, _), directory in zip(changes, directories, strict=True):
+                with self.subTest(proxy=proxy, change=name), self.assertRaisesRegex(ValueError, "目标方法依赖"):
+                    self._scene(directory, snippet)
+            with self.assertRaisesRegex(ValueError, "目标方法依赖"):
+                self._scene(self.package.directory, snippet, alternative_index=0)
+            with self.assertRaisesRegex(ValueError, "目标方法依赖"):
+                self._scene(baseline.directory, snippet)
+            with self.assertRaisesRegex(ValueError, "目标方法依赖"):
+                self._scene(self.package.directory, snippet, time=0.5)
+            data = snippet.binding.model_dump(exclude={"dependency_sha256", "probe_reuse_scope"})
+            legacy = replace(snippet, binding=LocalProbeBinding.model_validate(data))
+            self.assertEqual(self._scene(self.package.directory, legacy).verified_snippets[0].code, snippet.glsl_code)
+            with self.assertRaisesRegex(ValueError, "目标方法依赖"):
+                self._scene(self.package.directory, legacy, alternative_index=0)
+        with self.assertRaisesRegex(ValueError, "目标方法依赖"):
+            self._scene(self.package.directory, baseline_snippet)
+
+    def _confirm_gradient(self) -> None:
+        report = self.package.report
+        sketch = with_independent_gradient(report.sketches[0])
+        path = write_planning_package(self.root / "independent", self.package.source, report.model_copy(update={"sketches": (sketch,)}))
+        self.package = read_planning_package(path)
+
+    def _legacy_probe(self, snippet: VerifiedSnippet) -> VerifiedSnippet:
+        source = self.package.source
+        digest = probe_dependency_digest(
+            source.observations,
+            self.package.select("S1"),
+            snippet.binding.target_ids,
+            reference_sha256=source.observation_manifest.reference.sha256,
+            request=source.request,
+        )
+        return replace(snippet, binding=snippet.binding.model_copy(update={"composition_version": None, "dependency_sha256": digest}))
+
+    def test_proxy_v2_rechecks_layer_order_while_solid_remains_independent(self) -> None:
+        self._confirm_gradient()
+        report = self.package.report
+        sketch = report.sketches[0]
+        reordered = with_independent_gradient(sketch.model_copy(update={"composition": "先画 [[E7]], 再画 [[E2]]。"}))
+        other = write_planning_package(self.root / "reordered", self.package.source, report.model_copy(update={"sketches": (reordered,)}))
+        proxy = self._verified(proxy_context="读取后圆色场")
+        solid = self._verified()
+        self.assertEqual(self._scene(other, solid).verified_snippets[0].code, solid.glsl_code)
+        altered = replace(solid, binding=solid.binding.model_copy(update={"solid_rgba": (1.0, 1.0, 1.0, 1.0)}))
+        with self.assertRaisesRegex(ValueError, "目标方法依赖"):
+            self._scene(other, altered)
+        self.assertEqual(self._scene(self.package.directory, proxy).verified_snippets[0].code, proxy.glsl_code)
+        stale = replace(proxy, binding=proxy.binding.model_copy(update={"proxy_context": "改为读取前圆色场"}))
+        with self.assertRaisesRegex(ValueError, "目标方法依赖"):
+            self._scene(self.package.directory, stale)
+        # v1 只有目标指纹, 不具备组合依据.
+        legacy = self._legacy_probe(proxy)
+        self.assertEqual(self._scene(self.package.directory, legacy).verified_snippets[0].code, legacy.glsl_code)
+        for probe in (legacy, proxy):
+            with self.subTest(version=probe.binding.composition_version), self.assertRaisesRegex(ValueError, "目标方法依赖"):
+                self._scene(other, probe)
+
+    def test_public_entry_rejects_solid_when_composition_or_isolation_inputs_change(self) -> None:
+        self._confirm_gradient()
+        solid = self._verified()
+        report = self.package.report
+        sketch = report.sketches[0]
+        proof = sketch.solid_isolation
+        self.assertIsNotNone(proof)
+        changed = sketch.model_copy(update={"composition": "[[F8]] 每像素读取 [[E7]] 的实际底色, 禁止常量替代。"})
+        changed_inputs = proof.model_copy(update={"features": {"F8": "仅按圆心的固定颜色填充"}})
+        variants = {
+            "stale": changed,
+            "unknown": changed.model_copy(update={"solid_isolation": None}),
+            "different": sketch.model_copy(update={"solid_isolation": changed_inputs}),
+        }
+        options = GenerationOptions(width=32, height=24, time=1.5, output_dir=self.root / "attempts")
+        with patch("shader_deep.workflows.generation_from_planning._run_session") as session:
+            for name, updated in variants.items():
+                path = write_planning_package(self.root / name, self.package.source, report.model_copy(update={"sketches": (updated,)}))
+                with self.subTest(variant=name), self.assertRaisesRegex(ValueError, "目标方法依赖"):
+                    run_generation_from_planning(path, sketch_id="S1", options=options, verified_snippets=(solid,))
+            session.assert_not_called()
+
+    def test_legacy_and_unproven_solid_stay_on_the_original_selection(self) -> None:
+        package = self.package
+        unproven = self._verified()
+        legacy = self._legacy_probe(unproven)
+        no_digest = replace(legacy, binding=legacy.binding.model_copy(update={"dependency_sha256": None}))
+        self._confirm_gradient()
+        for snippet in (unproven, legacy, no_digest):
+            self.assertEqual(self._scene(package.directory, snippet).verified_snippets[0].code, snippet.glsl_code)
+            for directory, index in ((package.directory, 0), (self.package.directory, None)):
+                with self.subTest(version=snippet.binding.composition_version, index=index), self.assertRaisesRegex(ValueError, "目标方法依赖"):
+                    self._scene(directory, snippet, alternative_index=index)
+        self.assertEqual(read_planning_package(package.directory, expected_planning_sha256=package.content_sha256).report, package.report)
+        verified = self._verified()
+        self.assertEqual(self._scene(self.package.directory, verified, alternative_index=0).verified_snippets[0].code, verified.glsl_code)
+        for binding in (self._legacy_probe(verified).binding, verified.binding.model_copy(update={"dependency_sha256": None})):
+            with self.assertRaisesRegex(ValueError, "目标方法依赖"):
+                self._scene(self.package.directory, replace(verified, binding=binding), alternative_index=0)
+
+    def test_public_pilot_planning_persists_scope_when_source_is_old(self) -> None:
+        legacy = self.package
+        old_observation = legacy.source.observation
+        old_constraints = (legacy.directory / "generation_constraints.json").read_bytes()
+        baseline_snippet = self._verified(proxy_context="固定底层颜色")
+        report = legacy.report
+        sketch = report.sketches[0]
+        reordered = sketch.model_copy(update={"composition": "先画 [[E7]], 再画 [[E2]]。现场仍用原方法。"})
+        reports = (report, report.model_copy(update={"sketches": (reordered,)}))
+        packages = []
+        with patch.dict(os.environ, {"SHADER_DEEP_TEMPLATE_REUSE_PILOT": "1"}):
+            for submission in reports:
+                model = PlanningModel(responses=[planning_call("save_planning_draft", {"report": submission.model_dump(mode="json")})])
+                outcome = run_planning(
+                    legacy.source.observation_dir,
+                    legacy.source.request,
+                    options=PlanningOptions(output_dir=self.root / "pilot-runs"),
+                    generation_options=GenerationOptions(width=40, height=30, time=1.5),
+                    model=model,
+                    expected_observation_sha256=old_observation.content_sha256,
+                )
+                self.assertIsNotNone(outcome.report_dir)
+                packages.append(outcome.report_dir)
+        with patch.dict(os.environ, {"SHADER_DEEP_TEMPLATE_REUSE_PILOT": "0"}):
+            first, second = (read_planning_package(path) for path in packages)
+            self.assertEqual((first.source.probe_reuse_scope, second.source.probe_reuse_scope), ("selected_plan", "selected_plan"))
+            self.assertEqual(first.source.observation.files, old_observation.files)
+            self.assertEqual(first.report, legacy.report)
+            self.assertNotEqual(first.content_sha256, legacy.content_sha256)
+            self.package = first
+            snippet = self._verified(proxy_context="固定底层颜色")
+            self.assertEqual(self._scene(first.directory, snippet).verified_snippets[0].code, snippet.glsl_code)
+            for directory, rejected in ((second.directory, snippet), (legacy.directory, snippet), (first.directory, baseline_snippet)):
+                with self.subTest(directory=directory), self.assertRaisesRegex(ValueError, "目标方法依赖"):
+                    self._scene(directory, rejected)
+        self.assertEqual((legacy.directory / "generation_constraints.json").read_bytes(), old_constraints)
+        self.assertIsNone(read_planning_package(legacy.directory, expected_planning_sha256=legacy.content_sha256).source.probe_reuse_scope)
+
     def test_public_capture_reuses_only_unchanged_target_methods(self) -> None:
+        self._confirm_gradient()
         snippet = self._verified()
         report = self.package.report
         for method_id in ("M2", "M3"):

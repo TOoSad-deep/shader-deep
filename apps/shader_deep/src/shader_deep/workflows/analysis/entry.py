@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING
 from shader_deep.domain.blackboard import add_result, add_target, add_task, new_blackboard
 from shader_deep.domain.tasks import ResultRecord, TargetRecord, TaskRecord
 from shader_deep.infrastructure.analysis_logging import log_analysis
+from shader_deep.infrastructure.configuration import template_reuse_pilot_enabled
 from shader_deep.infrastructure.llm.client import build_model
 from shader_deep.infrastructure.llm.messages import png_data_url
 from shader_deep.infrastructure.storage.artifacts import create_run_directory, save_run
@@ -70,6 +71,7 @@ def _delivery(directory: Path, reference: bytes, result: SceneAnalysisResult) ->
     manifest = ObservationManifest(
         reference=ObservationReference(sha256=hashlib.sha256(reference).hexdigest()),
         status="partial" if result.submission.gaps else "completed",
+        probe_reuse_scope="selected_plan" if template_reuse_pilot_enabled() else None,
         context_notes=result.submission.context_notes,
         open_questions=result.submission.open_questions,
         gaps=result.submission.gaps,

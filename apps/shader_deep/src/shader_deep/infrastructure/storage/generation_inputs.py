@@ -29,6 +29,7 @@ from shader_deep.infrastructure.storage.report_package import (
 if TYPE_CHECKING:
     from shader_deep.domain.five_libraries import Alternative, FiveLibraries
     from shader_deep.domain.tasks import CandidateRecord
+    from shader_deep.domain.visual_revision import RevisionPolicy
     from shader_deep.infrastructure.storage.report_package import ReportManifest
 
 CONTENT_FILES = ("manifest.json", *(f"{name}.json" for name in LIBRARIES), "reference.png")
@@ -207,7 +208,9 @@ def _preview_bytes(path: str | None, root: Path) -> bytes | None:
     return source.read_bytes()
 
 
-def _capture_baseline(baseline: CandidateRecord, directory: Path, root: Path, *, preview_name: str = "baseline.png") -> CapturedBaseline:
+def _capture_baseline(
+    baseline: CandidateRecord, directory: Path, root: Path, *, preview_name: str = "baseline.png", policy: RevisionPolicy | None = None
+) -> CapturedBaseline:
     code_path = root / baseline.code_path
     code = code_path.read_bytes()
     preview = _preview_bytes(baseline.preview_path, root)
@@ -218,9 +221,52 @@ def _capture_baseline(baseline: CandidateRecord, directory: Path, root: Path, *,
             msg = "参数化基线需要成功渲染的预览"
             raise ValueError(msg)
         record = (root / baseline.render_record_path).read_bytes()
-        parse_candidate_parameters(record, code=code_path, glsl=code, preview=root / baseline.preview_path, png=preview)
+        parse_candidate_parameters(
+            record, code=code_path, glsl=code, preview=root / baseline.preview_path, png=preview, expected_time=policy.time if policy else None
+        )
         settings = record.decode("utf-8")
-    return _write_baseline(baseline.id, code, preview, directory, settings=settings, preview_name=preview_name)
+    if policy is not None:
+        _check_revision_source(policy, baseline.id, code, preview, settings)
+    captured = _write_baseline(baseline.id, code, preview, directory, settings=settings, preview_name=preview_name)
+    if policy is not None:
+        _check_revision_copy(captured, code, preview, settings, policy.time)
+    return captured
+
+
+def _check_revision_source(policy: RevisionPolicy, native_id: str, code: bytes, preview: bytes | None, settings: str | None) -> None:
+    # 同一批字节同时用于来源校验和副本写入, 防止两次文件读取之间替换实参.
+    if (
+        native_id != policy.native_id
+        or not policy.baseline_id.endswith(f":{native_id}")
+        or hashlib.sha256(code).hexdigest() != policy.code_sha256
+        or preview is None
+        or hashlib.sha256(preview).hexdigest() != policy.preview_sha256
+        or _reference_size(preview) != (policy.width, policy.height)
+        or (hashlib.sha256(settings.encode()).hexdigest() if settings is not None else None) != policy.render_record_sha256
+    ):
+        msg = "修订基线的来源、画布或文件摘要与工作流绑定不一致"
+        raise ValueError(msg)
+
+
+def _check_revision_copy(captured: CapturedBaseline, code: bytes, preview: bytes | None, settings: str | None, time: float) -> None:
+    if captured.preview_path is None or preview is None:
+        msg = "修订副本缺少预览"
+        raise ValueError(msg)
+    glsl, png = Path(captured.code_path), Path(captured.preview_path)
+    if glsl.read_bytes() != code or png.read_bytes() != preview or captured.code.encode() != code or captured.preview_url != _png_url(preview):
+        msg = "修订副本的源码或预览与原件不一致"
+        raise ValueError(msg)
+    if settings is None and captured.render_record_path is None and captured.parameterized_render is None:
+        return
+    if settings is None or captured.render_record_path is None or captured.parameterized_render is None:
+        msg = "修订副本的参数记录与原件不匹配"
+        raise ValueError(msg)
+    record = Path(captured.render_record_path).read_bytes()
+    parse_candidate_parameters(record, code=glsl, glsl=code, preview=png, png=preview, expected_time=time)
+    expected = {**json.loads(settings), "glsl": glsl.name, "png": png.name}
+    if record != captured.parameterized_render.encode() or json.loads(record) != expected:
+        msg = "修订副本只允许改写源码和预览文件名, 其余参数记录必须与原件一致"
+        raise ValueError(msg)
 
 
 def _write_baseline(

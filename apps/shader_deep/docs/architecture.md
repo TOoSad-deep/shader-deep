@@ -41,6 +41,10 @@ Python 消费者从 [api.py](../src/shader_deep/api.py) 进入。`resources/skil
 
 ## 跨模块流程
 
+[跨轮修订](../src/shader_deep/workflows/optimization_workflow/README.md#跨轮修订保护与模式)沿用整体工作流管理已评稿、待评稿和预算。[修订合同](../src/shader_deep/domain/visual_revision.py)描述门禁批准的目标与保护，[原图核验](../src/shader_deep/imaging/visual_revision.py)由生成工具和数值修订共用。独立评审只比较参考与送评稿。工作流在回读正式报告后逐成员比较两稿，选择权仍在门禁 B。当前门禁按原决定对象、可用候选和可信历史分别核验。新运行的审批、预算与保护随版本提交。详见[版本与恢复](../src/shader_deep/workflows/optimization_workflow/README.md#快照版本与恢复)及[第三轮工作记录](work-items/architecture-round3-implementation-20261215.md)。
+
+[重复元素与母版复用优化方案（提案）](work-items/scene-template-reuse-design-20261210.md)说明观察、规划与生成如何按组选择共享画法，并给出正式接入前的验证条件。
+
 [PNG 转 Shader 交互流程图（2026-11-20 设计快照）](../../../.archify/workflow-png-shader-agents-artifacts-20261120-171119/agents-and-artifacts.html)展示旧版角色交接设想；2026-11-25 评审后确认的新一版整体流程优化设计（含整图主干+局部隔离试验、`uniforms` 受控数值优化器、跨制品诊断与两道人工门禁）见[整体流程优化设计方案](work-items/workflow-optimization-design-20261125.md)。运行入口及门禁见[整体优化工作流](../src/shader_deep/workflows/optimization_workflow/README.md)，本地验证和真实模型校准进度见[实施记录](work-items/workflow-optimization-implementation-20261125.md)。
 
 分析:

@@ -187,7 +187,8 @@
   }
 
   function workflowStages(record) {
-    const state = record.details, current = state.current_candidate;
+    const state = record.details, current = state.pending_review_candidate_id ?
+      state.candidates?.find(row=>row.id === state.pending_review_candidate_id) : state.current_candidate;
     const referenceFiles = [reference].filter(Boolean);
     const observations = matching(record,state.observation_path);
     const plans = matching(record,state.planning_path);
@@ -541,7 +542,7 @@
     const state = record.details, frame = generationBrowsing?.frame;
     const official = frame && items.find(item=>item.id === frame.candidateId && item.file && item.file.url === frame.file?.url);
     chosen = frame ? official : items.find(item=>item.id === previewId) ||
-      (record.mode === "workflow" ? items.find(item=>item.id === state.current_candidate?.id) : items.find(item=>item.selected) || items.at(-1));
+      (record.mode === "workflow" ? items.find(item=>item.id === (state.pending_review_candidate_id || state.current_candidate?.id)) : items.find(item=>item.selected) || items.at(-1));
     const previewReference = frame && !official ? frame.reference : reference;
     const file = frame?.file || chosen?.file;
     const urls = [previewReference && {src:previewReference.url,label:frame && !official?"本次固定参考图":"参考图"},
@@ -583,9 +584,9 @@
       generationBrowsing = null;
       if (dialog.open) dialog.close();
     }
-    const current = state.current_candidate?.id || "";
+    const current = state.pending_review_candidate_id || state.current_candidate?.id || "";
     if (current !== lastCandidate) {
-      lastCandidate = current; previewId = "";
+      lastCandidate = current; previewId = current;
       if (!generationBrowsing?.run) generationBrowsing = null;
     }
     reference = wf(record,state.reference_path) || record.files.find(f=>f.name === "reference.png") || record.files.find(f=>f.name.endsWith("/reference.png"));
@@ -785,6 +786,9 @@
     };
     gate = window.SDGates.mount($("studio-gate-host"),{
       getJob:job, getViewedId:() => chosen?.candidate?.id || "",
+      showCandidate:id => {
+        previewId = id; generationBrowsing = null; detailKey = ""; render();
+      },
       isBusy:() => live().jobs.some(busy),
       isShowing:(name,file) => Boolean(file && !inspector.hasAttribute("aria-busy") && inspector.images[name === "reference" ? 0 : 1]?.src === file.url),
       post:(path,body)=>live().post(path,body), refresh:()=>live().refresh(),

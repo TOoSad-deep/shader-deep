@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import threading
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -103,10 +104,116 @@ class StudioHistoryTests(TestCase):
             page.locator("#gate-submit").click()
         self.assertEqual(
             approval.value.post_data_json,
-            {"action": "accept", "candidate_id": "C2", "expected_revision": 5, "reason": "流程联调, 保留尚待修订的视觉问题"},
+            {"action": "accept", "candidate_id": "C2", "run_id": "run", "expected_revision": 5, "reason": "流程联调, 保留尚待修订的视觉问题"},
         )
         with self.assertRaisesRegex(PlaywrightError, "重新打开当前候选"):
             page.evaluate("""() => SDSTUDIO.prefillRevision({jobId:"review",candidateId:"C2",expectedRevision:4,route:"code_structure"})""")
+
+    def test_pending_revision_previews_retries_and_retains_the_right_versions(self) -> None:
+        job = _history()
+        baseline, candidate = job["details"]["candidates"]
+        candidate.update(verdict=None, review_path=None)
+        job["details"].update(current_candidate=baseline, revision_baseline_id="C1", revision_candidate_id="C2", pending_review_candidate_id="C2")
+        job["workflow"] = {
+            "allowed_actions": ["archive", "keep_baseline", "retry_review"],
+            "retry_review_candidate_id": "C2",
+            "gate_b_status": "review",
+            "revision_pair": {"baseline": baseline, "candidate": candidate, "status": "pending", "mode": "observe"},
+        }
+        page = self.page
+        page.route("**/api/jobs", lambda route: route.fulfill(json=[job]))
+        page.route("**/api/advance/review", lambda route: route.fulfill(json={"ok": True}))
+        page.goto(self.origin)
+        expect(page.locator("#gate-pair button[aria-pressed=true]")).to_have_text("待评新稿 C")
+        expect(page.locator("#gate-action option[value=accept]")).to_have_count(0)
+        with page.expect_request("**/api/advance/review") as retry:
+            page.locator("#gate-submit").click()
+        self.assertEqual(retry.value.post_data_json, {"action": "retry_review", "candidate_id": "C2", "run_id": "run", "expected_revision": 5})
+        page.locator("#gate-pair button").first.click()
+        expect(page.locator("#gate-summary")).to_contain_text("修订起点 B")
+        page.locator("#gate-action").select_option("keep_baseline")
+        expect(page.locator("#gate-reason")).to_have_attribute("required", "")
+        page.locator("#gate-reason").fill("保留现有轮廓")
+        with page.expect_request("**/api/advance/review") as keep:
+            page.locator("#gate-submit").click()
+        self.assertEqual(
+            keep.value.post_data_json,
+            {
+                "action": "keep_baseline",
+                "candidate_id": "C1",
+                "pending_review_candidate_id": "C2",
+                "run_id": "run",
+                "expected_revision": 5,
+                "reason": "保留现有轮廓",
+            },
+        )
+
+    def test_reviewed_pair_switches_adoption_identity_and_displays_program_evidence(self) -> None:
+        job = _history()
+        baseline, candidate = job["details"]["candidates"]
+        baseline.update(verdict="no_major_issue_observed", review_path="review/C1")
+        job["details"].update(revision_baseline_id="C1", revision_candidate_id="C2", remaining_model_calls=0)
+        job["workflow"].update(
+            allowed_actions=["accept", "archive"],
+            acceptances=[job["workflow"]["acceptance"], {"candidate_id": "C1", "effect": "deliver_scene", "reason_required": False}],
+            revision_pair={
+                "baseline": baseline,
+                "candidate": candidate,
+                "status": "reviewed",
+                "mode": "observe",
+                "visual_decision": {"recommendation": "baseline", "reason": "新稿缺少圆弧"},
+                "evidence": {"direct": {"changed_pixels": 3}, "cumulative": {"changed_pixels": 17}},
+            },
+        )
+        page = self.page
+        page.route("**/api/jobs", lambda route: route.fulfill(json=[job]))
+        page.route("**/api/advance/review", lambda route: route.fulfill(json={"ok": True}))
+        page.goto(self.origin)
+        expect(page.locator("#gate-pair")).to_contain_text("本次变化 3 像素 · 整轮变化 17 像素")
+        expect(page.locator("#gate-pair")).to_contain_text("观察模式 · 仅记录建议 · 保留起点 B")
+        expect(page.locator("#gate-reason")).to_have_attribute("required", "")
+        page.locator("#gate-reason").fill("仅用于第二稿的说明")
+        page.locator("#gate-pair button").first.click()
+        expect(page.locator("#gate-reason")).to_have_value("")
+        expect(page.locator("#gate-reason")).not_to_have_attribute("required", "")
+        expect(page.locator("#gate-action option:checked")).to_have_text("验收并交付 · 修订起点 B")
+        inspector = page.locator(".studio-stage shader-inspector-v2")
+        expect(inspector.locator('[data-cap="1"]')).to_contain_text("修订起点 B")
+        with page.expect_request("**/api/advance/review") as acceptance:
+            page.locator("#gate-submit").click()
+        self.assertEqual(acceptance.value.post_data_json, {"action": "accept", "candidate_id": "C1", "run_id": "run", "expected_revision": 5})
+
+    def test_revision_request_can_bind_hard_protection_without_a_local_probe(self) -> None:
+        job = _history()
+        job["details"]["revision_mode"] = "observe"
+        job["workflow"].update(lock_digest="b" * 64, scope_digest="a" * 64, active_locks=[])
+        self.page.once("dialog", lambda dialog: dialog.accept())
+        page = self.page
+        page.route("**/api/jobs", lambda route: route.fulfill(json=[job]))
+        page.route("**/api/advance/review", lambda route: route.fulfill(json={"ok": True}))
+        page.goto(self.origin)
+        page.locator("#gate-action").select_option("reroute")
+        page.locator("#gate-route").select_option("code_structure")
+        page.locator("#gate-request-field summary").click()
+        request = {"hard_locks": [{"region": {"left": 0, "top": 0, "right": 1, "bottom": 1}, "tolerance": 0}]}
+        page.locator("#gate-request").fill(json.dumps(request))
+        page.locator("#gate-reason").fill("保护左上角")
+        with page.expect_request("**/api/advance/review") as routed:
+            page.locator("#gate-submit").click()
+        self.assertEqual(
+            routed.value.post_data_json,
+            {
+                "action": "reroute",
+                "candidate_id": "C2",
+                "run_id": "run",
+                "expected_revision": 5,
+                "reason": "保护左上角",
+                "route": "code_structure",
+                "revision_request": request,
+                "expected_lock_digest": "b" * 64,
+                "expected_scope_digest": "a" * 64,
+            },
+        )
 
     def test_unconfirmed_reservation_is_shown_separately_from_reported_output(self) -> None:
         job = _history()
@@ -180,3 +287,71 @@ class StudioHistoryTests(TestCase):
         expect(wipe).to_have_attribute("aria-pressed", "true")
         page.keyboard.press("b")
         expect(page.get_by_role("button", name="暗房底板", exact=True)).to_have_attribute("aria-pressed", "true")
+
+    def test_protected_gate_previews_submitted_criteria_and_can_restore_its_original(self) -> None:
+        job = _history()
+        job["status"] = "gate_a"
+        job["details"].update(phase="gate_a", current_candidate=None, protection_fallback_id="C2")
+        job["workflow"] = {
+            "run_id": "run",
+            "allowed_actions": ["generate_scene", "restore_protected"],
+            "sketches": [{"id": "S1", "name": "重选方案"}],
+            "criteria": {"target": "旧标准"},
+            "active_locks": [{"candidate_id": "C2"}],
+            "lock_digest": "b" * 64,
+            "scope_digest": "a" * 64,
+            "protection_targets": [{"sketch_id": "S1", "scope_digest": "a" * 64}],
+        }
+        page = self.page
+        page.route("**/api/jobs", lambda route: route.fulfill(json=[job]))
+        page.route("**/api/advance/review", lambda route: route.fulfill(json={"ok": True}))
+        preview = {
+            "run_id": "run",
+            "revision": 5,
+            "lock_digest": "b" * 64,
+            "scope_digest": "a" * 64,
+            "criteria_sha256": "d" * 64,
+            "target_scope_digests": ["c" * 64],
+        }
+        page.route("**/api/protection-preview/review", lambda route: route.fulfill(json=preview))
+        page.goto(self.origin)
+        page.locator("#gate-action").select_option("generate_scene")
+        page.locator("#gate-sketch").select_option("S1")
+        page.get_by_text("核对和微调冻结前的评审标准", exact=True).click()
+        page.locator("#gate-criteria").fill(json.dumps({"target": "编辑后的标准"}))
+        page.locator("#gate-reason").fill("保留原锁")
+        page.once("dialog", lambda dialog: dialog.accept())
+        with page.expect_request("**/api/protection-preview/review") as checked, page.expect_request("**/api/advance/review") as submitted:
+            page.locator("#gate-submit").click()
+        self.assertEqual(checked.value.post_data_json["criteria"], {"target": "编辑后的标准"})
+        self.assertEqual(submitted.value.post_data_json["protection_transfer"]["target_scope_digests"], ["c" * 64])
+        page.locator("#gate-action").select_option("restore_protected")
+        page.locator("#gate-reason").fill("放弃改动")
+        page.once("dialog", lambda dialog: dialog.accept())
+        with page.expect_request("**/api/advance/review") as restored:
+            page.locator("#gate-submit").click()
+        self.assertEqual(
+            restored.value.post_data_json,
+            {"action": "restore_protected", "run_id": "run", "candidate_id": "C2", "expected_revision": 5, "reason": "放弃改动"},
+        )
+
+    def test_interrupted_exploration_offers_only_explicit_return(self) -> None:
+        job = _history()
+        job["status"] = "interrupted"
+        job["details"].update(phase="gate_a", inflight="planning", protection_fallback_id="C2")
+        job["workflow"] = {"run_id": "run", "allowed_actions": ["restore_protected"]}
+        page = self.page
+        page.route("**/api/jobs", lambda route: route.fulfill(json=[job]))
+        page.route("**/api/advance/review", lambda route: route.fulfill(json={"ok": True}))
+        page.goto(self.origin)
+        expect(page.locator("#gate-title")).to_contain_text("探索中断")
+        expect(page.locator("#gate-action option")).to_have_count(1)
+        expect(page.locator("#gate-action")).to_have_value("restore_protected")
+        page.locator("#gate-reason").fill("回看原稿")
+        page.once("dialog", lambda dialog: dialog.accept())
+        with page.expect_request("**/api/advance/review") as restored:
+            page.locator("#gate-submit").click()
+        self.assertEqual(
+            restored.value.post_data_json,
+            {"action": "restore_protected", "candidate_id": "C2", "expected_revision": 5, "run_id": "run", "reason": "回看原稿"},
+        )

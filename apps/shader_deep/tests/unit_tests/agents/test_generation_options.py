@@ -117,8 +117,13 @@ class GenerationOptionsCliTests(TestCase):
                     self.assertEqual(workflow.main(), 0)
                 directory = Path(json.loads(stdout.getvalue())["directory"])
                 self.assertIs(read_workflow(directory).visual_memory, enabled)
+        legacy = json.loads((directory / "workflow.json").read_bytes())
+        directory = self.root / "legacy"
+        directory.mkdir()
         path = directory / "workflow.json"
-        legacy = json.loads(path.read_bytes())
+        legacy.update(directory=str(directory.resolve()), schema_version="shader_workflow_v1")
+        for key in ("runtime_protocol", "vista_reference_record", "vista_history_record", "template_reuse_pilot"):
+            legacy.pop(key, None)
         del legacy["visual_memory"]
         path.write_text(json.dumps(legacy), encoding="utf-8")
         self.assertFalse(read_workflow(directory).visual_memory)

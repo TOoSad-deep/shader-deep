@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING
 from shader_deep.domain.shader_parameters import bake_uniforms
 from shader_deep.infrastructure.storage.parameterized_candidate import CandidateParameters, parse_candidate_parameters
 from shader_deep.workflows.optimization_workflow.candidates import _require_review
+from shader_deep.workflows.optimization_workflow.protection import require_protected
 
 if TYPE_CHECKING:
     from shader_deep.workflows.optimization_workflow.contracts import WorkflowCandidate
@@ -61,6 +62,7 @@ def _json_bytes(payload: object) -> bytes:
 
 
 def _contents(context: _Context, candidate: WorkflowCandidate, reason: str | None) -> dict[str, bytes]:
+    require_protected(context.state, candidate)
     review = _require_review(context, candidate)
     source = context.asset(candidate.code_path).read_bytes()
     preview = dict(review.source.contents)["rendered.png"]

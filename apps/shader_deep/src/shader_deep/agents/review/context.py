@@ -11,6 +11,16 @@ if TYPE_CHECKING:
     from shader_deep.workflows.review.session import ReviewSession
 
 
+def _add_active_checks(payload: dict[str, object], session: ReviewSession) -> None:
+    payload["answerable_checks"] = [item.model_dump(mode="json", exclude={"unassessed"}) for item in session.active_batch]
+    if any(item.member_id for item in session.active_batch):
+        payload["member_instructions"] = (
+            "带 member_id 的检查只判断所列成员的这一条要求。其他成员及整组关系分别作答。"
+            "缺少该成员或依赖上下文的证据时写明未评原因。不要用另一成员的表现替它作答。"
+            "reference_fact 是门禁 A 在参考图上冻结的窗口统计, 含背景和遮挡物, 不能直接代表物体本身的色值或形状。"
+        )
+
+
 def review_message(session: ReviewSession) -> HumanMessage:
     """构造固定标准与明确标注角色的参考、候选和局部图像."""
     payload: dict[str, object] = {
@@ -28,7 +38,7 @@ def review_message(session: ReviewSession) -> HumanMessage:
                 "每张 PNG 对应标签所示的采集窗口。请按各自实际入画的范围描述参考和候选。"
                 "局部差异可以说明该项要求未满足; 窗口外的对象外形或场景状态仍须相应视图才能判断。"
             )
-        payload["answerable_checks"] = [item.model_dump(mode="json", exclude={"unassessed"}) for item in session.active_batch]
+        _add_active_checks(payload, session)
         if session.intermediate_batch:
             payload["batch_instructions"] = (
                 "本轮只对 answerable_checks 中的项目对照双图。每项写简短可核验的视觉依据, 调用一次 record_review_batch 保存全部本批答案。"

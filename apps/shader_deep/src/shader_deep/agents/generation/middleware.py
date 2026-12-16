@@ -12,8 +12,10 @@ from typing import TYPE_CHECKING, cast
 from langchain.agents.middleware import AgentMiddleware, AgentState, ModelResponse
 from langchain.messages import AIMessage, HumanMessage, ToolMessage
 
+from shader_deep.agents.generation.comparison import comparison_materials, reference_identity
 from shader_deep.agents.generation.context import _build_generation_context
 from shader_deep.agents.generation.tools import GenerationLimitError
+from shader_deep.infrastructure.llm.evidence import model_evidence, trace_tool
 from shader_deep.infrastructure.llm.messages import png_data_url
 
 if TYPE_CHECKING:
@@ -44,6 +46,7 @@ class GenerationContextMiddleware(AgentMiddleware[AgentState[object], None, obje
         inputs: CapturedGenerationInputs | CapturedSceneInputs | CapturedPlanningInputs | None = None,
         memory: GenerationMemory | None = None,
         reference_copy: Path | None = None,
+        recall_candidate: Callable[[], str | None] | None = None,
     ) -> None:
         """绑定任务和黑板读取入口.
 
@@ -54,12 +57,14 @@ class GenerationContextMiddleware(AgentMiddleware[AgentState[object], None, obje
             inputs: 单方案或整图任务已捕获的固定材料; 未提供时沿用原文件加载方式.
             memory: 可选的本轮视觉记忆, 负责按需选材与请求历史投影.
             reference_copy: 普通 PNG 任务固定的参考副本.
+            recall_candidate: 普通修订上下文需要补看的本轮旧候选.
         """
         self.get_state = get_state
         self.task_id = task_id
         self.asset_root = (asset_root if asset_root is not None else Path.cwd()).resolve()
         self.inputs = inputs
         self.memory = memory
+        self.recall_candidate = recall_candidate
         self.reference = (reference_copy, png_data_url(reference_copy)) if reference_copy is not None and memory is None else None
 
     def _prepare(self, request: ModelRequest) -> ModelRequest:
@@ -67,7 +72,14 @@ class GenerationContextMiddleware(AgentMiddleware[AgentState[object], None, obje
             # 投影仅复制 SDK 已支持的消息类型并补充 HumanMessage.
             return request.override(messages=cast("list[AnyMessage]", self.memory.prepare(list(request.messages))))
         # 每次调用 getter 取最新黑板, 包含上一轮工具刚登记的候选与错误.
-        context = _build_generation_context(self.get_state(), self.task_id, asset_root=self.asset_root, inputs=self.inputs, reference=self.reference)
+        context = _build_generation_context(
+            self.get_state(),
+            self.task_id,
+            asset_root=self.asset_root,
+            inputs=self.inputs,
+            reference=self.reference,
+            recall_candidate=self.recall_candidate() if self.recall_candidate else None,
+        )
         # override 仅修改本次请求, 材料消息不写入会话历史, 避免每轮重复累积.
         return request.override(messages=[context.message, *request.messages])
 
@@ -112,8 +124,9 @@ class GenerationLoopMiddleware(AgentMiddleware[AgentState[object], None, object]
         self.session = session
         self.allowed_tools = tools
         self.previous_empty = False
+        self.reference_sha256 = reference_identity(session)
 
-    def _prepare(self, request: ModelRequest) -> ModelRequest:
+    def _prepare(self, request: ModelRequest) -> tuple[ModelRequest, set[str], bool]:
         session = self.session
         # 模型轮数与渲染次数分开限制: 模型可能只说话、提交无效工具参数或反复选择失败.
         # 多留两轮供纠错/选择, 但实际完成也可能在预算内提前发生.
@@ -121,14 +134,15 @@ class GenerationLoopMiddleware(AgentMiddleware[AgentState[object], None, object]
             session.stop_reason = "attempt_limit" if session.attempts >= session.options.max_attempts else "model_limit"
             session.save()
             raise GenerationLimitError(session.stop_reason)
-        # 前一个 Context middleware 已实际加载本轮成功候选的 PNG.
-        # presented 记录预览进入本轮请求的资格, 不证明模型完成了有效视觉判断.
-        # 同一批工具调用中的新渲染尚未经过下一次模型调用, 不能立即选择.
-        if session.memory is None:
-            session.presented.update(session.successful)
-        finishable = session.presented | (session.successful & session.memory.full_candidates if session.memory is not None else set())
+        # 将本次完整预览计入可见列表, 但只有请求成功后才能向实际工具授予资格.
+        session.current_comparisons.clear()
+        session.comparison_request = None
+        previews, crops, includes_revision = comparison_materials(session, request, self.reference_sha256)
+        presenting = session.presented | previews
         # 计数在调用前递增; 不包含模型客户端内部的 HTTP 重试次数.
         session.model_calls += 1
+        finishable = session.finishable_candidates(presenting, comparing=previews)
+        comparisons = {key: session.verifications[key].snapshot(brief=True) for key in sorted(previews)} if session.revision else {}
         session.save()
         conditions = HumanMessage(
             content=json.dumps(
@@ -137,6 +151,14 @@ class GenerationLoopMiddleware(AgentMiddleware[AgentState[object], None, object]
                     "attempts_remaining": session.options.max_attempts - session.attempts,
                     "model_calls_remaining": session.options.resolved_max_model_calls - session.model_calls,
                     "finishable_candidates": sorted(finishable),
+                    **({"current_revision_comparisons": comparisons, "comparison_request": session.model_calls} if comparisons else {}),
+                    **(
+                        {"needs_uniform_declaration": session.needs_declaration, "actionable_targets": list(session.actionable_keys)}
+                        if session.revision
+                        else {}
+                    ),
+                    **({"modifiable_candidates": sorted(session.modifiable_candidates(presenting))} if session.verify_revisions else {}),
+                    **({"latest_revision_evidence": session.latest_revision_evidence} if session.latest_revision_evidence else {}),
                     **({"candidate_pixel_comparisons": session.pixel_comparisons} if session.pixel_comparisons else {}),
                 },
                 ensure_ascii=False,
@@ -144,7 +166,8 @@ class GenerationLoopMiddleware(AgentMiddleware[AgentState[object], None, object]
         )
         # 向模型公开的工具定义只保留本轮三个工具; 执行时还会再检查一次名字.
         recalled = session.vista.pending if session.vista is not None else ()
-        return request.override(messages=[*request.messages, *recalled, conditions], tools=list(self.allowed_tools))
+        prepared = request.override(messages=[*request.messages, *recalled, *crops, conditions], tools=list(self.allowed_tools))
+        return prepared, previews, includes_revision
 
     def wrap_model_call(self, request: ModelRequest, handler: Callable[[ModelRequest], ModelResponse[object]]) -> ModelResponse[object]:
         """会话结束后直接返回结果, 否则在预算内调用模型.
@@ -168,13 +191,24 @@ class GenerationLoopMiddleware(AgentMiddleware[AgentState[object], None, object]
         if (failed := self.session.finish_compile_round()) is not None:
             reason = self.session.interrupt_response("repeated_compile_error", failure_candidate_id=failed)
             return ModelResponse(result=[AIMessage(content=reason)])
-        response = handler(self._prepare(request))
+        prepared, previews, includes_revision = self._prepare(request)
+        with model_evidence(self.session.run_dir, "generation", self.session.model_calls, prepared) as evidence:
+            response = handler(prepared)
+            if not evidence.complete(response):
+                return self._check_response(response)
+        # 只有这次装配的材料在实际请求边界通过核验, 且回复完整, 才提交本次资格.
+        self.session.presented.update(previews)
+        self.session.recall_candidate = None
+        if includes_revision and previews:
+            self.session.current_comparisons = {key: dict(self.session.verifications[key].evidence.digests) for key in previews}
+            self.session.comparison_request = self.session.model_calls
+        if includes_revision and self.session.revision_presented_at is None:
+            self.session.revision_presented_at = self.session.model_calls
         if self.session.vista is not None:
             self.session.vista.pending.clear()
         if self.session.memory is not None:
-            self.session.presented.update(self.session.successful & self.session.memory.full_candidates)
             self.session.memory.consumed()
-            self.session.save()
+        self.session.save()
         return self._check_response(response)
 
     def _check_response(self, response: ModelResponse[object]) -> ModelResponse[object]:
@@ -203,6 +237,16 @@ class GenerationLoopMiddleware(AgentMiddleware[AgentState[object], None, object]
         Returns:
             本轮工具的文本反馈或不执行该工具的错误说明.
         """
+        with trace_tool(self.session.run_dir, self.session.model_calls, dict(request.tool_call)) as record:
+            return record(self._dispatch_tool(request, handler))
+
+    def _dispatch_tool(self, request: ToolCallRequest, handler: Callable[[ToolCallRequest], object]) -> ToolMessage:
+        if self.session.revision and self.session.revision_presented_at is None and request.tool_call["name"] == "render_shader":
+            return ToolMessage(
+                content=json.dumps({"status": "invalid_revision", "message": "修订起点尚未完整呈现, 无法开始重写"}, ensure_ascii=False),
+                tool_call_id=request.tool_call["id"],
+                status="error",
+            )
         if request.tool_call["name"] not in {tool.name for tool in self.allowed_tools}:
             self.session.note_other_generation_tool()
             # 即使模型猜到框架内置工具名, 也在执行前返回错误, 不调用对应 handler.

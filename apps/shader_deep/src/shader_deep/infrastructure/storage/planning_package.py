@@ -20,6 +20,7 @@ from shader_deep.domain.scene_planning import (
     SketchId,
     build_candidate_index,
     effective_planning_sketch,
+    mechanism_sources,
     validate_scene_planning,
 )
 from shader_deep.infrastructure.storage.observation_package import OBSERVATION_FILES, observation_content_sha256
@@ -140,6 +141,20 @@ def _summary(source: CapturedPlanningSource, report: ScenePlanningSubmission) ->
     rows.extend(("## 规划要求", "", source.request, "", "## 方案", ""))
     for sketch in report.sketches:
         rows.extend((f"- {sketch.id} {sketch.name}", f"  - 完整性为 {_sketch_status(source, report)[sketch.id]}", f"  - {sketch.composition}"))
+        for index in (None, *range(len(sketch.alternatives))):
+            selected = effective_planning_sketch(report, source.observations, sketch.id, alternative_index=index)
+            label = "默认" if index is None else f"备选 {index + 1}"
+            rows.append(f"  - {label}的生效方法与观察来源")
+            for method, targets in mechanism_sources(source.observations, selected).items():
+                links = []
+                for target, info in targets.items():
+                    members = info["owner"] if "owner" in info else info["participant_elements"]
+                    role = "主归属" if "owner" in info else "参与"
+                    links.append(f"{target}({role} {'、'.join(members)})")
+                rows.append(f"    - {method} → {', '.join(links)}")
+    rows.extend(("", "共用方法仅说明规划选择。关系参与者不一定使用相同操作。当前尚无候选实现与共享几何的核实依据。"))
+    if source.observation_manifest.context_notes:
+        rows.extend(("", "## 观察备注 (原始声明)", "", *source.observation_manifest.context_notes))
     rows.extend(("", "## 共同继承的观察缺口", ""))
     rows.extend(f"- {', '.join(gap.refs) or '全图'} {gap.description}" for gap in source.observation_manifest.gaps)
     rows.extend(("", "具体方案缺口保存在 sketches.json。条件成立与视觉效果通过生成及人工检查确认。", ""))

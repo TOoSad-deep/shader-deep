@@ -72,10 +72,14 @@ class LiveStudioTests(TestCase):
         return self.post_gate(identity)
 
     def post_gate(self, identity: str) -> dict:
+        job = self.server.jobs.items[identity]
+        expected = job.workflow_directory().name, job.details()["revision"]
         with self.page.expect_response(f"**/api/advance/{identity}") as sent:
             self.page.locator("#gate-submit").click()
         self.assertEqual(sent.value.status, 202, sent.value.text())
-        return sent.value.request.post_data_json
+        decision = sent.value.request.post_data_json
+        self.assertEqual((decision["run_id"], decision["expected_revision"]), expected)
+        return decision
 
     def branch_workflow(self, variant: str, *, scene_attempts: int | None = None) -> str:
         self.enterContext(patch("shader_deep.web.jobs._launch", side_effect=partial(_local_workflow, variant=variant)))

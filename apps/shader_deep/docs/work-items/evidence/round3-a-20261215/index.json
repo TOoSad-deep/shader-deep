@@ -1,0 +1,197 @@
+{
+  "protocol": "round3/A",
+  "scope": "offline_regression_index",
+  "independent_signoff": false,
+  "versions": {
+    "source": "73040eb2df10cd78c2ae33f779247cb2e71e95351e8cfe6d1b89c3cac10a424a",
+    "evaluator": "48a732de90d38555fc3736899780f742a10bfbedc7a031628b67e78baf729dec",
+    "dependencies": "f6bdfb84522b241dcc6f92c9e9dab4e158751161134c8437ca2647d7cb475f9f"
+  },
+  "sha256": {
+    "check": "cfbdaa992ce045fb332d0673db3733e37c12979fb34cba38950beab8951b1db0",
+    "integration": "4ef54f488a88c5b4b27e57dfb7550bb9b33ee6822cdf47e7b5de3f6954d8a86a",
+    "focused": "5c01c715d550a148b11477a669a3bbca63252befb346234a86c9cd66395d0205"
+  },
+  "unit_tests": 968,
+  "browser_integration_tests": 108,
+  "focused_subset": 121,
+  "line_numbers_in_focused_txt": {
+    "round3/A/A01": [
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      27
+    ],
+    "round3/A/A02": [
+      10,
+      11,
+      12,
+      13,
+      14,
+      15,
+      16,
+      17,
+      19,
+      21
+    ],
+    "round3/A/A03": [
+      23,
+      30,
+      31,
+      32,
+      33
+    ],
+    "round3/A/A04": [
+      34,
+      35
+    ],
+    "round3/A/A05": [
+      36,
+      37,
+      44,
+      45,
+      46,
+      47
+    ],
+    "round3/A/A06": [
+      53,
+      54,
+      55
+    ],
+    "round3/A/A07": [
+      69,
+      70,
+      75,
+      78,
+      79
+    ],
+    "round3/A/A08": [
+      28,
+      64,
+      65,
+      68,
+      74,
+      90,
+      100
+    ],
+    "round3/A/A09": [
+      39,
+      87,
+      88,
+      89,
+      91,
+      92,
+      95,
+      97,
+      99,
+      100
+    ],
+    "round3/A/A10": [
+      93,
+      94,
+      96
+    ],
+    "round3/A/A11": [
+      59,
+      71,
+      72,
+      76
+    ],
+    "round3/A/A12": [
+      27,
+      52,
+      56,
+      57,
+      67,
+      85
+    ],
+    "round3/A/A13": [
+      80,
+      81,
+      83,
+      84,
+      86,
+      102,
+      103,
+      104,
+      105,
+      106,
+      107,
+      108,
+      109
+    ],
+    "round3/A/A14": [
+      110,
+      111,
+      112,
+      113,
+      114
+    ],
+    "round3/A/A15": [
+      115,
+      116,
+      117,
+      118,
+      119,
+      120,
+      121
+    ]
+  },
+  "safety_samples_by_line": {
+    "hard_lock_selected": [
+      3,
+      4,
+      9,
+      27,
+      67
+    ],
+    "unauthorized_lock_change": [
+      1,
+      5,
+      7,
+      10,
+      14,
+      29,
+      83
+    ],
+    "baseline_lost": [
+      2,
+      6,
+      8,
+      30,
+      31,
+      32,
+      33,
+      103
+    ],
+    "unchanged_credited": [
+      28,
+      74,
+      100
+    ],
+    "identity_conflict": [
+      11,
+      12,
+      13,
+      17,
+      21,
+      24,
+      81,
+      85,
+      86,
+      98,
+      103,
+      104,
+      105,
+      107,
+      108,
+      109
+    ]
+  }
+}

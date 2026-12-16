@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Literal
 
 from shader_deep.domain.visual_review import ReviewModel
-from shader_deep.workflows.optimization_workflow.candidates import read_candidate_review
+from shader_deep.workflows.optimization_workflow.candidates import candidate_ineligibility, read_candidate_review
 
 if TYPE_CHECKING:
     from shader_deep.infrastructure.storage.review_package import ReviewPackage
@@ -56,10 +56,39 @@ def project_acceptance(candidate: WorkflowCandidate | None, *, strict: bool = Fa
 
 def project_workflow_acceptance(state: WorkflowState) -> AcceptanceOption | None:
     """从当前工作流投影接受动作, 严格模式回读已绑定的正式逐项证据."""
-    candidate = state.current_candidate
+    return next(iter(project_workflow_acceptances(state)), None)
+
+
+def project_workflow_acceptances(state: WorkflowState) -> tuple[AcceptanceOption, ...]:
+    """列出已评当前稿和同次修订的已评起点, 各自独立检查严格采用要求."""
+    current = state.current_candidate
+    if current is None or state.pending_review_candidate_id or state.revision_status == "generating":
+        return ()
+    choices = [current]
+    if state.revision_status == "reviewed" and state.revision_candidate_id == current.id:
+        baseline = next((row for row in state.candidates if row.id == state.revision_baseline_id), None)
+        if baseline and _same_revision_scope(state, baseline, current):
+            choices.append(baseline)
+    return tuple(option for candidate in choices if (option := _option(state, candidate)) is not None)
+
+
+def _same_revision_scope(state: WorkflowState, baseline: WorkflowCandidate, current: WorkflowCandidate) -> bool:
+    return (
+        state._reviewed_scene(baseline)
+        and state._reviewed_scene(current)
+        and baseline.time == current.time
+        and baseline.criteria_sha256 == current.criteria_sha256
+        and baseline.sketch_id == current.sketch_id == state.sketch_id
+        and baseline.alternative_index == current.alternative_index == state.alternative_index
+    )
+
+
+def _option(state: WorkflowState, candidate: WorkflowCandidate) -> AcceptanceOption | None:
+    if candidate_ineligibility(state, candidate) is not None:
+        return None
     if not state.strict_adoption:
         return project_acceptance(candidate)
-    if candidate is None or candidate.review_path is None:
+    if candidate.review_path is None:
         return None
     try:
         report = read_candidate_review(state, candidate)

@@ -23,7 +23,7 @@
 
 `relationship` 可填 `same_implementation`、`different_implementation` 或 `unconfirmed`。省略预算字段时使用普通工作流默认上限。从同一来源向同一输出目录重试同一请求时复用 `request_id`。另一次尝试使用新编号。并发重试在原操作运行期间会返回忙，之后可读取同一运行。执行中断后重复提交会结算之前的记录，更换编号可主动再试。
 
-已启用自主推进的运行如果在首次评审结算后、自主会话启动前中断，可以用 `shader-deep-workflow run-autonomy NEW_RUN_DIR` 继续。重复提交探索请求只读取新运行已有的状态。
+已启用自主推进的运行如果在首次评审结算后、自主会话启动前中断，可以用 `shader-deep-workflow run-autonomy NEW_RUN_DIR --expected-revision REV` 继续。重复提交探索请求只读取新运行已有的状态。
 
 尝试另一种画法时，如果原规划提供多条路线，需要选择本轮使用的方案或备选。CLI 请求在 `selection` 中给出 `sketch_id`，备选使用零基 `alternative_index`，省略备选字段会采用该方案的默认路线。继续原画法会沿用原交付路线。原规划只有一条时，可在该路线下探索实现，也可在新候选评审后使用门禁 B 的重新规划操作。
 

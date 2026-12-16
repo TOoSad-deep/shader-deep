@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import re
 from typing import TYPE_CHECKING, Annotated, Literal, Self, cast
 
@@ -17,7 +19,13 @@ from pydantic import (
 )
 from pydantic.json_schema import SkipJsonSchema  # noqa: TC002  # Pydantic 在运行时生成非空工具 schema.
 
-from shader_deep.domain.scene_observations import ObservationId, ObservationIssue, Text  # noqa: TC001  # Pydantic 运行时解析嵌套字段.
+from shader_deep.domain.scene_observations import (  # noqa: TC001  # Pydantic 运行时解析嵌套字段.
+    ElementId,
+    FeatureId,
+    ObservationId,
+    ObservationIssue,
+    Text,
+)
 from shader_deep.domain.visual_review import PixelRegion  # noqa: TC001  # Pydantic 运行时解析区域 schema.
 
 if TYPE_CHECKING:
@@ -53,12 +61,43 @@ class PlanningGap(PlanningModel):
     description: Text
 
 
+class CompositionDependencies(PlanningModel):
+    """备选替换的完整层序、取样阶段及依据, 仅核对引用, 不认证画面."""
+
+    layers: Annotated[tuple[ElementId, ...], Field(min_length=1)]
+    sampling: Text
+    basis: Text
+
+    def covers(self, element_ids: set[str]) -> bool:
+        """所有可见元素均须具有唯一的求值次序."""
+        return set(self.layers) == element_ids and len(self.layers) == len(element_ids)
+
+
+class CompositionConfirmation(PlanningModel):
+    """用户对某个固定备选原文的解释, 不能跨包或跨选择套用."""
+
+    planning_sha256: Annotated[str, StringConstraints(strict=True, pattern=r"^[0-9a-f]{64}$")]
+    sketch_id: SketchId
+    alternative_index: Annotated[int, Field(strict=True, ge=0)]
+    dependencies: CompositionDependencies
+    interpretation: Text
+
+
+class SolidIsolation(PlanningModel):
+    """对固定合成上下文中可独立求值的 F 逐项声明局部输入及依据."""
+
+    context_sha256: Annotated[str, StringConstraints(strict=True, pattern=r"^[0-9a-f]{64}$")]
+    features: Annotated[dict[FeatureId, Text], Field(min_length=1)]
+
+
 class PlanningAlternative(PlanningModel):
     """相对默认方案替换整组机制的一项备选."""
 
     choices: Annotated[dict[TargetId, MechanismIds], Field(min_length=1)]
     reason: Text
     conditions: tuple[Text, ...] = ()
+    dependencies: CompositionDependencies | None = Field(default=None, exclude_if=lambda value: value is None)
+    solid_isolation: SolidIsolation | None = Field(default=None, exclude_if=lambda value: value is None)
     composition: Text | SkipJsonSchema[None] = Field(default_factory=lambda: None)
 
     @model_serializer(mode="wrap")
@@ -122,9 +161,41 @@ class PlanningSketch(PlanningModel):
     name: Text
     default: dict[TargetId, MechanismIds]
     composition: Text
+    solid_isolation: SolidIsolation | None = Field(default=None, exclude_if=lambda value: value is None)
     gaps: tuple[PlanningGap, ...] = ()
     alternatives: tuple[PlanningAlternative, ...] = ()
     risk_probes: tuple[RiskProbe, ...] = Field(default=(), exclude_if=lambda value: not value)
+
+    def requires_confirmation(self, index: int | None) -> bool:
+        """替换后的正文或方法有变化且缺少层序依据时, 须显式确认."""
+        if index is None:
+            return False
+        option = self.alternatives[index]
+        if option.composition is None or option.dependencies is not None:
+            return False
+        return option.composition != self.composition or any(self.default.get(ref) != methods for ref, methods in option.choices.items())
+
+    def composition_sha256(self, index: int | None) -> str:
+        """标识声明所依据的生效正文、方法选择和取样安排, 不包含声明自身."""
+        choices, composition = _effective_choices(self, index)
+        option = self.alternatives[index] if index is not None else None
+        material = {
+            "sketch_id": self.id,
+            "alternative_index": index,
+            "choices": choices,
+            "composition": composition,
+            "dependencies": option.dependencies.model_dump(mode="json") if option and option.dependencies else None,
+            "conditions": option.conditions if option else (),
+            "reason": option.reason if option else None,
+        }
+        return hashlib.sha256(json.dumps(material, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()
+
+    def independent_features(self, index: int | None) -> dict[str, str]:
+        """只保留当前选择单独声明的独立性, 旧正文及未绑定的人工解释均不能沿用."""
+        proof = self.solid_isolation if index is None else self.alternatives[index].solid_isolation
+        if proof is None or self.requires_confirmation(index) or proof.context_sha256 != self.composition_sha256(index):
+            return {}
+        return dict(proof.features)
 
 
 class ExtraCandidate(PlanningModel):
@@ -159,7 +230,9 @@ class EffectivePlanningSketch(PlanningModel):
     name: Text
     alternative_index: int | None = None
     choices: dict[TargetId, MechanismIds]
+    dependencies: CompositionDependencies | None = Field(default=None, exclude_if=lambda value: value is None)
     composition: Text
+    independent_features: dict[FeatureId, Text] = Field(default_factory=dict, exclude_if=lambda value: not value)
     conditions: tuple[Text, ...] = ()
     reason: Text | None = None
     mechanisms: tuple[PlanningMechanism, ...]
@@ -271,23 +344,42 @@ def _probe_diagnostics(
     return issues
 
 
+def _composition_diagnostics(
+    sketch: PlanningSketch, index: int | None, path: str, methods: set[str], observation_ids: set[str]
+) -> list[PlanningDiagnostic]:
+    choices, composition = _effective_choices(sketch, index)
+    selected_methods = {identity for group in choices.values() for identity in group}
+    allowed = observation_ids | (selected_methods & methods)
+    issues = _marked_references(composition, path + "/composition", allowed)
+    proof = sketch.solid_isolation if index is None else sketch.alternatives[index].solid_isolation
+    if proof is not None:
+        for feature, basis in proof.features.items():
+            location = f"{path}/solid_isolation/features/{feature}"
+            if feature not in choices:
+                issues.append(_issue("invalid_isolated_feature", location, "独立试画特征须有生效方法"))
+            issues.extend(_marked_references(basis, location, allowed))
+    return issues
+
+
 def _sketch_diagnostics(
     sketch: PlanningSketch, path: str, targets: set[str], methods: set[str], identities: set[str], observation_ids: set[str]
 ) -> list[PlanningDiagnostic]:
     issues = _choice_diagnostics(sketch.default, path + "/default", targets, methods)
     issues.extend(_gap_diagnostics(sketch, path, targets, identities))
-    selections: list[tuple[int | None, str, str]] = [(None, sketch.composition, path + "/composition")]
+    issues.extend(_composition_diagnostics(sketch, None, path, methods, observation_ids))
     for offset, alternative in enumerate(sketch.alternatives):
         current = f"{path}/alternatives/{offset}"
         issues.extend(_choice_diagnostics(alternative.choices, current + "/choices", set(sketch.default), methods))
         issues.extend(_marked_references(alternative.reason, current + "/reason", identities))
+        if alternative.dependencies is not None:
+            elements = {ref for ref in observation_ids if ref.startswith("E")}
+            if alternative.composition is None or not alternative.dependencies.covers(elements):
+                issues.append(_issue("invalid_layers", current + "/dependencies", "替换正文须按求值次序列出全部 E 各一次"))
+            for name in ("sampling", "basis"):
+                issues.extend(_marked_references(getattr(alternative.dependencies, name), current + "/dependencies/" + name, observation_ids))
         for position, condition in enumerate(alternative.conditions):
             issues.extend(_marked_references(condition, f"{current}/conditions/{position}", identities))
-        selections.append((offset, _effective_choices(sketch, offset)[1], current + "/composition"))
-    for selected, composition, current in selections:
-        choices, _ = _effective_choices(sketch, selected)
-        selected_methods = {identity for group in choices.values() for identity in group}
-        issues.extend(_marked_references(composition, current, observation_ids | (selected_methods & methods)))
+        issues.extend(_composition_diagnostics(sketch, offset, current, methods, observation_ids))
     return issues
 
 
@@ -442,7 +534,9 @@ def _selected_sketch(
         name=sketch.name,
         alternative_index=selected,
         choices=choices,
+        dependencies=option.dependencies if option else None,
         composition=composition,
+        independent_features=sketch.independent_features(selected),
         conditions=option.conditions if option else (),
         reason=option.reason if option else None,
         mechanisms=tuple(item for item in report.mechanisms if item.id in methods),
@@ -451,3 +545,20 @@ def _selected_sketch(
         complete=not (sketch.gaps or upstream_gaps),
         risk_probes=sketch.risk_probes,
     )
+
+
+def mechanism_sources(observations: SceneObservations, selected: EffectivePlanningSketch) -> dict[str, dict[str, dict[str, tuple[str, ...]]]]:
+    """从生效选择回溯方法, 区分特征主归属与关系参与者, 不推断成员的几何."""
+    owners = {feature: item.id for item in observations.elements for feature in item.feature_ids}
+    relations = {item.id: item.participants for item in observations.relations}
+    index: dict[str, dict[str, dict[str, tuple[str, ...]]]] = {}
+    source: dict[str, tuple[str, ...]]
+    for target, methods in selected.choices.items():
+        if target in owners:
+            source = {"owner": (owners[target],)}
+        else:
+            participants = relations[target]
+            source = {"participants": participants, "participant_elements": tuple(dict.fromkeys(owners.get(ref, ref) for ref in participants))}
+        for method in methods:
+            index.setdefault(method, {})[target] = source
+    return index

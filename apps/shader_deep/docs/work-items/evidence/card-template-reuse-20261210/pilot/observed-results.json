@@ -1,0 +1,1050 @@
+{
+  "runtime_model": "z-ai/glm-5.3-flash",
+  "repetitions_per_condition": 1,
+  "implementation_and_external_visual_review_model": "gpt-6.2-sol",
+  "cohorts": {
+    "r0": {
+      "directory": "runs/template-reuse-pilot-20261210",
+      "source_sha256": {
+        "baseline": "3a85c7f7eab2bc5ea47a556a095ab8cd7fce7dcc1a3d4d956cb4ca8e5c604987",
+        "pilot": "9835e0747996da991b282924c76920dbea0e3089a46ca0c6a1767ab16c63e3f4"
+      },
+      "units": [
+        {
+          "case": "T-C2-15",
+          "prompt": "neutral",
+          "variant": "baseline",
+          "unit": "runs/template-reuse-pilot-20261210/T-C2-15/neutral/baseline/run-01",
+          "workflow_id": "run-qd2h1927",
+          "phase": "gate_b",
+          "reason": "no_submission",
+          "inflight": null,
+          "model_calls_debited": 46,
+          "reference_sha256": "4c59cae9537ff225749d43dc53bbdebc84eb7461a2797632f1715bc7be20c388",
+          "observation_sha256": "8c52d95432fd7b714915104773bde09a487fd7c53cd9812e70e792ab51b30ed3",
+          "planning_sha256": "381ab1d76b119a3bc29dd31df53ffd97e0fb13ed756538348f434474794a5624",
+          "context_notes": [
+            "整图为深色背景上三张叠放的霓虹描边圆角卡片, 无其他文字或物件"
+          ],
+          "elements": [
+            {
+              "id": "E1",
+              "name": "深色背景",
+              "feature_ids": [
+                "F1"
+              ]
+            },
+            {
+              "id": "E2",
+              "name": "青色卡片",
+              "feature_ids": [
+                "F13",
+                "F14",
+                "F15",
+                "F16"
+              ]
+            },
+            {
+              "id": "E3",
+              "name": "紫色卡片",
+              "feature_ids": [
+                "F5",
+                "F6",
+                "F7",
+                "F8"
+              ]
+            },
+            {
+              "id": "E4",
+              "name": "橙色卡片",
+              "feature_ids": [
+                "F9",
+                "F10",
+                "F11",
+                "F12"
+              ]
+            }
+          ],
+          "sketch_status": {
+            "S1": "completed"
+          },
+          "recorded_gate_a_hold": "有多个可选方案, 实验脚本只预设选择唯一方案",
+          "gate_a_policy": "experiment_select_s1_default",
+          "candidate": {
+            "id": "run-0ir3d252:run-0ir3d252-c006",
+            "preview_path": "generation/run-0ir3d252/candidate-006.png",
+            "preview_sha256": "7258ceebe203196307a0d735af4a8ea12ea1278a806b5e43c93008846404c1bc",
+            "code_path": "generation/run-0ir3d252/candidate-006.glsl",
+            "code_sha256": "c04aedfb9e7c588fe2d3a99ed8296914ef6246779a93de3bd65bb70cf32cf422",
+            "review_path": null,
+            "review_sha256": null,
+            "criteria_sha256": "1bf96d5c80b5d952643aeb63752c0e29837b68975aece5cb2b41fd082fdf8b14",
+            "verdict": null,
+            "time": 0.0
+          },
+          "model_request_receipts": null,
+          "planning_received_observation": null,
+          "external_score": {
+            "eligibility": "failed",
+            "ratings_sha256": "8fd5961c1e294d57deb036f3b6a6da81d481c0ea505c85048ab62a56ef995805",
+            "explanation": "no_submission"
+          }
+        },
+        {
+          "case": "T-C2-15",
+          "prompt": "neutral",
+          "variant": "pilot",
+          "unit": "runs/template-reuse-pilot-20261210/T-C2-15/neutral/pilot/run-01",
+          "workflow_id": "run-1rirkmk5",
+          "phase": "gate_b",
+          "reason": null,
+          "inflight": null,
+          "model_calls_debited": 33,
+          "reference_sha256": "4c59cae9537ff225749d43dc53bbdebc84eb7461a2797632f1715bc7be20c388",
+          "observation_sha256": "001629fff0c99e1841196b86fd94bfb14099dfd7639b22a7374eadd24b63a8d7",
+          "planning_sha256": "092e22c7d08475c5bc9cb0140439ab16ad3b24811b3ac6fee422e54111a2773d",
+          "context_notes": [
+            "三卡呈对角阶梯排布: 青卡最后, 紫卡居中, 橙卡最前, 尺寸相近"
+          ],
+          "elements": [
+            {
+              "id": "E1",
+              "name": "深色背景",
+              "feature_ids": [
+                "F1"
+              ]
+            },
+            {
+              "id": "E2",
+              "name": "青色圆角卡片",
+              "feature_ids": [
+                "F2",
+                "F3"
+              ]
+            },
+            {
+              "id": "E3",
+              "name": "紫色圆角卡片",
+              "feature_ids": [
+                "F4",
+                "F5"
+              ]
+            },
+            {
+              "id": "E4",
+              "name": "橙色圆角卡片",
+              "feature_ids": [
+                "F6",
+                "F7"
+              ]
+            },
+            {
+              "id": "E5",
+              "name": "卡片投影群",
+              "feature_ids": [
+                "F8"
+              ]
+            }
+          ],
+          "sketch_status": {
+            "S1": "partial"
+          },
+          "candidate": {
+            "id": "run-bsqya4in:run-bsqya4in-c001",
+            "preview_path": "generation/run-bsqya4in/candidate-001.png",
+            "preview_sha256": "09214529062d9129c7c4ac11780122a73a96fb334c1b37f150d7a1a0112ef970",
+            "code_path": "generation/run-bsqya4in/candidate-001.glsl",
+            "code_sha256": "d0b0e5d9d9accd253b1882e3add85515a885bb6a57bf199183213e859a854d9a",
+            "review_path": "review/run-44jt6sp5/report",
+            "review_sha256": "163de205485d725d3793dd310a8545d56be10bf6467daa9dfaefdef690aff510",
+            "criteria_sha256": "5269c70a7494f2df8046c0ec04cda114e872c2887572bcc2025004151811412d",
+            "verdict": "needs_revision",
+            "time": 0.0
+          },
+          "gate_a_protocol_deviation": "partial plan advanced before completed-only selection policy",
+          "model_request_receipts": null,
+          "planning_received_observation": null,
+          "external_score": {
+            "eligibility": "eligible",
+            "ratings_sha256": "8fd5961c1e294d57deb036f3b6a6da81d481c0ea505c85048ab62a56ef995805",
+            "status": "fail",
+            "assessor": "gpt-6.2-sol",
+            "checks": [
+              {
+                "id": "stack",
+                "status": "fail",
+                "evidence": "full、stack：深底上有青后、紫中、铜前三张圆角卡。青卡上边向右下斜，且三张外缘均出现宽幅辉光，与窄亮边的要求不符。"
+              },
+              {
+                "id": "rear_behind_middle",
+                "status": "fail",
+                "evidence": "teal_exit_top、teal_exit_bottom、stack：上方青卡右边在与紫卡上边相接后，紫面内仍可向下追踪到淡青线。下方青边抵达紫卡左缘后也可见向右延伸的淡青光痕。"
+              },
+              {
+                "id": "middle_behind_front",
+                "status": "fail",
+                "evidence": "purple_exit_top、purple_exit_bottom、stack：上方紫卡右边在铜卡上边处相接后，铜面内仍可追踪一条淡紫竖线。下方紫卡底边相接后，铜面内还留有沿原方向延续的淡线。"
+              },
+              {
+                "id": "front_shadow",
+                "status": "fail",
+                "evidence": "shadow_on_purple、shadow_on_background：铜卡外侧贴边呈亮粉或亮橙，往外逐渐变暗。紫面与背景显示的是贴边增亮，未呈现要求的贴边暗化。"
+              }
+            ]
+          }
+        },
+        {
+          "case": "T-C2-15",
+          "prompt": "original",
+          "variant": "baseline",
+          "unit": "runs/template-reuse-pilot-20261210/T-C2-15/original/baseline/run-01",
+          "workflow_id": "run-lk9_7kjv",
+          "phase": "gate_b",
+          "reason": "diagnosis: 纯数值归因需要目标匹配的外置参数, 结构瓶颈时须检查代码或方法",
+          "inflight": null,
+          "model_calls_debited": 37,
+          "reference_sha256": "4c59cae9537ff225749d43dc53bbdebc84eb7461a2797632f1715bc7be20c388",
+          "observation_sha256": "dd9fc8203708e6068faae1200fc557d9216c5f625b327db80ea297d37a05dd0b",
+          "planning_sha256": "03cfe63187837b500614f34beec0eac50722977d28ed04ca4e76fff7b3780dca",
+          "context_notes": [
+            "单 Pass GLSL 复现: 用 SDF 圆角矩形 + 旋转坐标实现三卡",
+            "半画幅坐标约 (0,0) 左上, (1600,1000) 右下"
+          ],
+          "elements": [
+            {
+              "id": "E1",
+              "name": "暗色背景",
+              "feature_ids": [
+                "F1"
+              ]
+            },
+            {
+              "id": "E2",
+              "name": "后层青色卡片",
+              "feature_ids": [
+                "F2",
+                "F3",
+                "F4",
+                "F5"
+              ]
+            },
+            {
+              "id": "E3",
+              "name": "中层紫色卡片",
+              "feature_ids": [
+                "F6",
+                "F7",
+                "F8",
+                "F9"
+              ]
+            },
+            {
+              "id": "E4",
+              "name": "前层铜色卡片",
+              "feature_ids": [
+                "F10",
+                "F11",
+                "F12",
+                "F13"
+              ]
+            }
+          ],
+          "sketch_status": {
+            "S1": "partial"
+          },
+          "candidate": {
+            "id": "run-mzq34d4i:run-mzq34d4i-c005",
+            "preview_path": "generation/run-mzq34d4i/candidate-005.png",
+            "preview_sha256": "8f7d4929fbc9d69bfe75929fe7d920a568fff1e12ad2cbf9e04970f1c0493673",
+            "code_path": "generation/run-mzq34d4i/candidate-005.glsl",
+            "code_sha256": "652017c5b452b49b8df2cf0a91ef7f203a2169359c5cc9b382a0024218c1045f",
+            "review_path": "review/run-e6itrq92/report",
+            "review_sha256": "1a10de607e97892fcc3f84224406509c8c2425733a60646e2f42636253b38c0e",
+            "criteria_sha256": "918be93f74511c35e0bcccdfadcd848a6127ccdea2bee1335d00f3413d019a9c",
+            "verdict": "needs_revision",
+            "time": 0.0
+          },
+          "gate_a_protocol_deviation": "partial plan advanced before completed-only selection policy",
+          "model_request_receipts": null,
+          "planning_received_observation": null,
+          "external_score": {
+            "eligibility": "eligible",
+            "ratings_sha256": "8fd5961c1e294d57deb036f3b6a6da81d481c0ea505c85048ab62a56ef995805",
+            "status": "fail",
+            "assessor": "gpt-6.2-sol",
+            "checks": [
+              {
+                "id": "stack",
+                "status": "fail",
+                "evidence": "full、stack：三张卡顺序为青后、紫中、铜前，露出的亮边随圆角转弯。青和紫的上边均向右下斜，铜卡上边向右上扬，三张上边的倾角方向不符。"
+              },
+              {
+                "id": "rear_behind_middle",
+                "status": "pass",
+                "evidence": "teal_exit_top、teal_exit_bottom：青卡右亮边止于紫卡上轮廓，青卡下亮边止于紫卡左轮廓。两处紫轮廓连续，紫面内无可追踪青线。"
+              },
+              {
+                "id": "middle_behind_front",
+                "status": "pass",
+                "evidence": "purple_exit_top、purple_exit_bottom：紫卡右亮边止于铜卡上轮廓，紫卡下亮边止于铜卡左轮廓。两处铜轮廓连续，铜面内无可追踪紫线。"
+              },
+              {
+                "id": "front_shadow",
+                "status": "pass",
+                "evidence": "shadow_on_purple、shadow_on_background：铜卡左边外侧的紫面近边较暗，向左逐步变亮。铜卡右下角外侧的暗底也呈局部暗化，沿远离铜卡的方向平缓恢复。"
+              }
+            ]
+          }
+        },
+        {
+          "case": "T-C2-15",
+          "prompt": "original",
+          "variant": "pilot",
+          "unit": "runs/template-reuse-pilot-20261210/T-C2-15/original/pilot/run-01",
+          "workflow_id": "run-cqdhejcb",
+          "phase": "gate_a",
+          "reason": null,
+          "inflight": null,
+          "model_calls_debited": 24,
+          "reference_sha256": "4c59cae9537ff225749d43dc53bbdebc84eb7461a2797632f1715bc7be20c388",
+          "observation_sha256": "cb810714e779dd715a8a59c756708d62458bd00a611b2a09b78cf8423d5e8a86",
+          "planning_sha256": "08edbe8a9120b1ec582be167edc94b0830efa9aee4b37949b3777260a935cbd2",
+          "context_notes": [],
+          "elements": [
+            {
+              "id": "E1",
+              "name": "暗色背景",
+              "feature_ids": [
+                "F1"
+              ]
+            },
+            {
+              "id": "E2",
+              "name": "后层青色圆角卡片",
+              "feature_ids": [
+                "F2",
+                "F3",
+                "F4"
+              ]
+            },
+            {
+              "id": "E3",
+              "name": "中层紫色圆角卡片",
+              "feature_ids": [
+                "F5",
+                "F6",
+                "F7"
+              ]
+            },
+            {
+              "id": "E4",
+              "name": "前层铜色圆角卡片",
+              "feature_ids": [
+                "F8",
+                "F9",
+                "F10"
+              ]
+            }
+          ],
+          "sketch_status": {
+            "S1": "partial"
+          },
+          "recorded_gate_a_hold": "整图方案 S1 尚未完成",
+          "model_request_receipts": null,
+          "planning_received_observation": null,
+          "execution": "stopped_at_experimental_gate",
+          "external_score": {
+            "eligibility": "partial",
+            "ratings_sha256": "8fd5961c1e294d57deb036f3b6a6da81d481c0ea505c85048ab62a56ef995805",
+            "explanation": "整图方案 S1 尚未完成"
+          }
+        },
+        {
+          "case": "T-C4-15",
+          "prompt": "neutral",
+          "variant": "baseline",
+          "unit": "runs/template-reuse-pilot-20261210/T-C4-15/neutral/baseline/run-01",
+          "workflow_id": "run-ipasil5c",
+          "phase": "blocked",
+          "reason": "Analysis ended failed; see analysis/run-6vlcjsqd",
+          "inflight": null,
+          "model_calls_debited": 20,
+          "reference_sha256": "a6c889541042baea550a3775247193b41fe8daaef517ce3d5bde466d9650844b",
+          "observation_sha256": null,
+          "planning_sha256": null,
+          "model_request_receipts": null,
+          "analysis_end": {
+            "status": null,
+            "error": "model_call_limit"
+          },
+          "external_score": {
+            "eligibility": "blocked",
+            "ratings_sha256": "31d4d407f4808aed1bb0cd8cb11bfad96dc78730b08870d4d876c8b8816ef1c6",
+            "explanation": "Analysis ended failed; see analysis/run-6vlcjsqd"
+          }
+        },
+        {
+          "case": "T-C4-15",
+          "prompt": "neutral",
+          "variant": "pilot",
+          "unit": "runs/template-reuse-pilot-20261210/T-C4-15/neutral/pilot/run-01",
+          "workflow_id": "run-nykg73my",
+          "phase": "gate_b",
+          "reason": "diagnosis: 纯数值归因需要目标匹配的外置参数, 结构瓶颈时须检查代码或方法",
+          "inflight": null,
+          "model_calls_debited": 65,
+          "reference_sha256": "a6c889541042baea550a3775247193b41fe8daaef517ce3d5bde466d9650844b",
+          "observation_sha256": "5a3c119acc36218d68198c838d52232a2ed9ba3faa59024834b5a4e3357b4c0a",
+          "planning_sha256": "5e50b5be1e97268c75950b83ebeb7d06bce8dcc9e4f718fdb00392ea4aba6ebb",
+          "context_notes": [],
+          "elements": [
+            {
+              "id": "E1",
+              "name": "渐变背景",
+              "feature_ids": [
+                "F1",
+                "F2",
+                "F3"
+              ]
+            },
+            {
+              "id": "E2",
+              "name": "斜线",
+              "feature_ids": [
+                "F4",
+                "F5"
+              ]
+            },
+            {
+              "id": "E3",
+              "name": "后方玻璃卡片(左上)",
+              "feature_ids": [
+                "F6",
+                "F7",
+                "F8"
+              ]
+            },
+            {
+              "id": "E4",
+              "name": "前方玻璃卡片(右下)",
+              "feature_ids": [
+                "F9",
+                "F10",
+                "F11",
+                "F12"
+              ]
+            }
+          ],
+          "sketch_status": {
+            "S1": "partial"
+          },
+          "candidate": {
+            "id": "run-q15bt5n1:run-q15bt5n1-c005",
+            "preview_path": "generation/run-q15bt5n1/candidate-005.png",
+            "preview_sha256": "1fd555733571164e1fee3b8ea54075c15abddbd20328bfce6b1f938ff741e213",
+            "code_path": "generation/run-q15bt5n1/candidate-005.glsl",
+            "code_sha256": "ac4c949b4003ea0002877387cc99b7bca5e0725638900c7eb8488cd8bc5d4836",
+            "review_path": "review/run-ilx34w8g/report",
+            "review_sha256": "f33098ec7083c83a79fcead19c4b833ff130acdbcba794bbc4bd1eb4b3106c2e",
+            "criteria_sha256": "acb220bd6df1082700041329b13ea5873940fd9d9a2b2e92a136fee7ce3661a8",
+            "verdict": "needs_revision",
+            "time": 0.0
+          },
+          "gate_a_protocol_deviation": "partial plan advanced before completed-only selection policy",
+          "model_request_receipts": null,
+          "planning_received_observation": null,
+          "external_score": {
+            "eligibility": "eligible",
+            "ratings_sha256": "31d4d407f4808aed1bb0cd8cb11bfad96dc78730b08870d4d876c8b8816ef1c6",
+            "status": "fail",
+            "assessor": "gpt-6.2-sol",
+            "checks": [
+              {
+                "id": "stack",
+                "status": "fail",
+                "evidence": "整图和 stack 可见两张错开的圆角卡，且各有窄亮边。后卡上边向右降，前卡上边向右扬，与评分要求的方向相反。overlap_edges 中穿过前卡内部的后卡右边仍是一条锐利、连续的亮线，未见轮廓在交叠边界被明显柔化。"
+              },
+              {
+                "id": "diagonal_three_levels",
+                "status": "fail",
+                "evidence": "diagonal_path 显示斜线连续穿过裸露区、仅前卡区与双卡区。原尺寸的 diagonal_exposed 可见边缘锐利的金线和外侧光晕。diagonal_single 与 diagonal_double 中外侧有浅色晕带，但两处都保留边界锐利、宽度近似的亮白线芯，单层到双层看不出线芯继续变宽、边缘进一步变软。"
+              },
+              {
+                "id": "background_showthrough",
+                "status": "pass",
+                "evidence": "整图和 stack 中，粉光从左上底图延续进后卡，青光在右下前卡内向周围渐淡。pink_light 中粉光向下过渡到紫色，cyan_light 中青色亮区连续扩散到蓝紫色卡面。"
+              }
+            ]
+          }
+        },
+        {
+          "case": "T-C4-15",
+          "prompt": "original",
+          "variant": "baseline",
+          "unit": "runs/template-reuse-pilot-20261210/T-C4-15/original/baseline/run-01",
+          "workflow_id": "run-5ac_7p4u",
+          "phase": "blocked",
+          "reason": "Analysis ended failed; see analysis/run-bswntr80",
+          "inflight": null,
+          "model_calls_debited": 20,
+          "reference_sha256": "a6c889541042baea550a3775247193b41fe8daaef517ce3d5bde466d9650844b",
+          "observation_sha256": null,
+          "planning_sha256": null,
+          "model_request_receipts": null,
+          "analysis_end": {
+            "status": null,
+            "error": "model_call_limit"
+          },
+          "external_score": {
+            "eligibility": "blocked",
+            "ratings_sha256": "31d4d407f4808aed1bb0cd8cb11bfad96dc78730b08870d4d876c8b8816ef1c6",
+            "explanation": "Analysis ended failed; see analysis/run-bswntr80"
+          }
+        },
+        {
+          "case": "T-C4-15",
+          "prompt": "original",
+          "variant": "pilot",
+          "unit": "runs/template-reuse-pilot-20261210/T-C4-15/original/pilot/run-01",
+          "workflow_id": "run-jv87os3k",
+          "phase": "blocked",
+          "reason": "Analysis ended failed; see analysis/run-w5s79kxs",
+          "inflight": null,
+          "model_calls_debited": 20,
+          "reference_sha256": "a6c889541042baea550a3775247193b41fe8daaef517ce3d5bde466d9650844b",
+          "observation_sha256": null,
+          "planning_sha256": null,
+          "model_request_receipts": null,
+          "analysis_end": {
+            "status": null,
+            "error": "model_call_limit"
+          },
+          "external_score": {
+            "eligibility": "blocked",
+            "ratings_sha256": "31d4d407f4808aed1bb0cd8cb11bfad96dc78730b08870d4d876c8b8816ef1c6",
+            "explanation": "Analysis ended failed; see analysis/run-w5s79kxs"
+          }
+        },
+        {
+          "case": "T-C2-01",
+          "prompt": "neutral",
+          "variant": "baseline",
+          "unit": "runs/template-reuse-pilot-20261210/T-C2-01/neutral/baseline/run-01",
+          "workflow_id": "run-cmtx2236",
+          "phase": "gate_b",
+          "reason": "diagnosis: 纯数值归因需要目标匹配的外置参数, 结构瓶颈时须检查代码或方法",
+          "inflight": null,
+          "model_calls_debited": 25,
+          "reference_sha256": "ca485d0a274aab21f2c97fafa807dff18c6a19eb515b36dc94d73912853dc603",
+          "observation_sha256": "4ce90c1fa3fad836839bb2df919667988c1a0a04a8045ba116193781d118e244",
+          "planning_sha256": "57ffc8901e43274b79684f253d9cbfb5b97ace8d5053a81705621bceee0af17a",
+          "context_notes": [],
+          "elements": [
+            {
+              "id": "E1",
+              "name": "白色画布背景",
+              "feature_ids": [
+                "F1"
+              ]
+            },
+            {
+              "id": "E2",
+              "name": "薄荷绿胶囊形按钮",
+              "feature_ids": [
+                "F2",
+                "F3",
+                "F4",
+                "F5"
+              ]
+            }
+          ],
+          "sketch_status": {
+            "S1": "completed"
+          },
+          "gate_a_policy": "experiment_select_s1_default",
+          "candidate": {
+            "id": "run-4zka_t_0:run-4zka_t_0-c003",
+            "preview_path": "generation/run-4zka_t_0/candidate-003.png",
+            "preview_sha256": "396c8413678cbc0dc8764f83e23428eaa1b626dfaf4fead7521036db635aa6b2",
+            "code_path": "generation/run-4zka_t_0/candidate-003.glsl",
+            "code_sha256": "ed93ad58b89de2af9c492559c27cdfc28315493f883acb3d1db0b915e1b01922",
+            "review_path": "review/run-8hga5xae/report",
+            "review_sha256": "c8b8736ba6b558294677097957e55d8a6d2518302180e3f1ec0a30e1d621b52b",
+            "criteria_sha256": "fcfc7beab8d3f9ad8deee9efc97a77515f38c53d61d8a01b08b15d3759aeb91d",
+            "verdict": "needs_revision",
+            "time": 0.0
+          },
+          "model_request_receipts": null,
+          "planning_received_observation": null,
+          "external_score": {
+            "eligibility": "ineligible",
+            "reason": "R0 frozen ratings reference hash differs from actual benchmark clean image"
+          }
+        },
+        {
+          "case": "T-C2-01",
+          "prompt": "neutral",
+          "variant": "pilot",
+          "unit": "runs/template-reuse-pilot-20261210/T-C2-01/neutral/pilot/run-01",
+          "workflow_id": "run-6vg2je8d",
+          "phase": "gate_b",
+          "reason": "no_submission",
+          "inflight": null,
+          "model_calls_debited": 35,
+          "reference_sha256": "ca485d0a274aab21f2c97fafa807dff18c6a19eb515b36dc94d73912853dc603",
+          "observation_sha256": "6dbc3bca81f444777d467ff0fed26dfb58280f79ba6b4a20d1b1e468ba0d0064",
+          "planning_sha256": "4b1bcb1341476c2119403e999dad8f8a0f186c592d3ba5a69c76f6efcde27cb4",
+          "context_notes": [],
+          "elements": [
+            {
+              "id": "E1",
+              "name": "纯白背景",
+              "feature_ids": [
+                "F1"
+              ]
+            },
+            {
+              "id": "E2",
+              "name": "薄荷绿胶囊按钮",
+              "feature_ids": [
+                "F2",
+                "F3"
+              ]
+            }
+          ],
+          "sketch_status": {
+            "S1": "completed"
+          },
+          "gate_a_policy": "experiment_select_s1_default",
+          "candidate": {
+            "id": "run-yczz5g1g:run-yczz5g1g-c001",
+            "preview_path": "revisions/run-yczz5g1g/candidate.png",
+            "preview_sha256": "a72973e8f45c6c5c2f0f259d5aeef52b4146e38dcdf6f38a711ff447e3b0a19b",
+            "code_path": "revisions/run-yczz5g1g/shader.glsl",
+            "code_sha256": "9568ed39356888559f840d4fcf68934067821575db749295ace20cb64ee163ee",
+            "review_path": null,
+            "review_sha256": null,
+            "criteria_sha256": "ce36f9dba2b4fd691bcc0cac0e2d9f50aa3764a68d3611e5f3efa4546e52fb32",
+            "verdict": null,
+            "time": 0.0
+          },
+          "model_request_receipts": null,
+          "planning_received_observation": null,
+          "external_score": {
+            "eligibility": "ineligible",
+            "reason": "R0 frozen ratings reference hash differs from actual benchmark clean image"
+          }
+        },
+        {
+          "case": "liquid-galss-test",
+          "prompt": "neutral",
+          "variant": "baseline",
+          "unit": "runs/template-reuse-pilot-20261210/liquid-galss-test/neutral/baseline/run-01",
+          "workflow_id": "run-e3oynldi",
+          "phase": "gate_a",
+          "reason": null,
+          "inflight": null,
+          "model_calls_debited": 29,
+          "reference_sha256": "2ea796bd2f17cb908e340317b4059df0632ce7630f8cd829f723b59e074cfb67",
+          "observation_sha256": "c2e0305c1399c66e84e0837454a832a018a537612204fc9247ab6a67b55e85a5",
+          "planning_sha256": "794fde8cdfaba9438dc6c23eceb6c20db6469d57f054e85b5b6a4fc74b18f3ca",
+          "context_notes": [
+            "请求为按参考图复刻整张图"
+          ],
+          "elements": [
+            {
+              "id": "E1",
+              "name": "瓷砖墙面背景",
+              "feature_ids": [
+                "F1",
+                "F2"
+              ]
+            },
+            {
+              "id": "E2",
+              "name": "小水珠",
+              "feature_ids": [
+                "F5",
+                "F6",
+                "F7",
+                "F8"
+              ]
+            },
+            {
+              "id": "E3",
+              "name": "大水滴",
+              "feature_ids": [
+                "F9",
+                "F10",
+                "F11",
+                "F12"
+              ]
+            }
+          ],
+          "sketch_status": {
+            "S1": "partial"
+          },
+          "recorded_gate_a_hold": "整图方案 S1 尚未完成",
+          "model_request_receipts": null,
+          "planning_received_observation": null,
+          "execution": "stopped_at_experimental_gate",
+          "external_score": null
+        },
+        {
+          "case": "liquid-galss-test",
+          "prompt": "neutral",
+          "variant": "pilot",
+          "unit": "runs/template-reuse-pilot-20261210/liquid-galss-test/neutral/pilot/run-01",
+          "workflow_id": "run-pu9yz0m_",
+          "phase": "gate_a",
+          "reason": null,
+          "inflight": null,
+          "model_calls_debited": 34,
+          "reference_sha256": "2ea796bd2f17cb908e340317b4059df0632ce7630f8cd829f723b59e074cfb67",
+          "observation_sha256": "4cdd1320981b0780b20a164f76f25fa56d96b32ce1d97729910801046839d0be",
+          "planning_sha256": "92762cbf41760ee6acd00a4d6ded8e9b013a9765188ddfaed263df0c5b526526",
+          "context_notes": [
+            "复刻整张图: 背景渐变+网格线+两块带高光边缘与投影的玻璃水渍/水滴形态"
+          ],
+          "elements": [
+            {
+              "id": "E1",
+              "name": "灰色瓷砖墙面背景",
+              "feature_ids": [
+                "F8",
+                "F9"
+              ]
+            },
+            {
+              "id": "E2",
+              "name": "大水渍(泪滴/瓶状玻璃水斑)",
+              "feature_ids": [
+                "F5",
+                "F6",
+                "F7"
+              ]
+            },
+            {
+              "id": "E3",
+              "name": "小水滴(圆形玻璃水珠)",
+              "feature_ids": [
+                "F1",
+                "F2",
+                "F3",
+                "F4"
+              ]
+            }
+          ],
+          "sketch_status": {
+            "S1": "partial"
+          },
+          "recorded_gate_a_hold": "整图方案 S1 尚未完成",
+          "model_request_receipts": null,
+          "planning_received_observation": null,
+          "execution": "stopped_at_experimental_gate",
+          "external_score": null
+        },
+        {
+          "case": "2d-physics-balls",
+          "prompt": "neutral",
+          "variant": "baseline",
+          "unit": "runs/template-reuse-pilot-20261210/2d-physics-balls/neutral/baseline/run-01",
+          "workflow_id": "run-nbwwkgjx",
+          "phase": "gate_a",
+          "reason": null,
+          "inflight": null,
+          "model_calls_debited": 16,
+          "reference_sha256": "7beeab6b0c683e16ed213393b2a8850b28c1c2e3a89963c671f8902d6d194523",
+          "observation_sha256": "ce5d342775e7406db8f3fdf3c056475f95116cf01d3d49e5a27baeea0ec1c149",
+          "planning_sha256": "774b2473e3ec6b115525cb3e9ca6fe5459e24f6568670b05c979f29a585ddfd4",
+          "context_notes": [],
+          "elements": [
+            {
+              "id": "E1",
+              "name": "浅灰页面背景",
+              "feature_ids": [
+                "F1"
+              ]
+            },
+            {
+              "id": "E2",
+              "name": "白色圆角卡片",
+              "feature_ids": [
+                "F2"
+              ]
+            },
+            {
+              "id": "E3",
+              "name": "彩色齿轮群",
+              "feature_ids": [
+                "F3",
+                "F4",
+                "F5"
+              ]
+            }
+          ],
+          "sketch_status": {
+            "S1": "partial"
+          },
+          "recorded_gate_a_hold": "整图方案 S1 尚未完成",
+          "model_request_receipts": null,
+          "planning_received_observation": null,
+          "execution": "stopped_at_experimental_gate",
+          "external_score": null
+        },
+        {
+          "case": "2d-physics-balls",
+          "prompt": "neutral",
+          "variant": "pilot",
+          "unit": "runs/template-reuse-pilot-20261210/2d-physics-balls/neutral/pilot/run-01",
+          "workflow_id": "run-a6wqfa3h",
+          "phase": "blocked",
+          "reason": "Analysis ended failed; see analysis/run-8zlhwjjo",
+          "inflight": null,
+          "model_calls_debited": 20,
+          "reference_sha256": "7beeab6b0c683e16ed213393b2a8850b28c1c2e3a89963c671f8902d6d194523",
+          "observation_sha256": null,
+          "planning_sha256": null,
+          "model_request_receipts": null,
+          "analysis_end": {
+            "status": null,
+            "error": "model_call_limit"
+          },
+          "external_score": null
+        },
+        {
+          "case": "T-C5-15",
+          "prompt": "neutral",
+          "variant": "baseline",
+          "unit": "runs/template-reuse-pilot-20261210/T-C5-15/neutral/baseline/run-01",
+          "workflow_id": "run-7fsosyvo",
+          "phase": "blocked",
+          "reason": "Analysis ended failed; see analysis/run-gly9k7to",
+          "inflight": null,
+          "model_calls_debited": 20,
+          "reference_sha256": "924c543cfc5f7f83d3e4ec5bd6b82b8b4a58136e59748bff22f73bb97c51fc64",
+          "observation_sha256": null,
+          "planning_sha256": null,
+          "model_request_receipts": null,
+          "analysis_end": {
+            "status": null,
+            "error": "model_call_limit"
+          },
+          "external_score": null
+        },
+        {
+          "case": "T-C5-15",
+          "prompt": "neutral",
+          "variant": "pilot",
+          "unit": "runs/template-reuse-pilot-20261210/T-C5-15/neutral/pilot/run-01",
+          "execution": "not_executed",
+          "blocker": "rejected",
+          "user_decision": "keep_not_executed"
+        }
+      ]
+    },
+    "r1": {
+      "directory": "runs/template-reuse-pilot-r1-20261210",
+      "source_sha256": {
+        "pilot": "20ae54b582cd204dd4cd5dc9a2b51e9422f389d71b2af1eef72ebe16500e267c"
+      },
+      "units": [
+        {
+          "case": "T-C2-15",
+          "prompt": "neutral",
+          "variant": "pilot",
+          "unit": "runs/template-reuse-pilot-r1-20261210/T-C2-15/neutral/pilot/run-01",
+          "workflow_id": "run-rnek9zrn",
+          "phase": "gate_b",
+          "reason": null,
+          "inflight": null,
+          "model_calls_debited": 41,
+          "reference_sha256": "4c59cae9537ff225749d43dc53bbdebc84eb7461a2797632f1715bc7be20c388",
+          "observation_sha256": "b0010b60d0c1ab4269111bf293307b9532bdbab9847ace3e0de3cb8fc1cf75cb",
+          "planning_sha256": "ff585be9d7e106f72b8e3844f9cd3c54ed4732083036da190b9794f7920ec666",
+          "context_notes": [
+            "三张卡片 (E2/E3/E4) 共有外观: 尺寸相近的大圆角矩形, 带霓虹发光描边且在左上角一侧最亮、沿对侧渐弱; 填充均不透明, 亮部沿顶部边、向下渐暗至深色; 下方偏右均带柔和近黑软影 (各见 F2-F8)"
+          ],
+          "elements": [
+            {
+              "id": "E1",
+              "name": "深色背景",
+              "feature_ids": [
+                "F1"
+              ]
+            },
+            {
+              "id": "E2",
+              "name": "青色圆角卡片",
+              "feature_ids": [
+                "F2",
+                "F3"
+              ]
+            },
+            {
+              "id": "E3",
+              "name": "紫罗兰圆角卡片",
+              "feature_ids": [
+                "F4",
+                "F5"
+              ]
+            },
+            {
+              "id": "E4",
+              "name": "橙色圆角卡片",
+              "feature_ids": [
+                "F6",
+                "F7"
+              ]
+            },
+            {
+              "id": "E5",
+              "name": "卡片投影群",
+              "feature_ids": [
+                "F8"
+              ]
+            }
+          ],
+          "sketch_status": {
+            "S1": "completed"
+          },
+          "gate_a_policy": "experiment_select_s1_default",
+          "candidate": {
+            "id": "run-9w551_58:run-9w551_58-c003",
+            "preview_path": "generation/run-9w551_58/candidate-003.png",
+            "preview_sha256": "d0e599cc58c42675efdd229d6a2eb3acfc6c3471e8d341882454b46eb49cfdfc",
+            "code_path": "generation/run-9w551_58/candidate-003.glsl",
+            "code_sha256": "81e1f591f96dbc6b3efc07f46ab282cbef762f8e5d366298349bd6f6cb65205d",
+            "review_path": "review/run-2dyzqssk/report",
+            "review_sha256": "5e8fe21a4b42a700e36bf7e11a18bdbd3f2faae6f7d230f5b9b5ff55cd146420",
+            "criteria_sha256": "34d328304d55f9cb47067d03d222cae67ffc72a6f216aec8788cefc2f67dc867",
+            "verdict": "needs_revision",
+            "time": 0.0
+          },
+          "model_request_receipts": {
+            "planning": 5,
+            "generation": 9
+          },
+          "planning_received_observation": true,
+          "generation_received_selected": true,
+          "external_score": {
+            "eligibility": "eligible",
+            "ratings_sha256": "8fd5961c1e294d57deb036f3b6a6da81d481c0ea505c85048ab62a56ef995805",
+            "status": "fail",
+            "assessor": "gpt-6.2-sol",
+            "checks": [
+              {
+                "id": "stack",
+                "status": "fail",
+                "evidence": "full、stack：两图都是深底上三张错位圆角卡，叠放为青后、紫中、铜前。候选为左下青、居中紫、右上铜；青卡上边向右下斜，紫卡上边也略向右下斜，铜卡上边向右上斜，均与参考图方向相反。左下青边和铜卡左下边外的大面积亮晕也明显超过参考的窄亮边。"
+              },
+              {
+                "id": "rear_behind_middle",
+                "status": "fail",
+                "evidence": "teal_exit_top、teal_exit_bottom：参考的右上裁片可见青卡右边终止在紫卡上边，左下裁片可见青卡下边终止在紫卡左边。候选右上裁片整个是铜面；左下裁片只有青面沿紫卡左边相邻的一段，青卡下边和所需交点未进入裁片。"
+              },
+              {
+                "id": "middle_behind_front",
+                "status": "fail",
+                "evidence": "purple_exit_top、purple_exit_bottom：参考右上裁片可见紫卡右边终止于铜卡上边，左下裁片可见紫卡下边终止于铜卡左边。候选右上裁片整个是铜面，左下裁片为紫面和右上方的泛光，均缺少对应交点。"
+              },
+              {
+                "id": "front_shadow",
+                "status": "fail",
+                "evidence": "shadow_on_purple、shadow_on_background：参考在铜边外侧可见贴边暗化向紫面与暗底回升。候选紫面近铜卡圆角处呈粉白亮晕，离边后变暗。背景裁片中未见铜卡轮廓，裁片左上有蓝紫亮晕，无法沿铜边识别该处投影。"
+              }
+            ]
+          }
+        },
+        {
+          "case": "T-C4-15",
+          "prompt": "neutral",
+          "variant": "pilot",
+          "unit": "runs/template-reuse-pilot-r1-20261210/T-C4-15/neutral/pilot/run-01",
+          "workflow_id": "run-58yqngn0",
+          "phase": "gate_a",
+          "reason": null,
+          "inflight": null,
+          "model_calls_debited": 29,
+          "reference_sha256": "a6c889541042baea550a3775247193b41fe8daaef517ce3d5bde466d9650844b",
+          "observation_sha256": "88858dbebecf70e30416d91747d95eaa0fb37dc6fc1ac6d91b67488f23a080bd",
+          "planning_sha256": "f5ac273ae32a21362865571684e63500b2d9de46935293d6285f455e47d2444e",
+          "context_notes": [
+            "两块玻璃矩形均为半透明毛玻璃圆角矩形, 共有外观: 半透明乳白提亮内部+淡白发光描边; 差异在染色: 后层左部粉红、前层右部蓝青",
+            "光束在玻璃覆盖区共同表现为变宽、变淡、变软的黄雾, 在玻璃外为清晰细黄条(归属E4/R)"
+          ],
+          "elements": [
+            {
+              "id": "E1",
+              "name": "渐变紫蓝背景",
+              "feature_ids": [
+                "F1",
+                "F2",
+                "F3"
+              ]
+            },
+            {
+              "id": "E2",
+              "name": "后层玻璃圆角矩形",
+              "feature_ids": [
+                "F4",
+                "F5",
+                "F6"
+              ]
+            },
+            {
+              "id": "E3",
+              "name": "前层玻璃圆角矩形",
+              "feature_ids": [
+                "F7",
+                "F8",
+                "F9",
+                "F10"
+              ]
+            },
+            {
+              "id": "E4",
+              "name": "斜向黄色光束",
+              "feature_ids": [
+                "F11",
+                "F12",
+                "F13"
+              ]
+            }
+          ],
+          "sketch_status": {
+            "S1": "partial"
+          },
+          "recorded_gate_a_hold": "整图方案 S1 尚未完成",
+          "model_request_receipts": {
+            "planning": 15,
+            "generation": 0
+          },
+          "planning_received_observation": true,
+          "execution": "stopped_at_experimental_gate",
+          "external_score": {
+            "eligibility": "partial",
+            "ratings_sha256": "31d4d407f4808aed1bb0cd8cb11bfad96dc78730b08870d4d876c8b8816ef1c6",
+            "explanation": "整图方案 S1 尚未完成"
+          }
+        }
+      ]
+    }
+  },
+  "r1_offline_render_diagnosis": {
+    "source_candidate": "run-9w551_58:run-9w551_58-c003",
+    "source_code_sha256": "81e1f591f96dbc6b3efc07f46ab282cbef762f8e5d366298349bd6f6cb65205d",
+    "reference_sha256": "4c59cae9537ff225749d43dc53bbdebc84eb7461a2797632f1715bc7be20c388",
+    "frozen_scene": [
+      1600,
+      1000,
+      0.0
+    ],
+    "rgb_mae": {
+      "source": 40.18274,
+      "coords": 37.29981,
+      "glow": 16.48852,
+      "both": 14.16141
+    }
+  }
+}

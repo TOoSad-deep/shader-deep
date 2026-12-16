@@ -114,11 +114,17 @@ before = command('status', 0)
 if (before['phase'], before['revision']) != ('gate_a', 3) or snapshot.read_bytes() != original:
     raise RuntimeError('The workflow CLI could not read the legacy snapshot without changing it')
 
+migrated = command('migrate', 0, '--expected-revision', '3', '--expected-sha256', hashlib.sha256(original).hexdigest(),
+                   '--template-reuse-pilot', 'off')
 decision = run / 'decision.json'
 reason = 'Offline wheel smoke test'
-decision.write_text(json.dumps({'action': 'archive', 'expected_revision': 3, 'reason': reason}), encoding='utf-8')
+approval = {'action': 'archive', 'run_id': run.name, 'expected_revision': migrated['revision'], 'reason': reason}
+decision.write_text(json.dumps(approval), encoding='utf-8')
 archived = command('advance', 1, str(decision))
+receipt = archived.pop('decision_receipt')
 after = command('status', 1)
+if receipt['result']['revision'] != after['revision'] or receipt['result']['phase'] != 'blocked':
+    raise RuntimeError('The archive receipt does not identify the committed result')
 if after != archived or (after['phase'], after['reason']) != ('blocked', reason) or after['revision'] <= before['revision']:
     raise RuntimeError('The workflow CLI did not persist the Gate A archive decision')
 saved = json.loads(snapshot.read_bytes())
@@ -190,10 +196,13 @@ def check_wheel(wheel: Path, *, source_root: Path = SOURCE_ROOT) -> None:
                 "shader_deep/resources/skills/visual-review/profiles/element.md",
                 "shader_deep/resources/skills/visual-review/profiles/scene.md",
                 "shader_deep/resources/skills/scene-planner/SKILL.md",
+                "shader_deep/resources/skills/scene-planner/template-reuse-pilot.md",
                 "shader_deep/resources/skills/scene-planner/references/mechanisms.md",
                 "shader_deep/resources/skills/scene-planner/references/alternatives.md",
                 "shader_deep/resources/skills/scene-planner/references/conditions-and-gaps.md",
                 "shader_deep/resources/skills/scene-observer/SKILL.md",
+                "shader_deep/resources/skills/scene-observer/pilot.md",
+                "shader_deep/resources/skills/scene-observer/references/pilot-grouping.md",
                 "shader_deep/resources/skills/scene-observer/references/grouping.md",
                 "shader_deep/resources/skills/scene-observer/references/relations.md",
                 "shader_deep/resources/skills/scene-observer/references/uncertainty.md",

@@ -17,6 +17,8 @@ from shader_deep.domain.shader_parameters import ParameterSpec
 from shader_deep.infrastructure.storage.parameterized_candidate import CandidateParameters
 from shader_deep.web.jobs import ArchivedProcess, Job, Submission
 from shader_deep.web.server import LocalServer
+from shader_deep.workflows.optimization_workflow import WorkflowState
+from tests.unit_tests.fixtures.workflow_snapshot import save_fixture
 
 
 class StudioLabTests(TestCase):
@@ -66,8 +68,8 @@ class StudioLabTests(TestCase):
                 "code_sha256": hashlib.sha256(code.read_bytes()).hexdigest(),
                 "preview_sha256": hashlib.sha256(reference.read_bytes()).hexdigest(),
             }
-            (directory / "workflow.json").write_text(
-                json.dumps(
+            save_fixture(
+                WorkflowState.model_validate(
                     {
                         "phase": "gate_b",
                         "current_candidate": candidate,
@@ -86,8 +88,7 @@ class StudioLabTests(TestCase):
                         "frozen_criteria_path": candidate["scene_criteria_path"],
                         "frozen_criteria_sha256": candidate["scene_criteria_sha256"],
                     }
-                ),
-                encoding="utf-8",
+                )
             )
         with self.server.jobs.lock:
             request = Submission(mode="workflow" if workflow else "generate", prompt="验证参数")

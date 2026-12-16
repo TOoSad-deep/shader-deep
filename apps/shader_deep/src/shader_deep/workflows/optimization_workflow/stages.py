@@ -15,8 +15,10 @@ from pydantic import ValidationError
 
 from shader_deep.agents.generation.options import GenerationOptions
 from shader_deep.domain.visual_review import DIMENSION_IDS, BoundReviewCriteria, ReviewRequest
+from shader_deep.infrastructure.configuration import workflow_pilot
 from shader_deep.infrastructure.llm.budget import RequestBudget, TokenBalance, meter_requests, workflow_model
 from shader_deep.infrastructure.llm.client import workflow_role_output_limit
+from shader_deep.infrastructure.llm.evidence import trace_workflow
 from shader_deep.infrastructure.storage.artifacts import create_run_directory
 from shader_deep.infrastructure.storage.observation_package import read_observation_snapshot
 from shader_deep.infrastructure.storage.planning_inputs import capture_planning_source
@@ -25,7 +27,7 @@ from shader_deep.infrastructure.storage.snapshots import write_snapshot
 from shader_deep.workflows.analysis.contracts import AnalysisRevision
 from shader_deep.workflows.analysis.entry import run_analysis
 from shader_deep.workflows.configuration import load_analysis_options
-from shader_deep.workflows.optimization_workflow.contracts import ObservationCascade
+from shader_deep.workflows.optimization_workflow.contracts import GateResult, ObservationCascade
 from shader_deep.workflows.optimization_workflow.storage import _asset, _fingerprint, _relative, _save, _trace
 from shader_deep.workflows.planning.cascade import PlanningRevision, observation_impact
 from shader_deep.workflows.planning.entry import run_planning
@@ -43,7 +45,7 @@ if TYPE_CHECKING:
     from shader_deep.domain.scene_planning import ObservationRevisionRequest
     from shader_deep.infrastructure.storage.observation_package import ObservationManifest, ObservationSnapshot
     from shader_deep.infrastructure.storage.planning_package import PlanningPackage
-    from shader_deep.workflows.optimization_workflow.contracts import WorkflowStage, WorkflowState
+    from shader_deep.workflows.optimization_workflow.contracts import GateAuthorization, WorkflowStage, WorkflowState
     from shader_deep.workflows.outcomes import AnalysisOutcome
 
 _T = TypeVar("_T")
@@ -72,11 +74,39 @@ class _StageError(RuntimeError):
     """已启动的阶段失败, 状态中保留已预留成本和独立运行证据."""
 
 
+def _with_gate_result(state: WorkflowState) -> WorkflowState:
+    """仅结算持锁执行的最后一次申请. 原稿、余额和回执使用同一快照版本."""
+    rows = state.gate_authorizations
+    if not rows or rows[-1].result is not None or state.pending_stage or state.inflight:
+        return state
+    candidate = state.current_candidate
+    result = GateResult(
+        revision=state.revision,
+        phase=state.phase,
+        round=state.round,
+        candidate_id=candidate.id if candidate else None,
+        review_sha256=candidate.review_sha256 if candidate else None,
+        pending_review_candidate_id=state.pending_review_candidate_id,
+        comparison_candidate_ids=state.comparison_candidate_ids,
+        observation_path=state.observation_path,
+        planning_path=state.planning_path,
+        criteria_path=state.criteria_path,
+        delivery_path=state.delivery_path,
+        reason=state.reason,
+        remaining_model_calls=state.remaining_model_calls,
+        remaining_output_tokens=state.remaining_output_tokens,
+        remaining_total_tokens=state.remaining_total_tokens,
+    )
+    sealed = rows[-1].model_copy(update={"result": result})
+    return state.model_copy(update={"gate_authorizations": (*rows[:-1], sealed)})
+
+
 @dataclass
 class _Context:
     state: WorkflowState
     model: BaseChatModel | None = None
     stage_claim: WorkflowStage | None = None
+    pending_authorization: GateAuthorization | None = None
 
     def __post_init__(self) -> None:
         self.model = workflow_model(self.model)
@@ -86,14 +116,31 @@ class _Context:
         return Path(self.state.directory)
 
     def update(self, **values: object) -> WorkflowState:
+        return self._commit(values, settle=False)
+
+    def _commit(self, values: dict[str, object], *, settle: bool) -> WorkflowState:
+        # 预检可能回读旧版 VISTA. 授权不可提前进入旧快照, 与实际第一次状态变更一起发布.
+        if self.pending_authorization is not None:
+            values["gate_authorizations"] = (*self.state.gate_authorizations, self.pending_authorization)
+            self.pending_authorization = None
         self.state = self.state.model_copy(update={**values, "revision": self.state.revision + 1})
         if "current_candidate" in values or "attempts" in values:
             messages = tuple(f"{key}: {source} → {target}" for key, (source, target) in self.state.escalation_routes().items())
             self.state = self.state.model_copy(update={"escalations": messages})
+        if settle:
+            self.state = _with_gate_result(self.state)
         self.state = _save(self.state)
         if any(key in values for key in ("phase", "current_candidate", "planning_path", "observation_path", "frozen_criteria_path", "delivery_path")):
             _trace(self.state, "state", changed=sorted(values))
         return self.state
+
+    def settle_gate(self, **values: object) -> WorkflowState:
+        """持锁结算本次决定, 分步提交直到最后一个节点交回门禁才有结果."""
+        state = self.state
+        rows = state.gate_authorizations
+        if not values and (not rows or rows[-1].result is not None or state.pending_stage or state.inflight):
+            return state
+        return self._commit(values, settle=True)
 
     def asset(self, path: str | None) -> Path:
         if path is None:
@@ -137,6 +184,7 @@ class _Context:
             visual_memory=state.visual_memory,
             optimize_parameters=True,
             scoped_refinements=True,
+            verify_revisions=state.revision_mode != "legacy",
             vista_root=self.directory / "vista" if state.vista_reference_record is not None else None,
         )
 
@@ -184,14 +232,29 @@ class _Context:
             self.update(budget_stop=msg)
             raise _BudgetExhaustedError(msg)
         # 执行前预留, 进程异常退出后也不会重复使用可能已消耗的额度.
-        self.update(remaining_model_calls=available - reserved, inflight=label)
+        # 单独重试归因不扣大轮. 准备材料成功后, 随首次预留登记可返回的已评稿.
+        retry = self.pending_authorization and self.pending_authorization.action == "retry_diagnosis"
+        origin = self.state.exploration_origin_id if retry else self.state.protection_fallback_id
+        self.update(remaining_model_calls=available - reserved, inflight=label, protection_fallback_id=origin)
         meter = self.budget(label)
         _trace(self.state, "stage_start", stage=label, calls_reserved=reserved)
         config = merge_configs(
             ensure_config(), {"metadata": {"shader_workflow": self.directory.name, "workflow_round": self.state.round, "workflow_stage": label}}
         )
+        revision = self.state.revision_operation
+        stage_id = f"{self.directory.name}:{self.state.revision}:{label}"
+
+        def evidence(row: dict[str, object]) -> None:
+            _trace(self.state, "model_evidence", stage=label, stage_id=stage_id, operation_id=revision.id if revision else None, **row)
+
         try:
-            with closing(meter), meter_requests(meter), set_config_context(config) as stage_context:
+            with (
+                workflow_pilot(enabled=self.state.template_reuse_pilot),
+                closing(meter),
+                meter_requests(meter),
+                trace_workflow(evidence),
+                set_config_context(config) as stage_context,
+            ):
                 result = stage_context.run(operation, reserved)
             spent = count(result, reserved)
         except Exception as exc:  # 模型及制品阶段都必须保留预算预留和失败事实.
@@ -219,11 +282,14 @@ class _Context:
             self.update(budget_stop=meter.exhausted)
         return result
 
-    def check_round(self) -> None:
+    def check_round(self, *, exploration_stage: str | None = None, **changes: object) -> None:
         if self.state.round >= self.state.max_rounds:
             msg = "Global round budget exhausted; archived the best available candidate"
             raise _BudgetExhaustedError(msg)
-        self.update(round=self.state.round + 1)
+        # 探索起点和授权必须与扣轮同时落盘, 不能先消费再补恢复指针.
+        if exploration_stage and (origin := self.state.exploration_origin_id):
+            changes.update(protection_fallback_id=origin, inflight=exploration_stage)
+        self.update(round=self.state.round + 1, **changes)
 
 
 def _calls(value: object, reserved: int) -> int:
@@ -475,6 +541,7 @@ def _prepare_criteria(
                 previous=previous,
                 affected_sources=affected,
                 redraft_reason=redraft_reason,
+                member_checks=context.state.revision_mode != "legacy",
             ),
             lambda _result, _: 1,
         )

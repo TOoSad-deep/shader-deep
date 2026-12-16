@@ -14,9 +14,10 @@ from shader_deep.workflows.optimization_workflow.candidates import _read_diagnos
 from shader_deep.workflows.optimization_workflow.contracts import GateADecision, GateBDecision
 from shader_deep.workflows.optimization_workflow.delivery import _delivery_exists
 from shader_deep.workflows.optimization_workflow.entry import _apply_gate, _check_active_candidate, _check_revision, _validate_scene_regions
-from shader_deep.workflows.optimization_workflow.revisions import _diagnosed_target, _guarded_target, _unprotected_checks
+from shader_deep.workflows.optimization_workflow.revisions import safe_numeric_target
 from shader_deep.workflows.optimization_workflow.stages import _Context, _read_draft
 from shader_deep.workflows.optimization_workflow.storage import _lock, _trace, read_workflow
+from shader_deep.workflows.optimization_workflow.visual_decision import automatic_pause
 from shader_deep.workflows.planning.review_criteria import validate_criteria_sources
 
 if TYPE_CHECKING:
@@ -43,13 +44,15 @@ class _Step:
 def autonomy_can_continue(state: WorkflowState) -> bool:
     """检查这个已启用策略的门禁能否请求新一轮确定性判断."""
     return (
-        state.autonomous
+        state.schema_version == "shader_workflow_v2"
+        and state.autonomous
         and state.autonomy_status != "running"
         and state.phase in {"gate_a", "gate_b"}
         and state.model_budget_available
         and state.round < state.max_rounds
         and (state.phase != "gate_a" or state.remaining_model_calls >= _MIN_GENERATE_AND_REVIEW_CALLS)
         and not (state.inflight or state.pending_stage)
+        and (state.phase != "gate_b" or _revision_pause(state) is None)
     )
 
 
@@ -91,11 +94,26 @@ def _freezeable_selection(context: _Context, package: PlanningPackage, sketch: P
     return _Step(GateADecision(action="generate_scene", sketch_id=sketch.id, criteria=criteria), sha256(basis.encode()).hexdigest())
 
 
+def _revision_pause(state: WorkflowState) -> str | None:
+    if state.revision_operation and any(
+        row.actor == "human" and row.expected_revision == state.revision_operation.started_revision for row in state.gate_authorizations
+    ):
+        return "本次人工修订只批准了一个起点, 请在门禁 B 选择下一步。"
+    if state.revision_status in {"generating", "kept", "unreviewed", "pending", "failed"}:
+        return state.reason or "本次修订已保留起点或仍待评审, 请人工决定下一步。"
+    return automatic_pause(state, state.current_candidate) if state.current_candidate else None
+
+
 def _revision(context: _Context) -> _Step | str:
     state = context.state
     candidate = state.current_candidate
     if candidate is None or candidate.review_path is None:
         return "当前候选缺少正式评审, 请人工查看现有材料。"
+    return _revision_pause(state) or _assessed_revision(context, candidate)
+
+
+def _assessed_revision(context: _Context, candidate: WorkflowCandidate) -> _Step | str:
+    state = context.state
     _check_active_candidate(state, candidate)
     report = _require_review(context, candidate)
     assessment = report.assessment_summary
@@ -129,9 +147,8 @@ def _diagnosed_revision(context: _Context, candidate: WorkflowCandidate, report:
 def _safe_numeric(context: _Context, candidate: WorkflowCandidate, report: ReviewPackage, proposal: RevisionProposal) -> bool:
     if candidate.render_record_path is None or any(not item.parameter_names for item in proposal.items):
         return False
-    target = _diagnosed_target(report, candidate, proposal)
-    _, guards = _guarded_target(context, target)
-    return bool(target.regions) and not _unprotected_checks(report, guards)
+    safe_numeric_target(context, candidate, report, proposal)
+    return True
 
 
 def _next_step(state: WorkflowState) -> _Step | str:
@@ -190,10 +207,10 @@ def _execute(state: WorkflowState, step: _Step, model: BaseChatModel | None) -> 
     if step.identity in state.autonomy_steps:
         return _finish(state, "相同材料的自动动作已执行过, 请人工决定下一步。")
     pending = _Context(state).update(autonomy_steps=(*state.autonomy_steps, step.identity))
-    decision = step.decision.model_copy(update={"expected_revision": pending.revision})
+    decision = step.decision.model_copy(update={"expected_revision": pending.revision, "run_id": Path(pending.directory).name})
     _trace(pending, "autonomy_command", action=decision.action, basis=step.identity, autonomy_run_id=state.autonomy_run_id)
     try:
-        updated = _apply_gate(pending, decision, model)
+        updated = _apply_gate(pending, decision, model, automatic=True)
     except (OSError, ValueError, TypeError, RuntimeError) as exc:
         return _finish(read_workflow(Path(state.directory)), f"下一步执行受阻, 请人工查看运行记录。{exc}")
     if updated.round <= state.round:
@@ -223,7 +240,7 @@ def run_autonomy(directory: Path, *, expected_revision: int | None = None, model
 
     Args:
         directory: 已显式启用自主推进的工作流目录.
-        expected_revision: 提交者最后读取的快照版本.
+        expected_revision: 必填, 提交者最后读取的快照版本.
         model: 可注入各自动阶段使用的模型.
 
     Returns:
@@ -251,7 +268,7 @@ def cancel_autonomy(directory: Path, *, expected_revision: int | None = None) ->
 
     Args:
         directory: 工作流目录.
-        expected_revision: 同一自动会话期间观察到的任意快照版本.
+        expected_revision: 必填, 同一自动会话期间观察到的任意快照版本.
 
     Returns:
         当前快照。仍在执行的会话将于动作结算后保存取消原因.
@@ -268,7 +285,7 @@ def cancel_autonomy(directory: Path, *, expected_revision: int | None = None) ->
     if session is None:
         _check_revision(state, expected_revision)
         return state
-    if expected_revision is not None and not ((state.autonomy_started_revision or 0) <= expected_revision <= state.revision):
+    if type(expected_revision) is not int or not ((state.autonomy_started_revision or 0) <= expected_revision <= state.revision):
         msg = "自主会话已变更, 请刷新后取消。"
         raise ValueError(msg)
     # 跨进程只发送会话相关的取消信号, 现有工作流锁仍保护唯一状态作者.

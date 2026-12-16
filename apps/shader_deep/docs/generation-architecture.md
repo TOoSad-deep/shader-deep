@@ -27,9 +27,13 @@
 | 已执行调用的代码引用化、旧错误收回与当轮内容展开 | [history.py](../src/shader_deep/agents/generation/history.py), 仅构建发送请求的副本 |
 | 工具准入、模型预算、完整预览呈现及完成资格 | [middleware.py](../src/shader_deep/agents/generation/middleware.py)、[session.py](../src/shader_deep/agents/generation/tools/session.py) |
 
-记忆模式增加 `list_materials` 和 `read_materials`。每轮提供固定要求、参考图、已选方案正文和最新成功候选的源码、预览及生效参数。已验证片段和修订基线预览在首轮随固定材料提供，历史候选及优化拐点可按材料 ID 再读。失败反馈与主动回看在紧接着的一轮展开。SDK 原始消息保留，发给模型的请求保持工具调用与响应配对。
+记忆模式增加 `list_materials` 和 `read_materials`。每轮提供固定要求、参考图、已选方案正文和最新成功候选的源码、预览及生效参数。已验证片段在首轮随固定材料提供。授权的同帧修订起点 B 每轮随参考图提供。回看本轮旧稿或优化拐点的完整预览时，同轮补齐该稿的源码和生效参数。失败反馈与主动回看在紧接着的一轮展开。SDK 原始消息保留，发给模型的请求保持工具调用与响应配对。
 
-目录与局部图不授予完成资格. 本轮可选清单包含此前已呈现及本次实际携带整图的本会话成功候选; 新呈现资格在模型成功返回后、工具执行前提交. 未成功的请求不提交新资格, 同批新渲染仍需后续请求实际呈现整图. 资格与状态不证明视觉验收.
+从首稿起，[请求材料检查](../src/shader_deep/agents/generation/comparison.py)都先按固定任务、方案和原图核对实际装配结果。普通模式逐稿检查预览与候选文件，记忆模式还按材料索引核对默认内容，并将回看工具消息与原读取结果配对。仅有成功渲染记录或材料 ID 不能登记呈现。首次修订缺少 B 预览时仍可报告受阻，不能编辑、重写、保留或选稿。已看过 B 后再缺图或缺正文也不能沿用旧授权。通过装配检查后，[请求证据记录器](../src/shader_deep/infrastructure/llm/README.md#逐请求证据)再核对模型入口和每次原生发送。
+
+目录与局部图不授予完成资格。没有历史 B 时，成功呈现过整图的本会话候选可供回选。有 B 时，曾经呈现只授予继续修改的资格。选稿要求当前成功请求同时含参考图、B 与所选候选 C 的整图、身份和原尺寸对照。记忆模式回选旧稿先用 `read_materials` 回读完整预览，普通模式请求选择未显示的旧稿会触发下一轮补看。请求失败、只读目录或同批刚发起回读都不授予新资格。模型完成自检后仍待独立评审。
+
+[同位比较](../src/shader_deep/agents/generation/comparison.py)核对当前请求中带标签的 PNG 与原件摘要。可靠窗口按相同位置附加参考、B 和当前候选裁片，重复窗口只展开一次。请求 `current_revision_comparisons` 与 Studio 的原尺寸对照均取自该稿的 `revision_evidence`。原尺寸误差按候选、直接父稿 P 和起点 B 分列，`candidate_pixel_comparisons` 另列含 B 在内的缩略对照。选稿记录保留本次请求号和材料摘要，不能用于证明模型实际理解。
 
 渲染预算与模型预算分别控制. 显式 `max_model_calls` 优先; 省略时原模式保持 `max_attempts + 2`, 记忆模式为 12. 图步数、反馈、追踪及 `run.json` 使用同一解析值, 自动摘要保持关闭, SDK 网络重试不另外计入逻辑模型轮次.
 
@@ -37,19 +41,28 @@
 
 ### 完整工作流内的单目标修订
 
-完整工作流的整图生成先用 `render_shader` 建立可渲染基线。出现成功基线后，`patch_shader` 从已看过的候选出发，指定当前生效方案的一项 F/R、左上原点目标框、预期变化和一对唯一匹配的源码片段。每个片段最多 8 行、1200 字符。程序保留基线的其他代码和实际参数，重新渲染整图。源代码只改一处仍可能影响目标框外，因此同时记录框内和框外的原分辨率白底 RGB 与 Alpha 误差，供比较和回选。使用参数优化时显式指定同一 F/R 的参数白名单和目标区域。
+首轮整图生成先用 `render_shader` 建立可渲染基线。已有同帧起点 B 时，工作流通过 `run_generation_from_planning(..., revision_policy=...)` 传入经核验的来源。单独提供历史材料只可参考。两种上下文都须在同一次成功的模型请求中呈现完整源码、实参和预览，随后才允许引用 B。
+
+有合格父版后，`patch_shader` 从已看过的候选出发，指定获批冻结检查键、左上原点目标框、预期变化和一对唯一匹配的源码片段。没有冻结目标时使用生效方案 F/R。有冻结目标时，短 F/R 必须能解析到唯一要求，临时补丁框不能扩张已有授权范围。每个片段最多 8 行、1200 字符。程序保留基线的其他代码和实际参数，重新渲染整图。源代码只改一处仍可能影响目标框外，因此同时记录框内和框外的原分辨率白底 RGB 与 Alpha 误差，供比较和回选。使用参数优化时显式指定同一 F/R 的参数白名单和目标区域。
+
+- [联合锁定预检](../src/shader_deep/domain/visual_revision.py)按每个通道分别计算零容差锁的区域并集。Alpha 和三种可见颜色都已固定时，拆成多条锁也不会再对该区域发起试改。工作流在扣轮前检查，补丁和数值搜索在领取尝试前检查实际窗口。正容差、未覆盖的通道和结构等价任务单独判断。渲染后仍按每一份原始锁图、通道和比较方式复核。
+- 已授权的 B 可以直接作为补丁父版，无需再渲染一次。历史稿不在 `finish_shader` 和会话内 `optimize_uniforms` 的可选清单里。生成角色可以用 `keep_baseline(baseline_id, reason)` 结束修订。跨函数重写时在 `render_shader` 填 `rewrite_reason`。违规首稿不会挡住第二次重写。有可编辑新稿后继续逐处试改。
+- [生成资格](../src/shader_deep/agents/generation/tools/verification.py)对普通试稿、补丁、寻优结果和可回选的拐点调用[原图核验](../src/shader_deep/imaging/visual_revision.py)。每份候选的 `run.json → revision_evidence` 记录相对父稿的 `direct`、相对起点的 `cumulative`、对参考图的误差、目标与硬锁证据。原尺寸 8 位渲染按扩位后的 RGBA 预乘整数判等，隐藏颜色、黑白底显示和误差另记。观察到框内变化仍须独立判断对象是否改善。
+- `finish_shader` 可用 `target_claims` 保存逐项陈述。全帧重复、全部目标均已可靠完整覆盖且逐项未变化、硬锁越界或证据损坏时不可作为新视觉成果送审。部分变化时保留未变目标。覆盖不全或缺少可信框时可独立送评，保留证据不足标记。同一区域内的像素变化只按并集计数，不能证明各项属性都已改善。完全锁定的未变项独自不能触发继续试改。候选回选须再次核验。首轮无历史起点时使用首张合法图作为后续对照。旧版工作流通过 `GenerationOptions(verify_revisions=False)` 保留原资格规则。
+
+- 预先声明 `extract_uniform:<name>` 后，程序在模型调用前核对同帧起点、参数模式、名称及起点的实际声明。缺少指定活动参数或可调范围的首稿可以填写重写原因后重交，原预算不重置。已有正确声明后恢复局部修改限制。选稿仍需验证当前帧等价和每条硬锁。
 
 普通整图一轮默认最多尝试 64 次。创建工作流时可用 `max_scene_attempts` 设置正整数上限，双方案对照按每侧计算。单方案生成按渲染上限额外留 4 次调用供回看、纠错和选稿，实际分配还取决于全局剩余调用与独立评审所需额度。所有阶段共用 token 预算。局部探针使用自身额度。生成自检提交选定的候选、理由和 `remaining_targets`。还有已知可改善项、可渲染且至少剩两次模型调用时，程序要求继续试改并回看。有资格的较早版本仍可送评。独立评审只接收选定版本并给出视觉结论。单次改动的基线、目标、机制、源码差异和误差写入 `run.json` 的 `patch_history`，选定时的剩余目标和额度写入 `selection_check`。
 
 ## 参数化候选与局部试验
 
-整图规划入口默认允许参数化 GLSL，PNG 和旧报告入口可通过 `--optimize-parameters` 开启。参数声明与实际赋值由[参数合同](../src/shader_deep/domain/shader_parameters.py)校验。生成工具在浏览器工作线程执行，`optimize_uniforms` 占用一次渲染尝试，内部默认进行最多 48 次像素评估。模型可将 `max_evaluations` 设为 1–128 次，含起点评估。省略 `anchors` 时继承参考图测量锚点，传入 `[]` 时关闭继承。优化前后 PNG 对应同一基线 GLSL。记忆模式可通过 `read_materials` 回看优化回执里的拐点预览。选择胜出候选或拐点前，模型须收到相应的完整预览。
+整图规划入口默认允许参数化 GLSL，PNG 和旧报告入口可通过 `--optimize-parameters` 开启。参数声明与实际赋值由[参数合同](../src/shader_deep/domain/shader_parameters.py)校验。生成工具在浏览器工作线程执行，`optimize_uniforms` 占用一次渲染尝试，内部默认进行最多 48 次像素评估。模型可将 `max_evaluations` 设为 1–128 次，含起点评估。省略 `anchors` 时，已授权修订仅继承本次批准的评分锚点，普通整图规划不自动加入未绑定成员的观察测量。传入 `[]` 时关闭继承。优化前后 PNG 对应同一基线 GLSL。记忆模式可通过 `read_materials` 回看优化回执里的拐点预览。选择胜出候选或拐点前，模型须收到相应的完整预览。
 
 `WebGL2Renderer.render(..., uniforms=...)` 在链接后核对参数名称与类型。`optimization_session` 在一次编译后接受多次参数赋值，每次绘制可以读取多个区域的原始 RGBA。正式 PNG 经同一程序导出。优化器维护目标采样、边缘与保护区域三层证据，搜索缺乏有效下降时返回 `structure_bottleneck`。起点已满足数值目标时返回 `baseline_satisfied`，保留原候选供视觉判断。
 
 `run_generation_from_planning` 可接收 `verified_snippets`、`local_probe` 或已批准修订材料。每份片段保存局部条件、实际 GLSL、预览和报告指纹。整图请求读取本轮固定副本。局部基线补丁的 `glsl_code` 工具参数是用于替换固定片段的源码。整图和局部的选择仍由人工作业门禁确认，详见[流程优化实施](work-items/workflow-optimization-implementation-20261125.md)。
 
-局部片段的复用由[局部试验规则](../src/shader_deep/domain/local_probe.py)核对参考图、要求、目标依赖、方法、条件和实际帧。基于整图源码的局部补丁还须属于原方案。双方案对照只使用双方均可复用的片段。补丁、参数优化与本轮候选烘焙核对参数记录中的时刻；历史修订基线保留原候选和实参，可作为新帧的输入。
+局部片段的复用由[局部试验规则](../src/shader_deep/domain/local_probe.py)核对参考图、要求、目标依赖、方法、条件和实际帧。普通代理试画使用 `proxy_v2` 绑定完整观察、所选方案正文、层序、方法及代理取样说明。普通纯色试画使用 `solid_v2` 核对[各选择的独立依据](../src/shader_deep/workflows/planning/README.md#纯色试画的独立依据)。旧指纹及基于整图源码的局部补丁限原包原选择。依赖人工解释的旧替换正文没有绑定当时的取样解释，因此不复用代理或纯色片段。备选的生效解释见[合成依赖确认](../src/shader_deep/workflows/planning/README.md#合成依赖确认)。双方案对照只使用双方均可复用的片段。补丁、参数优化与本轮候选烘焙核对参数记录中的时刻。历史修订基线保留原候选和实参，可作为新帧的输入。
 
 正式规划捕获的参考 PNG 用于当轮模型请求、补丁误差、参数优化和双方案的正式评审。对照评审直接用两侧各自捕获的同版原图字节生成评审输入。
 
@@ -76,7 +89,7 @@ flowchart TD
 
 ## 目录设计
 
-以下目录展示报告兼容、生成和渲染模块。现行整图规划包入口为 `workflows/generation_from_planning.py`，由 `infrastructure/storage/generation_planning_inputs.py` 捕获输入。
+以下目录展示报告兼容、生成和渲染模块。现行整图规划包入口为 `workflows/generation_from_planning.py`，由 `infrastructure/storage/generation_planning_inputs.py` 捕获输入。模型请求的 `planning_scheme.selected` 携带生效 `choices` 与 `composition`。启用 `SHADER_DEEP_TEMPLATE_REUSE_PILOT=1` 时，生成提示进一步要求按组合说明中的复用范围、实例参数、层序与底层来源实现单 Pass。
 
 ```text
 src/shader_deep/

@@ -46,6 +46,7 @@ class ObservationManifest(ObservationModel):
     schema_version: Literal["scene_observations_v1"] = "scene_observations_v1"
     reference: ObservationReference
     status: Literal["completed", "partial"]
+    probe_reuse_scope: Literal["selected_plan"] | None = Field(default=None, exclude_if=lambda value: value is None)
     context_notes: tuple[Text, ...] = ()
     open_questions: tuple[ObservationIssue, ...] = ()
     gaps: tuple[ObservationIssue, ...] = ()

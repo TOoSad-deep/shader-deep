@@ -17,6 +17,22 @@ RenderFrameOverrides = tuple[int | None, int | None, float | None]
 
 
 @dataclass(frozen=True, kw_only=True)
+class GenerationHandoff:
+    """由调用方在生成之前固定的交接身份. 对照时每侧各有一份."""
+
+    workflow_id: str
+    operation_id: str
+    criteria_sha256: str | None
+    reference_sha256: str
+    observation_sha256: str
+    planning_sha256: str
+    sketch_id: str
+    alternative_index: int | None
+    frame: tuple[int, int, float]
+    local: bool
+
+
+@dataclass(frozen=True, kw_only=True)
 class GenerationOptions:
     """单次生成运行的渲染条件和预算.
 
@@ -31,6 +47,8 @@ class GenerationOptions:
         optimize_parameters: 启用参数化候选和受限数值优化工具.
         vista_root: 调用方绑定的本工作流 VISTA 图库, 供生成按记录名回看历史结果.
         scoped_refinements: 工作流整图有成功基线后, 仅允许定向源码补丁或参数优化.
+        verify_revisions: 整图小步修订核对实际变化和保护. 历史工作流关闭以保持原资格规则.
+        handoffs: 正式工作流或对照按选择顺序传入的交接身份, 独立单稿可省略.
     """
 
     width: int = 512
@@ -43,6 +61,8 @@ class GenerationOptions:
     optimize_parameters: bool = False
     vista_root: Path | None = None
     scoped_refinements: bool = False
+    verify_revisions: bool = True
+    handoffs: tuple[GenerationHandoff, ...] = ()
 
     @property
     def frame(self) -> tuple[int, int, float]:
@@ -68,7 +88,7 @@ class GenerationOptions:
         if isinstance(self.time, bool) or not isinstance(self.time, (int, float)) or not math.isfinite(self.time):
             msg = "time must be a finite number of seconds"
             raise ValueError(msg)
-        for name in ("visual_memory", "optimize_parameters", "scoped_refinements"):
+        for name in ("visual_memory", "optimize_parameters", "scoped_refinements", "verify_revisions"):
             if not isinstance(getattr(self, name), bool):
                 msg = f"{name} must be a boolean"
                 raise TypeError(msg)

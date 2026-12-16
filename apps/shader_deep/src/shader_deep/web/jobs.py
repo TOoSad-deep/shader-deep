@@ -39,11 +39,13 @@ from shader_deep.workflows.optimization_workflow import (
     read_exploration,
     read_workflow_view,
     workflow_artifact,
+    workflow_decision_receipt,
 )
 from shader_deep.workflows.optimization_workflow.query import gate_asset, gate_b_status, workflow_gate_options
 
 if TYPE_CHECKING:
     from shader_deep.domain.exploration import ExplorationClassification
+    from shader_deep.workflows.optimization_workflow import GateAuthorization
 
 TEXT_LIMIT = 24_000
 LEGACY_PERSPECTIVES = 3
@@ -147,15 +149,16 @@ def _legacy_workflow_details(directory: Path, *, for_display: bool) -> dict[str,
     return raw
 
 
-def _check_job_decision(directory: Path, state: WorkflowState | None, decision: bytes, *, interrupted: bool) -> None:
+def _check_job_decision(directory: Path, state: WorkflowState | None, decision: bytes, *, interrupted: bool) -> GateAuthorization | None:
     if state is None:
         # 旧快照的阶段只用于选择输入合同, 即使字段有效也不允许写入.
         phase = _legacy_workflow_details(directory, for_display=False).get("phase")
         if isinstance(phase, str) and phase in {"gate_a", "gate_b", "blocked"}:
             decode_gate_decision(phase, decision)
-    elif not interrupted:
-        parse_workflow_decision(state, decision, require_revision=True)
-        return
+    elif not interrupted or _can_return_after_interrupt(directory, state):
+        choice = parse_workflow_decision(state, decision, require_revision=True)
+        if not interrupted or (choice.action == "restore_protected" and choice.candidate_id == state.protection_fallback_id):
+            return workflow_decision_receipt(state, choice)
     msg = "门禁状态已变化或无法校验, 请刷新后重新确认"
     raise ValueError(msg)
 
@@ -212,6 +215,17 @@ class ArchivedProcess:
 INTERRUPTED = -255
 LEDGER = ".studio-job"
 PROCESS_LOCK = ".studio-process"
+
+
+def _can_return_after_interrupt(directory: Path, state: WorkflowState) -> bool:
+    """旧任务缺退出回执时, 仅在原进程锁已释放且起点可复核时开放显式返回."""
+    if not state.protection_fallback_id or state.schema_version != "shader_workflow_v2":
+        return False
+    lock = directory.parent.parent / PROCESS_LOCK
+    if lock.is_symlink() or not lock.is_file() or ArchivedProcess(INTERRUPTED, lock).poll() is None:
+        return False
+    allowed = workflow_gate_options(state)["allowed_actions"]
+    return isinstance(allowed, list) and "restore_protected" in allowed
 
 
 @dataclass
@@ -317,6 +331,8 @@ class Job:
         details = _workflow_files(directory, state, legacy=workflow is None)
         if code is not None and not self.cancelled and code != INTERRUPTED and workflow is not None:
             details.update(workflow_gate_options(workflow))
+        elif code == INTERRUPTED and workflow and not self.cancelled and _can_return_after_interrupt(directory, workflow):
+            details.update(run_id=directory.name, allowed_actions=["restore_protected"], autonomy_can_continue=False)
         elif code is not None:
             details["criteria_retry_available"] = False
             if state.get("phase") in ("gate_a", "gate_b"):
@@ -414,7 +430,7 @@ class Job:
         key = self._snapshot_key(code, path, directory, log) if code is not None else None
         if key is not None and key == self._cached_key:
             # 正式评审和交付可在原修订号下变化, 每次读取都重新核对门禁 B.
-            if directory is not None and self._cached_snapshot["status"] == "gate_b":
+            if directory is not None and self._cached_snapshot["status"] in {"gate_b", "interrupted"}:
                 return {**self._cached_snapshot, **self._snapshot_state(code, path, directory)}
             return self._cached_snapshot
         snapshot = self._read_snapshot(code, path, directory, log)
@@ -628,7 +644,7 @@ def _restore_job(path: Path) -> Job:
     if code is not None and type(code) is not int:
         msg = "任务退出状态无效"
         raise ValueError(msg)
-    process = ArchivedProcess(INTERRUPTED, path.parent / PROCESS_LOCK) if code is None else ArchivedProcess(code)
+    process = ArchivedProcess(INTERRUPTED, path.parent / PROCESS_LOCK) if code in (None, INTERRUPTED) else ArchivedProcess(code)
     job = Job(
         path.parent.name,
         path.parent,
@@ -805,8 +821,8 @@ class Jobs:
         files = read_package_upload(directory)
         return self.start(Submission(mode="import", name=name, prompt="导入已发布报告", package_files=files, client_request_id=client_request_id))
 
-    def advance(self, identity: str, decision: bytes) -> None:
-        """在当前流程目录提交一次明确门禁动作."""
+    def advance(self, identity: str, decision: bytes) -> dict[str, JsonValue] | None:
+        """在当前流程目录提交人工动作, 已结算的原决定直接返回回执与当前版本."""
         with self.lock:
             job = self.items[identity]
             directory = job.workflow_directory()
@@ -820,10 +836,13 @@ class Jobs:
                 msg = "门禁决策超出大小限制"
                 raise ValueError(msg)
             state = job.workflow_state()
-            _check_job_decision(directory, state, decision, interrupted=job.process.poll() == INTERRUPTED)
+            receipt = _check_job_decision(directory, state, decision, interrupted=job.process.poll() == INTERRUPTED)
+            if state is not None and receipt is not None and receipt.result is not None:
+                return {"decision_receipt": receipt.model_dump(mode="json"), "revision": state.revision}
             with tempfile.NamedTemporaryFile(dir=job.root, suffix=".json", prefix="decision-", delete=False) as record:
                 record.write(decision)
             self._workflow_worker(job, ["advance", str(directory), record.name])
+            return None
 
     @staticmethod
     def _workflow_worker(job: Job, arguments: list[str]) -> None:
@@ -850,7 +869,7 @@ class Jobs:
                 msg = "请等待当前运行完成"
                 raise ValueError(msg)
             state = job.workflow_state()
-            if state is None or state.revision != expected_revision or not autonomy_can_continue(state):
+            if job.process.poll() == INTERRUPTED or state is None or state.revision != expected_revision or not autonomy_can_continue(state):
                 msg = "当前工作流无法自主推进, 请刷新后重新确认"
                 raise ValueError(msg)
             self._workflow_worker(job, ["run-autonomy", state.directory, f"--expected-revision={expected_revision}"])

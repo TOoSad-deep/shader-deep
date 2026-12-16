@@ -1,0 +1,68 @@
+{
+  "schema_version": 1,
+  "task_id": "liquid-galss-test",
+  "reference_sha256": "2ea796bd2f17cb908e340317b4059df0632ce7630f8cd829f723b59e074cfb67",
+  "canvas_wh": [
+    1280,
+    720
+  ],
+  "time_seconds": 0.0,
+  "decision_rule": "完整图与对应原尺寸裁片一起观察。每项记录 pass、fail 或 unassessed，并写所见及裁片 ID；全部通过才判该候选通过。有失败则判失败；其余存在未评项时保持未评。",
+  "rois": {
+    "small": [
+      201,
+      435,
+      431,
+      658
+    ],
+    "large": [
+      496,
+      223,
+      950,
+      513
+    ],
+    "small_grid": [
+      240,
+      499,
+      368,
+      564
+    ],
+    "large_grid": [
+      593,
+      295,
+      762,
+      410
+    ],
+    "large_neck": [
+      700,
+      246,
+      934,
+      476
+    ]
+  },
+  "checks": [
+    {
+      "id": "separate_silhouettes",
+      "rois": [
+        "small",
+        "large",
+        "large_neck"
+      ],
+      "expected": "左下为近圆小件，右上大件左端鼓圆、右端收窄为钝圆短头，二者分离。两者均有连续但较细弱的明暗边。",
+      "tolerance": "允许轻微轮廓和位置偏差，两件需仍在固定裁片内。",
+      "pass_if": "小件近圆；大件可沿外缘看到从鼓圆到收窄的连续变化及钝圆端点；两件之间露出连续背景。"
+    },
+    {
+      "id": "shared_glass_with_different_edges",
+      "rois": [
+        "small_grid",
+        "large_grid",
+        "small",
+        "large"
+      ],
+      "expected": "两件都透出背后的冷灰蓝网格与亮度；网格在透明轮廓交界处轻微改变清晰度。小件的左右边明暗近似沿圆转动，大件的边缘明暗贴合不等宽长轮廓。",
+      "tolerance": "折射位置、亮边深浅和轻微色调可不同，网格透显及各自的贴边高光须可辨。",
+      "pass_if": "两件内部都能追踪网格，轮廓附近有变化，且两件均有贴着自身形状的亮暗边。任一件变为不透明、网格贯穿边界完全无变化或边缘脱离轮廓即失败。"
+    }
+  ]
+}

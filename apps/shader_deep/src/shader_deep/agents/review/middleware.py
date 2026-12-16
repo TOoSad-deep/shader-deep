@@ -14,6 +14,7 @@ from langchain_core.messages import AIMessage, ToolMessage
 
 from shader_deep.agents.review.rejection import rejection_diagnostic
 from shader_deep.domain.visual_review import ReviewValidationError
+from shader_deep.infrastructure.llm.evidence import trace_tool
 from shader_deep.infrastructure.storage.snapshots import write_snapshot
 
 if TYPE_CHECKING:
@@ -139,13 +140,15 @@ class ReviewGuard(AgentMiddleware[AgentState[object], None]):
     def wrap_tool_call(self, request: ToolCallRequest, handler: Callable[[ToolCallRequest], ToolMessage | Command]) -> ToolMessage | Command:
         """模型声明顺序决定首个有效终态, 后续工具明确拒绝."""
         if request.tool_call["name"] not in self.allowed_tools:
-            return self._execute(request, handler)
+            with trace_tool(self.session.directory, self.session.model_calls, dict(request.tool_call)) as record:
+                return record(self._execute(request, handler))
         batch, index = self._ordered_batch(request)
         if index:
             batch.sync[index - 1].wait()
         try:
-            refusal = self._refusal(request, aborted=batch.failed)
-            return refusal if refusal is not None else self._execute(request, handler)
+            with trace_tool(self.session.directory, self.session.model_calls, dict(request.tool_call)) as record:
+                refusal = self._refusal(request, aborted=batch.failed)
+                return record(refusal if refusal is not None else self._execute(request, handler))
         except BaseException:
             batch.failed = True
             raise
@@ -157,13 +160,15 @@ class ReviewGuard(AgentMiddleware[AgentState[object], None]):
     ) -> ToolMessage | Command:
         """异步工具使用事件等待, 保持顺序而不阻塞事件循环."""
         if request.tool_call["name"] not in self.allowed_tools:
-            return await self._aexecute(request, handler)
+            with trace_tool(self.session.directory, self.session.model_calls, dict(request.tool_call)) as record:
+                return record(await self._aexecute(request, handler))
         batch, index = self._ordered_batch(request)
         if index:
             await batch.asynchronous[index - 1].wait()
         try:
-            refusal = self._refusal(request, aborted=batch.failed)
-            return refusal if refusal is not None else await self._aexecute(request, handler)
+            with trace_tool(self.session.directory, self.session.model_calls, dict(request.tool_call)) as record:
+                refusal = self._refusal(request, aborted=batch.failed)
+                return record(refusal if refusal is not None else await self._aexecute(request, handler))
         except BaseException:
             batch.failed = True
             raise

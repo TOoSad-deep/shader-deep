@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import base64
 import re
-from typing import TYPE_CHECKING, Annotated, Self
+from typing import TYPE_CHECKING, Annotated, Generic, Self, TypeVar
 
 from langchain_core.exceptions import OutputParserException
 from langchain_core.messages import SystemMessage
@@ -12,11 +12,12 @@ from langchain_core.utils.function_calling import convert_to_openai_tool
 from langchain_openai import ChatOpenAI
 from pydantic import ConfigDict, Field, ValidationError, model_validator
 
-from shader_deep.domain.local_probe import LocalProbeBinding, probe_dependency_digest, probe_mechanism_ids, probe_target_refs, validate_patch_fragment
+from shader_deep.domain.local_probe import COMPOSITION_VERSIONS, LocalProbeBinding, probe_mechanism_ids, probe_target_refs, validate_patch_fragment
 from shader_deep.domain.visual_review import (
     DIMENSION_IDS,
     CheckSource,
     DimensionCriteria,
+    MemberId,
     PixelRegion,
     RequiredRegion,
     ReviewCoverage,
@@ -28,6 +29,7 @@ from shader_deep.infrastructure.llm.budget import budget_active
 from shader_deep.infrastructure.llm.client import build_model
 from shader_deep.infrastructure.llm.messages import _message
 from shader_deep.infrastructure.llm.transport import invoke_with_transport_retry
+from shader_deep.infrastructure.storage.generation_planning_inputs import bind_probe_dependencies
 from shader_deep.infrastructure.storage.observation_package import ObservationSnapshot, read_observation_snapshot, reference_size
 
 if TYPE_CHECKING:
@@ -55,6 +57,14 @@ ORGANIZER_PROMPT = (
     "某维没有适用检查时只写具体 reason, 例如仅有单个物体时可填 "
     '"relations":{"reason":"画面只有一个独立物体, 没有遮挡或相邻关系可比"}。'
     "每个字段都需写完整的可核查要求或具体排除理由。"
+)
+_MEMBER_INSTRUCTIONS = (
+    "每条检查还须填 member_id。能单独判断的成员与子要求各占一条, 写明具体成员、必要的上下文、适用条件和表现。"
+    "member_id 使用该成员在本次观察中的 E 编号, source_ref 沿用直接依据的 E、F、R 或 user_requirement。"
+    "例如同一条 R1 同时涉及两个球的透色, 分别列出各球的透色要求和对应窗口, 不把两球的判断合成一条。"
+    "一个 check 只写一项能独立变化的要求。同成员同来源同区域还有其他要求时, 逐项写入 additional_checks 数组, 没有填 []。"
+    "例如厚板直边、开孔位置、开孔大小各自独立检查。若窗口或维度不同, 另起一行, 不使用同一检查替代。"
+    "整组构图关系另列一条, member_id 填 null。不能确定成员时也填 null, 禁止猜测。"
 )
 
 
@@ -89,10 +99,27 @@ class _SceneCheck(ReviewModel):
     tolerance: Text | None
 
 
-class _Applicable(ReviewModel):
+class _MemberCheck(_SceneCheck):
+    """新工作流为可独立评判的成员增加一列, 旧模型省略时不补猜."""
+
+    member_id: MemberId | None = None
+    additional_checks: tuple[Text, ...] = ()
+
+    @model_validator(mode="after")
+    def _distinct(self) -> Self:
+        if len({self.check, *self.additional_checks}) != 1 + len(self.additional_checks):
+            msg = "同一要求不能重复拆成多个检查"
+            raise ValueError(msg)
+        return self
+
+
+_Check = TypeVar("_Check", bound=_SceneCheck)
+
+
+class _Applicable(ReviewModel, Generic[_Check]):
     """该维度有可从参考图复核的检查."""
 
-    checks: Annotated[tuple[_SceneCheck, ...], Field(min_length=1)]
+    checks: Annotated[tuple[_Check, ...], Field(min_length=1)]
 
 
 class _Excluded(ReviewModel):
@@ -101,36 +128,51 @@ class _Excluded(ReviewModel):
     reason: Text
 
 
-class _SceneCriteriaSlots(ReviewModel):
+class _SceneCriteriaSlots(ReviewModel, Generic[_Check]):
     """填写全部六个视觉维度, 每个维度提交 checks 或 reason."""
 
     model_config = ConfigDict(title="SceneCriteriaDraft")
 
-    content: _Applicable | _Excluded
-    layout: _Applicable | _Excluded
-    shape: _Applicable | _Excluded
-    color: _Applicable | _Excluded
-    surface: _Applicable | _Excluded
-    relations: _Applicable | _Excluded
+    content: _Applicable[_Check] | _Excluded
+    layout: _Applicable[_Check] | _Excluded
+    shape: _Applicable[_Check] | _Excluded
+    color: _Applicable[_Check] | _Excluded
+    surface: _Applicable[_Check] | _Excluded
+    relations: _Applicable[_Check] | _Excluded
 
     def compile(self) -> SceneCriteriaDraft:
         """用所属槽绑定每条检查的维度、来源和矩形, 保留原六维冻结合同."""
         dimensions = []
         regions = []
         for identity in DIMENSION_IDS:
-            slot: _Applicable | _Excluded = getattr(self, identity)
+            slot: _Applicable[_Check] | _Excluded = getattr(self, identity)
             if isinstance(slot, _Excluded):
                 dimensions.append(DimensionCriteria(id=identity, excluded_checks=(slot.reason,)))
                 continue
+            # 各子要求共享来源、成员与取样框, 通过独立正文冻结为各自的检查键.
+            rows = [
+                (row, label)
+                for row in slot.checks
+                for label in ((row.check, *row.additional_checks) if isinstance(row, _MemberCheck) else (row.check,))
+            ]
+            members = tuple(row.member_id if isinstance(row, _MemberCheck) else None for row, _ in rows)
+            checks = tuple(label for _, label in rows)
+            # 共享同一要求的成员可以采用相同描述, 通过真实 E 编号分开检查与视图.
+            labels = tuple(f"{text} [{member}]" if member and checks.count(text) > 1 else text for text, member in zip(checks, members, strict=True))
             dimensions.append(
                 DimensionCriteria(
                     id=identity,
-                    required_checks=tuple(row.check for row in slot.checks),
-                    source_refs=tuple(row.source_ref for row in slot.checks),
+                    required_checks=labels,
+                    source_refs=tuple(row.source_ref for row, _ in rows),
+                    member_ids=members if any(members) else (),
                     tolerances=tuple(dict.fromkeys(row.tolerance for row in slot.checks if row.tolerance is not None)),
                 )
             )
-            regions.extend(RequiredRegion(dimension=identity, check=row.check, region=row.region) for row in slot.checks if row.region is not None)
+            regions.extend(
+                RequiredRegion(dimension=identity, check=text, region=row.region)
+                for text, (row, _) in zip(labels, rows, strict=True)
+                if row.region is not None
+            )
         return SceneCriteriaDraft(dimensions=tuple(dimensions), required_regions=tuple(regions))
 
 
@@ -146,6 +188,7 @@ def draft_scene_review_criteria(
     previous: ReviewRequest | None = None,
     affected_sources: tuple[str, ...] = (),
     redraft_reason: str | None = None,
+    member_checks: bool = False,
 ) -> ReviewRequest:
     """用一次模型调用生成供门禁 A 审阅和编辑的整图 V2 标准草案.
 
@@ -156,6 +199,7 @@ def draft_scene_review_criteria(
         previous: 观察修订前人工批准的标准或未冻结草案.
         affected_sources: 在旧标准上允许修订或新增检查的来源 ID.
         redraft_reason: 门禁 A 针对参考图标准给出的人工重拟理由.
+        member_checks: 新工作流按观察元素拆分可独立判断的成员要求.
 
     Returns:
         只有合法观察来源的标准草案, 尚未冻结.
@@ -195,7 +239,7 @@ def draft_scene_review_criteria(
     message = _message(inputs, reference_url)
     organizer = model if model is not None else build_model()
     try:
-        draft = _organize(organizer, message)
+        draft = _organize(organizer, message, member_checks=member_checks)
         criteria = _compile_criteria(draft, request, previous, set(affected_sources), width, height)
     except (OutputParserException, ValidationError) as exc:
         raise InvalidCriteriaOutputError(str(exc)) from exc
@@ -310,6 +354,7 @@ def _merge_criteria(previous: ReviewRequest, draft: SceneCriteriaDraft, affected
             **previous.model_dump(mode="python"),
             "dimensions": tuple(dimensions),
             "coverage": _scene_coverage(tuple(retained), width, height),
+            "samples": tuple(sample for sample in previous.samples if sample.reference_fact is None),
         }
     )
 
@@ -328,6 +373,7 @@ def _revised_dimension(
         id=old.id,
         required_checks=tuple(text for text, _ in checks),
         source_refs=tuple(ref for _, ref in checks),
+        member_ids=_selected_members(old, kept) + _selected_members(proposed, added) if old.member_ids or proposed.member_ids else (),
         excluded_checks=exclusions,
         tolerances=tolerances,
     )
@@ -343,24 +389,37 @@ def _scene_coverage(regions: tuple[RequiredRegion, ...], width: int, height: int
     return ReviewCoverage(reference_window=canvas, rendered_window=canvas, required_regions=regions)
 
 
-def _organize(model: BaseChatModel, message: HumanMessage) -> SceneCriteriaDraft:
+def _organize(model: BaseChatModel, message: HumanMessage, *, member_checks: bool) -> SceneCriteriaDraft:
     options = {"method": "function_calling", "strict": True} if isinstance(model, ChatOpenAI) else {}
-    runner = model.with_structured_output(convert_to_openai_tool(_SceneCriteriaSlots, strict=True), **options)
-    messages = [SystemMessage(content=ORGANIZER_PROMPT), message]
+    schema = _SceneCriteriaSlots[_MemberCheck] if member_checks else _SceneCriteriaSlots[_SceneCheck]
+    runner = model.with_structured_output(convert_to_openai_tool(schema, strict=True), **options)
+    messages = [SystemMessage(content=ORGANIZER_PROMPT + (_MEMBER_INSTRUCTIONS if member_checks else "")), message]
     output = invoke_with_transport_retry(lambda: runner.invoke(messages), max_retries=2 if budget_active() else 0)
     if isinstance(output, dict) and "dimensions" in output:
         # 既有离线模型或旧集成返回的逐维合同仍须通过原有完整校验.
         return SceneCriteriaDraft.model_validate(output)
-    return _SceneCriteriaSlots.model_validate(output).compile()
+    return schema.model_validate(output).compile()
+
+
+def _selected_members(criterion: DimensionCriteria, rows: list[tuple[str, str]]) -> tuple[str | None, ...]:
+    members = dict(zip(criterion.required_checks, criterion.member_ids, strict=False))
+    return tuple(members.get(check) for check, _ in rows)
 
 
 def validate_criteria_sources(request: ReviewRequest, observations: SceneObservations) -> None:
     """校验标准或人工修订中的必查项都能追溯到固定观察或用户要求."""
     allowed = observations.identities | {"user_requirement"}
+    owners = {ref: row.id for row in observations.elements for ref in (row.id, *row.feature_ids)}
+    related = {item.id: {owners[ref] for ref in item.participants} for item in observations.relations}
+    related["user_requirement"] = {item.id for item in observations.elements}
     for item in request.dimensions:
         if len(item.source_refs) != len(item.required_checks) or not set(item.source_refs) <= allowed:
             msg = f"{item.id}: 每个必查项须绑定本轮观察 ID 或 user_requirement"
             raise ValueError(msg)
+        for source, member in zip(item.source_refs, item.member_ids, strict=False):
+            if member is not None and not (member == owners.get(source) or member in related.get(source, set())):
+                msg = f"{item.id}: 成员 {member} 不是来源 {source} 在本轮观察中的所属元素或关系参与者"
+                raise ValueError(msg)
 
 
 def _local_dimension(criterion: DimensionCriteria, source_refs: frozenset[str]) -> DimensionCriteria:
@@ -375,6 +434,7 @@ def _local_dimension(criterion: DimensionCriteria, source_refs: frozenset[str]) 
         id=criterion.id,
         required_checks=tuple(check for check, _ in retained),
         source_refs=tuple(source for _, source in retained),
+        member_ids=_selected_members(criterion, retained) if criterion.member_ids else (),
         excluded_checks=tuple(excluded),
         tolerances=criterion.tolerances if retained else (),
     )
@@ -402,6 +462,8 @@ def derive_local_review_request(
         msg = "当前冻结标准没有覆盖这个局部目标的必查项"
         raise NoLocalReviewChecksError(msg)
     coverage = _local_coverage(scene.coverage, dimensions, target_region, canvas)
+    retained = {(item.id, check) for item in dimensions for check in item.required_checks}
+    keys = {item.stable_key for item in scene_criteria.checks if (item.dimension, item.check) in retained}
     return ReviewRequest(
         scope="local",
         protocol="visual_review_v2",
@@ -413,7 +475,11 @@ def derive_local_review_request(
         rendered_region=target_region,
         conditions=scene.conditions,
         samples=tuple(
-            sample for sample in scene.samples if target_region.covers(sample.reference_region) and target_region.covers(sample.rendered_region)
+            sample
+            for sample in scene.samples
+            if target_region.covers(sample.reference_region)
+            and target_region.covers(sample.rendered_region)
+            and (sample.reference_fact is None or sample.reference_fact.member_key in keys)
         ),
         coverage=coverage,
     )
@@ -460,12 +526,10 @@ def bind_local_probe(
     width, height = source.reference_dimensions
     canvas = PixelRegion(left=0, top=0, right=width, bottom=height)
     criteria = freeze_workflow_review(derive_local_review_request(scene_criteria, probe, observations, target_region, canvas=canvas))
-    return LocalProbeBinding(
+    binding = LocalProbeBinding(
+        composition_version=COMPOSITION_VERSIONS.get(probe.context_mode),
         **probe.model_dump(),
         planning_sha256=package.content_sha256,
-        dependency_sha256=probe_dependency_digest(
-            observations, scheme, probe.target_ids, reference_sha256=source.observation_manifest.reference.sha256, request=source.request
-        ),
         sketch_id=sketch_id,
         alternative_index=alternative_index,
         mechanism_ids=methods,
@@ -480,3 +544,4 @@ def bind_local_probe(
         baseline_glsl=baseline_glsl,
         patch_source=patch_source,
     )
+    return bind_probe_dependencies(binding, package)

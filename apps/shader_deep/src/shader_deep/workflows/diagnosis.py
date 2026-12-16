@@ -13,7 +13,8 @@ from langchain.messages import AIMessage, HumanMessage, SystemMessage
 from pydantic import Field, ValidationError
 
 from shader_deep.domain.scene_observations import ObservationId  # noqa: TC001  # Pydantic 运行时解析观察 ID.
-from shader_deep.domain.visual_review import ReviewModel, Text
+from shader_deep.domain.visual_review import PixelRegion, ReviewModel, Text
+from shader_deep.domain.visual_revision import RevisionTarget
 from shader_deep.infrastructure.llm.budget import budget_active
 from shader_deep.infrastructure.llm.client import build_model
 from shader_deep.infrastructure.llm.transport import invoke_with_transport_retry
@@ -30,6 +31,7 @@ if TYPE_CHECKING:
 
     from shader_deep.domain.scene_observations import SceneObservations
     from shader_deep.domain.scene_planning import EffectivePlanningSketch
+    from shader_deep.domain.shader_parameters import ParameterSpec
     from shader_deep.domain.tasks import CandidateRecord
     from shader_deep.domain.visual_review import FrozenReviewCheck
     from shader_deep.infrastructure.storage.parameterized_candidate import CandidateParameters
@@ -113,6 +115,57 @@ class PreparedDiagnosis:
     selected: EffectivePlanningSketch | None = None
     glsl: str = ""
     parameters: CandidateParameters | None = None
+    adapt_missing_uniforms: bool = False
+
+
+def revision_index(
+    package: ReviewPackage, planning: PlanningPackage, selected: EffectivePlanningSketch, specs: tuple[ParameterSpec, ...]
+) -> tuple[RevisionTarget, ...]:
+    """按冻结检查键关联正式归属和生效方案, 诊断与执行读取同一份事实."""
+    choices = selected.choices
+    observations = planning.source.observations
+    owners = {feature: element.id for element in observations.elements for feature in element.feature_ids}
+    targets = []
+    for key, row in package.member_assessments.items():
+        source = row.check.source_ref
+        member = row.check.member_id or owners.get(source or "") or (source if source and source.startswith("E") else None)
+        refs = tuple(sorted(observations.target_refs((source,)) & choices.keys())) if source else ()
+        if source in owners and member != owners[source]:
+            msg = f"冻结成员与特征归属冲突: {key}"
+            raise ValueError(msg)
+        mechanisms = tuple(dict.fromkeys(method for ref in refs for method in choices[ref]))
+        names = tuple(spec.name for spec in specs if spec.target_ref and spec.target_ref in refs)
+        bound = bool(member and row.region)
+        targets.append(
+            RevisionTarget(
+                key=key,
+                check=row.check.check,
+                source_ref=source,
+                member_id=member,
+                approved_refs=refs,
+                mechanism_ids=mechanisms,
+                eligible_parameters=names,
+                regions=(row.region,) if row.region else (),
+                reliable=bound,
+                coverage="unknown"
+                if not bound
+                else "complete"
+                if row.region == PixelRegion(left=0, top=0, right=package.source.rendered_size[0], bottom=package.source.rendered_size[1])
+                else "partial",
+            )
+        )
+    return tuple(targets)
+
+
+def _diagnosis_index(material: PreparedDiagnosis, selected: EffectivePlanningSketch) -> dict[str, JsonValue]:
+    index = revision_index(material.review, material.plan, selected, material.parameters.specs if material.parameters else ())
+    rows = material.review.member_assessments
+    return {
+        issue_id: target.model_dump(mode="json")
+        for target in index
+        for issue_id in (*rows[target.key].issue_ids, *rows[target.key].unassessed_ids)
+        if issue_id in material.expected
+    }
 
 
 def _reported_items(review: ReviewPackage) -> dict[str, str]:
@@ -251,7 +304,7 @@ def _request(data: dict[str, object], model: BaseChatModel | None) -> DiagnosisI
         SystemMessage(
             content=(
                 "你负责跨制品诊断。逐条读评审问题、观察、方案、实际代码参数和历史, 并为每项提交带证据的靶点。"
-                "对 issues_to_diagnose 的每个键恰好提交一项, 逐字保留 issue_id。来源由程序从固定报告绑定。"
+                "对 issues_to_diagnose 的每个键恰好提交一项, 逐字保留 issue_id。核对 frozen_targets_by_issue 中的要求、成员、区域、方案和参数。"
                 "原因选 observation_error、planning_limit、code_structure、numeric_tuning 或 evidence_gap。"
                 "观察误差在 disputed_ids 填入应复核的实际 E/F/R ID。直接观察来源默认复核该 ID。"
                 "user_requirement 来源的观察误差须从当前观察中选出具体 ID。当前观察没有任何条目时可留空。"
@@ -347,6 +400,24 @@ def prepare_diagnosis(
     )
 
 
+def _without_uniforms(submission: DiagnosisSubmission) -> DiagnosisSubmission:
+    """保留数值差异和原建议, 将不存在调参入口的请求改为可执行的结构建议."""
+    items = []
+    for item in submission.items:
+        adjusted = item
+        if item.route == "numeric_tuning":
+            proposed = ", ".join(item.parameter_names)
+            adjusted = item.model_copy(
+                update={
+                    "route": "code_structure",
+                    "target": f"{item.target}。原建议调节 {proposed}, 当前没有已声明的外置参数。请提取可调参数或修改对应结构。",
+                    "parameter_names": (),
+                }
+            )
+        items.append(adjusted)
+    return DiagnosisSubmission(items=tuple(items))
+
+
 def run_prepared_diagnosis(
     material: PreparedDiagnosis,
     *,
@@ -363,6 +434,8 @@ def run_prepared_diagnosis(
         {
             "review": review.report.model_dump(mode="json"),
             "issues_to_diagnose": material.expected,
+            "frozen_targets_by_issue": _diagnosis_index(material, selected),
+            "criteria_sha256": review.report.criteria.criteria_sha256,
             "reference_observations": plan.source.observations.model_dump(mode="json"),
             "reference_measurements": [item.model_dump(mode="json") for item in plan.source.observation_manifest.reference_measurements],
             "planning": selected.model_dump(mode="json"),
@@ -380,6 +453,8 @@ def run_prepared_diagnosis(
         model,
     )
     result = _context_routes(_bind_sources(draft, material.expected), review)
+    if material.adapt_missing_uniforms and not (params and params.specs):
+        result = _without_uniforms(result)
     bottleneck = optimization is not None and optimization.get("status") == "structure_bottleneck"
     _validate(result, params, plan.source.observations, bottleneck=bottleneck)
     return RevisionProposal(items=result.items, review_sha256=review.content_sha256, protected_regions=material.protected, model_calls=1)

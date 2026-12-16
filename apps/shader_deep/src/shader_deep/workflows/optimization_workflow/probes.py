@@ -215,14 +215,15 @@ def _snippets(context: _Context, time: float, *, compared_with: GenerationPlan |
         probe = candidate.probe
         if probe is None or candidate.time != time or probe_observation_dependencies(observations, probe.target_ids) != record.dependencies:
             continue
-        if probe.dependency_sha256 is None:
-            original = read_planning_package(context.asset(candidate.planning_path), expected_planning_sha256=candidate.planning_sha256)
-            probe = bind_probe_dependencies(probe, original)
         if probe.time != candidate.time:
             # 历史换帧候选可能保留原绑定时刻, 最终注入前按正式评审核对实际帧.
             probe = probe.model_copy(update={"time": candidate.time})
         if not all(can_reuse_probe(probe, package, selection, (state.width, state.height, time)) for selection in chosen):
             continue
+        if probe.dependency_sha256 is None:
+            # 补齐旧记录只服务于原选择的交接, 不让事后重算的指纹取得跨选择资格.
+            original = read_planning_package(context.asset(candidate.planning_path), expected_planning_sha256=candidate.planning_sha256)
+            probe = bind_probe_dependencies(probe, original)
         try:
             local = derive_local_review_request(scene, probe, observations, probe.target_region, canvas=canvas)
         except NoLocalReviewChecksError:

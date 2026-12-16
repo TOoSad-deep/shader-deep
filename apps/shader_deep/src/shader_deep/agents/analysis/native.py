@@ -20,6 +20,8 @@ from shader_deep.agents.analysis.draft_backend import DraftBackend
 from shader_deep.agents.draft_runtime import DraftToolGuard
 from shader_deep.domain.evidence import ImageRegion, Text  # noqa: TC001  # 工具 schema 在运行时解析类型.
 from shader_deep.domain.scene_observations import SceneObservationSubmission  # noqa: TC001  # 工具 schema 在运行时解析类型.
+from shader_deep.infrastructure.configuration import template_reuse_pilot_enabled
+from shader_deep.infrastructure.llm.evidence import model_evidence
 from shader_deep.infrastructure.llm.messages import _message
 from shader_deep.infrastructure.llm.options import ResolvedModelOptions, reasoning_effort
 from shader_deep.infrastructure.llm.transport import _retryable, configure_analysis_model, validate_analysis_message
@@ -48,7 +50,22 @@ def _encoded(value: object) -> str:
 
 def _skill_texts() -> dict[str, str]:
     resource = files("shader_deep.resources").joinpath("skills", "scene-observer")
-    return {name: resource.joinpath(name).read_text(encoding="utf-8") for name in SKILL_FILES}
+    texts = {name: resource.joinpath(name).read_text(encoding="utf-8") for name in SKILL_FILES}
+    if template_reuse_pilot_enabled():
+        evidence = resource.joinpath("pilot.md").read_text(encoding="utf-8")
+        texts["SKILL.md"] = (
+            texts["SKILL.md"]
+            .replace("context_notes 仅补充全图要求或条件", "context_notes 记录全图要求、条件和有证据的跨元素共性", 1)
+            .replace("## 4. 首次保存完整草稿", evidence + "\n## 4. 首次保存完整草稿", 1)
+            .replace(
+                "确认内容后, 用 read_file",
+                "确认内容前, 按上文的证据检查回看当前稿. 漏写的共性用已有成员 E 和各自的 F 补齐, 无证据的共性留空. "
+                "覆盖关系核对同一底层结构在未覆盖与各覆盖区域的变化, 修正与图像证据冲突的 F/R. 确认后, 用 read_file",
+                1,
+            )
+        )
+        texts["references/grouping.md"] += "\n" + resource.joinpath("references/pilot-grouping.md").read_text(encoding="utf-8")
+    return texts
 
 
 def _resources() -> dict[str, object]:
@@ -109,6 +126,7 @@ class FixedInput(AgentMiddleware[AgentState[object], None]):
 
     def __init__(self, session: AnalysisSession, *, transport_guard: bool) -> None:
         """绑定固定材料及服务响应校验开关."""
+        self._attempts: dict[int, int] = {}
         self.session, self.transport_guard = session, transport_guard
 
     def _prepare(self, request: ModelRequest) -> ModelRequest:
@@ -132,14 +150,20 @@ class FixedInput(AgentMiddleware[AgentState[object], None]):
     def wrap_model_call(self, request: ModelRequest, handler: Callable[[ModelRequest], ModelResponse]) -> ModelResponse:
         """保持每次实际请求中原图与业务上下文可见."""
         prepared = self._prepare(request)
-        result = self._validated(handler(prepared))
+        with model_evidence(self.session.directory, "analysis", self.session.model_calls, prepared, self._attempts) as evidence:
+            result = handler(prepared)
+            evidence.complete(result)
+        result = self._validated(result)
         self.session.present_reads(list(prepared.messages))
         return result
 
     async def awrap_model_call(self, request: ModelRequest, handler: Callable[[ModelRequest], Awaitable[ModelResponse]]) -> ModelResponse:
         """异步请求同样注入实际图像内容."""
         prepared = self._prepare(request)
-        result = self._validated(await handler(prepared))
+        with model_evidence(self.session.directory, "analysis", self.session.model_calls, prepared, self._attempts) as evidence:
+            result = await handler(prepared)
+            evidence.complete(result)
+        result = self._validated(result)
         self.session.present_reads(list(prepared.messages))
         return result
 

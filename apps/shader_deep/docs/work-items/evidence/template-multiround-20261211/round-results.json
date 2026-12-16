@@ -1,0 +1,190 @@
+{
+  "protocol": {
+    "new_cases": [
+      "T-C2-07",
+      "T-C2-13"
+    ],
+    "prior_case": "T-C2-15",
+    "goal": "评估同一输入首稿和经正式评审反馈修订后的候选",
+    "rounds": "首稿 + 最多两次修订；已有三卡复用上次首稿作起点",
+    "metric": "原分辨率 RGB 通道平均绝对误差 (0–255)，另列 alpha MAE。新题同时比较前景 IoU，以免大片单色背景稀释误差。门禁 B 正式评审为独立列。",
+    "adoption": "实验运行，未代替用户验收"
+  },
+  "cases": [
+    {
+      "case": "T-C2-07",
+      "workflow": "runs/template-multiround-20261211/T-C2-07/workflow/run-fpfly6bt/workflow.json",
+      "formal_criteria_sha256": "65ccde3da21eeae90f59551f9240bf995a4f5a7185573a15126221b6cc9974c2",
+      "stop": "gate_b",
+      "rounds": [
+        {
+          "kind": "workflow-candidate",
+          "id": "run-n0qr4h0h:run-n0qr4h0h-c005",
+          "png": "runs/template-multiround-20261211/T-C2-07/workflow/run-fpfly6bt/generation/run-n0qr4h0h/candidate-005.png",
+          "glsl": "runs/template-multiround-20261211/T-C2-07/workflow/run-fpfly6bt/generation/run-n0qr4h0h/candidate-005.glsl",
+          "preview_sha256": "2581571bf72bfa48b369afa4f148a715a4eda1b3feea16f29f51781e9f03930e",
+          "code_sha256": "29e7b1bbaadb4df20afad7af3645698170052a348f8dfaf741463660ef7ff617",
+          "review": "runs/template-multiround-20261211/T-C2-07/workflow/run-fpfly6bt/review/run-bupdsmw1/report/review.json",
+          "review_sha256": "57a8b7cadd5decd0f7de4ac68c9855133cda50c45ff35b8041f3a1db84c3c9df",
+          "verdict": "no_major_issue_observed",
+          "major": 0,
+          "minor": 12,
+          "checks": 18,
+          "unassessed": 0,
+          "rgb_mae": 1.4813006687242798,
+          "alpha_mae": 0.0,
+          "silhouette_iou": 0.7046204620462047
+        },
+        {
+          "kind": "workflow-candidate",
+          "id": "run-xer42jvn:run-xer42jvn-c003",
+          "png": "runs/template-multiround-20261211/T-C2-07/workflow/run-fpfly6bt/generation/run-xer42jvn/candidate-003.png",
+          "glsl": "runs/template-multiround-20261211/T-C2-07/workflow/run-fpfly6bt/generation/run-xer42jvn/candidate-003.glsl",
+          "preview_sha256": "61fb6d4856a9424eeab39775b45da34ff024811d3eeb1525c047eee533bb38af",
+          "code_sha256": "ad98abb38aeac77f66514ddfb19d42c08f586b4b2c8fe04b4b3bdae77a2d2129",
+          "review": "runs/template-multiround-20261211/T-C2-07/workflow/run-fpfly6bt/review/run-6n89o28d/report/review.json",
+          "review_sha256": "e9933f5ae70c172ac6dfab9256b0f0ef4a622b21407502e16249d27a6716c253",
+          "verdict": "no_major_issue_observed",
+          "major": 0,
+          "minor": 9,
+          "checks": 18,
+          "unassessed": 0,
+          "rgb_mae": 1.4010339506172838,
+          "alpha_mae": 0.0,
+          "silhouette_iou": 0.7594476409666283
+        },
+        {
+          "kind": "workflow-candidate",
+          "id": "run-0s1wp03_:run-0s1wp03_-c006",
+          "png": "runs/template-multiround-20261211/T-C2-07/workflow/run-fpfly6bt/generation/run-0s1wp03_/candidate-006.png",
+          "glsl": "runs/template-multiround-20261211/T-C2-07/workflow/run-fpfly6bt/generation/run-0s1wp03_/candidate-006.glsl",
+          "preview_sha256": "e5df4c58efd0e213e4a9e4d33fd609419948d95686c5adbe08f84a8e7f94c51b",
+          "code_sha256": "d82ab0d13e74030ee228e8b6406b0ba7bcf3d62857106bdbccdf5721580a7635",
+          "review": "runs/template-multiround-20261211/T-C2-07/workflow/run-fpfly6bt/review/run-ec9qx9yc/report/review.json",
+          "review_sha256": "c77b6772726e80654d46c0968a07339f07d702f133c4b06de79a6d5aaf0269c9",
+          "verdict": "no_major_issue_observed",
+          "major": 0,
+          "minor": 9,
+          "checks": 18,
+          "unassessed": 0,
+          "rgb_mae": 1.4261545781893004,
+          "alpha_mae": 0.0,
+          "silhouette_iou": 0.7500406796996676
+        }
+      ]
+    },
+    {
+      "case": "T-C2-13",
+      "workflow": "runs/template-multiround-20261211/T-C2-13/workflow/run-utzj7vba/workflow.json",
+      "formal_criteria_sha256": "0439a70c92613cf0d0009b94190dff1a5b2c0d9ff2aa646180223f4daa241a23",
+      "stop": "gate_b",
+      "rounds": [
+        {
+          "kind": "internal-frame/no-submission",
+          "id": "round-1-last-successful-internal",
+          "png": "runs/template-multiround-20261211/T-C2-13/workflow/run-utzj7vba/generation/run-2gca1v_x/candidate-006.png",
+          "glsl": "runs/template-multiround-20261211/T-C2-13/workflow/run-utzj7vba/generation/run-2gca1v_x/candidate-006.glsl",
+          "preview_sha256": "8063a75f3515303f2a5c744df395b6736ec9087567b3ae1a980727b38c253c29",
+          "code_sha256": "c6fab5f8308d27fe5df61547824a83e7b69ad541137c524a1bb9e073c13e4a62",
+          "rgb_mae": 26.62564057309778,
+          "alpha_mae": 0.0,
+          "silhouette_iou": 0.4874126388582359
+        },
+        {
+          "kind": "workflow-candidate",
+          "id": "run-vukuaqae:run-vukuaqae-c003",
+          "png": "runs/template-multiround-20261211/T-C2-13/workflow/run-utzj7vba/generation/run-vukuaqae/candidate-003.png",
+          "glsl": "runs/template-multiround-20261211/T-C2-13/workflow/run-utzj7vba/generation/run-vukuaqae/candidate-003.glsl",
+          "preview_sha256": "6e3dfedec9a4dbc7d9082e9ea8d93f37ea300a62fd9056af4d8b1e3284843668",
+          "code_sha256": "26f1874129f440e195cd15f0b9c0f253e6016c2cc8d61ed8b57c141f34e1c1bb",
+          "review": "runs/template-multiround-20261211/T-C2-13/workflow/run-utzj7vba/review/run-s927an1q/report/review.json",
+          "review_sha256": "fd8cbb94dcdd56590203639304b978ed00d006aa4723b03debab222434b4fab0",
+          "verdict": "needs_revision",
+          "major": 2,
+          "minor": 7,
+          "checks": 19,
+          "unassessed": 0,
+          "rgb_mae": 22.250387747283096,
+          "alpha_mae": 0.0,
+          "silhouette_iou": 0.5520652939240376
+        },
+        {
+          "kind": "workflow-candidate",
+          "id": "run-116l7w_h:run-116l7w_h-c004",
+          "png": "runs/template-multiround-20261211/T-C2-13/workflow/run-utzj7vba/generation/run-116l7w_h/candidate-004.png",
+          "glsl": "runs/template-multiround-20261211/T-C2-13/workflow/run-utzj7vba/generation/run-116l7w_h/candidate-004.glsl",
+          "preview_sha256": "2c0908abdedb64abbc473d82c88274eaefd62bcc58785bfc3d7054e29bd63334",
+          "code_sha256": "02b5311f15d11fb1f875ba337a781b70a5a4ae111df02fc8ce90a964069ec4cf",
+          "review": "runs/template-multiround-20261211/T-C2-13/workflow/run-utzj7vba/review/run-6oiz5nou/report/review.json",
+          "review_sha256": "152eb037bcc679ff38963a9ef862f690d34c39f9ae769a9d32dd82de0ede0239",
+          "verdict": "no_major_issue_observed",
+          "major": 0,
+          "minor": 6,
+          "checks": 19,
+          "unassessed": 0,
+          "rgb_mae": 10.920753814752581,
+          "alpha_mae": 0.0,
+          "silhouette_iou": 0.7025208054954747
+        }
+      ]
+    },
+    {
+      "case": "T-C2-15",
+      "original_workflow": "runs/template-reuse-pilot-r1-20261210/T-C2-15/neutral/pilot/run-01/workflow/run-rnek9zrn/workflow.json",
+      "formal_criteria_sha256": "34d328304d55f9cb47067d03d222cae67ffc72a6f216aec8788cefc2f67dc867",
+      "rounds": [
+        {
+          "kind": "historical-reviewed-candidate",
+          "id": "run-9w551_58-c003",
+          "png": "runs/template-reuse-pilot-r1-20261210/T-C2-15/neutral/pilot/run-01/workflow/run-rnek9zrn/generation/run-9w551_58/candidate-003.png",
+          "glsl": "runs/template-reuse-pilot-r1-20261210/T-C2-15/neutral/pilot/run-01/workflow/run-rnek9zrn/generation/run-9w551_58/candidate-003.glsl",
+          "preview_sha256": "d0e599cc58c42675efdd229d6a2eb3acfc6c3471e8d341882454b46eb49cfdfc",
+          "code_sha256": "81e1f591f96dbc6b3efc07f46ab282cbef762f8e5d366298349bd6f6cb65205d",
+          "review": "runs/template-reuse-pilot-r1-20261210/T-C2-15/neutral/pilot/run-01/workflow/run-rnek9zrn/review/run-2dyzqssk/report/review.json",
+          "review_sha256": "5759eae97a7fc816082b614049242891715e6f805f09ac7cd90ee5db500c57ac",
+          "verdict": "needs_revision",
+          "major": 26,
+          "minor": 4,
+          "checks": 37,
+          "unassessed": 0,
+          "rgb_mae": 40.18274041666667,
+          "alpha_mae": 0.0
+        },
+        {
+          "kind": "official-revision-from-previous-candidate",
+          "id": "run-zlt5x0fs-c003",
+          "png": "runs/template-multiround-20261211/T-C2-15/round-2/generation/run-zlt5x0fs/candidate-003.png",
+          "glsl": "runs/template-multiround-20261211/T-C2-15/round-2/generation/run-zlt5x0fs/candidate-003.glsl",
+          "preview_sha256": "9fa66445911e28e8855f29b51639e671f61ebba85d2d69206972a80115a2bc6b",
+          "code_sha256": "2744705226f85ec12f1fa92b7bf973b3f215811315a5275660e56613b99dd495",
+          "review": "runs/template-multiround-20261211/T-C2-15/round-2/review/run-9w1aq0ud/report/review.json",
+          "review_sha256": "1964af02e688900b30963d98f93acc5cb265fb85ee75bf87e67b433ca630abd8",
+          "verdict": "needs_revision",
+          "major": 3,
+          "minor": 12,
+          "checks": 37,
+          "unassessed": 0,
+          "rgb_mae": 9.799248749999999,
+          "alpha_mae": 0.0
+        },
+        {
+          "kind": "official-revision-from-previous-candidate",
+          "id": "run-n_i1_1rx-c002",
+          "png": "runs/template-multiround-20261211/T-C2-15/round-3/generation/run-n_i1_1rx/candidate-002.png",
+          "glsl": "runs/template-multiround-20261211/T-C2-15/round-3/generation/run-n_i1_1rx/candidate-002.glsl",
+          "preview_sha256": "73bf247bda79f4c5e35ec151719cbdfde198cc483aba46b1f215a5988c52b7d4",
+          "code_sha256": "a6c82aeb74b06b244208c7a100e539e6d62b8e81930622fb8ac863bc4b5b59f9",
+          "review": "runs/template-multiround-20261211/T-C2-15/round-3/review/run-8yjrx0vm/report/review.json",
+          "review_sha256": "9d95cc17adf554f8df51167916b542ab40ccaa43cdf1e8e243dd5cad624d3d2a",
+          "verdict": "no_major_issue_observed",
+          "major": 0,
+          "minor": 11,
+          "checks": 37,
+          "unassessed": 0,
+          "rgb_mae": 7.958729375,
+          "alpha_mae": 0.0
+        }
+      ]
+    }
+  ]
+}

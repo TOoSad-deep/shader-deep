@@ -16,6 +16,7 @@ from langchain_core.runnables import Runnable  # noqa: TC002  # Pydantic 需解�
 from langchain_openai import ChatOpenAI
 from pydantic import PrivateAttr
 
+from shader_deep.infrastructure.llm.evidence import attach_transport, current_evidence, observe_injection
 from shader_deep.infrastructure.llm.openrouter import OpenRouterChatOpenAI, is_openrouter
 
 if TYPE_CHECKING:
@@ -24,7 +25,7 @@ if TYPE_CHECKING:
     from langchain_core.callbacks import AsyncCallbackManagerForLLMRun, CallbackManagerForLLMRun
     from langchain_core.language_models import LanguageModelInput
     from langchain_core.messages import AIMessageChunk, BaseMessage
-    from langchain_core.outputs import ChatGenerationChunk
+    from langchain_core.outputs import ChatGenerationChunk, Generation
     from langchain_core.runnables import RunnableConfig
     from openai import BaseModel
 
@@ -178,6 +179,8 @@ class RequestBudget:
                 unconfirmed_details=(*b.unconfirmed_details, request),
             )
         )
+        if audit := current_evidence():
+            audit.emit("reserved", reservation=request.attempt, output_reserved=output, total_reserved=total)
         self._in_flight.add(ticket)
         return ticket
 
@@ -211,6 +214,8 @@ class RequestBudget:
                 unconfirmed_details=tuple(row for row in b.unconfirmed_details if row.attempt != ticket.request.attempt),
             )
         )
+        if audit := current_evidence():
+            audit.emit("usage_confirmed", reservation=ticket.request.attempt, input_tokens=prompt, output_tokens=completion, total_tokens=total)
         if completion > ticket.output or (ticket.total is not None and total > ticket.total):
             self.exhausted = "Model usage exceeded the declared request limit; workflow archived"
             raise ModelBudgetExhaustedError(self.exhausted)
@@ -225,6 +230,8 @@ class RequestBudget:
                 record = replace(ticket.request, receipt_status="unconfirmed", reason=reason, error_types=error_types)
                 details = tuple(record if row.attempt == record.attempt else row for row in balance.unconfirmed_details)
                 self._persist(replace(balance, unconfirmed_details=details))
+                if audit := current_evidence():
+                    audit.emit("usage_unconfirmed", reservation=record.attempt, reason=reason, errors=error_types)
             finally:
                 self._release(ticket)
 
@@ -351,15 +358,26 @@ class BudgetChatOpenAI(OpenRouterChatOpenAI):
 
     @contextmanager
     def _metered_request(self, *, asynchronous: bool = False) -> Iterator[BudgetChatOpenAI]:
-        if not budget_active():
+        audit = current_evidence()
+        if not budget_active() and audit is None:
             yield self
             return
         # 连接保持共享, 每个物理请求独占预留及最后的有效回执.
         request = self.model_copy()
         receipt = _RequestReceipt(asynchronous)
         request._receipt = receipt
+        if audit is not None:
+            attach_transport(request, audit, lambda: receipt.ticket.request.attempt if receipt.ticket else None, asynchronous=asynchronous)
         with _account_request(receipt):
             yield request
+        if audit is not None and receipt.ticket is None:
+            audit.emit("direct_usage", reported_tokens=receipt.counts, physical_attempt=audit.sends)
+
+    def _convert_cached_generations(self, cache_val: list[Generation]) -> list[ChatGeneration]:
+        result = super()._convert_cached_generations(cache_val)
+        if audit := current_evidence():
+            audit.cache_hit()
+        return result
 
     def _generate(
         self, messages: list[BaseMessage], stop: list[str] | None = None, run_manager: CallbackManagerForLLMRun | None = None, **kwargs: object
@@ -459,6 +477,8 @@ class BudgetChatOpenAI(OpenRouterChatOpenAI):
     def _create_chat_result(self, response: dict | BaseModel, generation_info: dict | None = None) -> ChatResult:
         data = response if isinstance(response, dict) else response.model_dump()
         self._record_usage(data.get("usage"))
+        if audit := current_evidence():
+            audit.received(data)
         return super()._create_chat_result(response, generation_info)
 
     def _record_usage(self, raw: object) -> None:
@@ -474,6 +494,8 @@ class BudgetChatOpenAI(OpenRouterChatOpenAI):
         choices = chunk.get("choices")
         if choices == [] or (choices and choices[0].get("finish_reason")):
             self._record_usage(chunk.get("usage"))
+            if audit := current_evidence():
+                audit.received(chunk)
         return super()._convert_chunk_to_generation_chunk(chunk, default_chunk_class, base_generation_info)
 
 
@@ -505,6 +527,7 @@ class _InjectedModel(BaseChatModel):
         runnable = self.bound or self.source
         config: RunnableConfig = {"metadata": {"workflow_parent_model_run": str(run_manager.run_id)}} if run_manager else {}
         with _account_request(receipt):
+            observe_injection(messages, ticket.request.attempt, ticket.output)
             message = runnable.invoke(messages, config=config, stop=stop, **arguments)
             if not isinstance(message, AIMessage):
                 msg = "Injected workflow model returned an invalid response"
@@ -521,8 +544,19 @@ def workflow_model(model: BaseChatModel | None) -> BaseChatModel | None:
         return model
     if not isinstance(model, ChatOpenAI):
         return _InjectedModel(source=model)
-    sync = model.root_client.with_options(max_retries=0)
-    asynchronous = model.root_async_client.with_options(max_retries=0)
+    return _guarded_openai(model, disable_retries=True)
+
+
+def observed_generation_model(model: BaseChatModel) -> BaseChatModel:
+    """独立生成只适配原生客户端的可观测发送边界, 不更改重试及预算."""
+    if type(model) in (ChatOpenAI, OpenRouterChatOpenAI):
+        return _guarded_openai(cast("ChatOpenAI", model), disable_retries=False)
+    return model
+
+
+def _guarded_openai(model: ChatOpenAI, *, disable_retries: bool) -> BudgetChatOpenAI:
+    sync = model.root_client.with_options(max_retries=0) if disable_retries else model.root_client
+    asynchronous = model.root_async_client.with_options(max_retries=0) if disable_retries else model.root_async_client
     guarded = BudgetChatOpenAI.model_construct(**model.__dict__)
     # 普通客户端可能没有私有字段, 保留预算适配器自己的逐请求回执槽.
     guarded.__pydantic_private__ = {**(guarded.__pydantic_private__ or {}), **(model.__pydantic_private__ or {})}
@@ -532,6 +566,6 @@ def workflow_model(model: BaseChatModel | None) -> BaseChatModel | None:
             "client": sync.chat.completions,
             "root_async_client": asynchronous,
             "async_client": asynchronous.chat.completions,
-            "max_retries": 0,
+            "max_retries": 0 if disable_retries else model.max_retries,
         }
     )

@@ -24,6 +24,8 @@ from shader_deep.studio import graph
 from shader_deep.workflows.diagnosis import FindingDiagnosis, RevisionProposal
 from shader_deep.workflows.optimization_workflow import GateBDecision, advance_workflow, cancel_autonomy, read_workflow, run_autonomy, start_workflow
 from shader_deep.workflows.planning.contracts import PlanningOutcome
+from tests.unit_tests.fixtures._revision_receipt import sealed_output
+from tests.unit_tests.fixtures.gate_decision import approved
 from tests.unit_tests.workflows import test_optimization_workflow as fixture
 
 if TYPE_CHECKING:
@@ -90,7 +92,7 @@ class AutonomousWorkflowTests(unittest.TestCase):
         self.assertIsNotNone(awaiting.current_candidate)
         self.assertEqual((awaiting.request_attempts, awaiting.unconfirmed_requests), (1, 1))
         self.assertLess(awaiting.remaining_output_tokens, awaiting.max_output_tokens)
-        latest = advance_workflow(Path(awaiting.directory), GateBDecision(action="accept", expected_revision=awaiting.revision))
+        latest = advance_workflow(Path(awaiting.directory), approved(awaiting, GateBDecision(action="accept", expected_revision=awaiting.revision)))
         self.assertEqual(latest.phase, "completed")
         self.assertEqual(latest.remaining_model_calls, awaiting.remaining_model_calls)
 
@@ -142,7 +144,7 @@ class AutonomousWorkflowTests(unittest.TestCase):
         self.assertEqual((result.phase, result.round, result.remaining_model_calls), ("gate_b", 1, 94))
         self.assertIn("逐项证据不足", result.autonomy_reason or "")
         with self.assertRaisesRegex(ValueError, "必须填写人工采用理由"):
-            advance_workflow(Path(result.directory), GateBDecision(action="accept", expected_revision=result.revision))
+            advance_workflow(Path(result.directory), approved(result, GateBDecision(action="accept", expected_revision=result.revision)))
 
     def _mismatch(self, session: ReviewSession, _usage: object, **_kwargs: object) -> None:
         finding = CheckFinding(region="后圆", reference_observation="渐变连续", rendered_observation="梯度分段", severity="major", impact="明显断层")
@@ -164,6 +166,8 @@ class AutonomousWorkflowTests(unittest.TestCase):
         return RevisionProposal(items=items, review_sha256=package.content_sha256, model_calls=1)
 
     def test_repeated_revision_material_stops_without_third_generation(self) -> None:
+        # 旧策略在第二轮重评后识别重复操作, 升级后的新运行会在送审前拦截同图.
+        self.enterContext(patch.dict("os.environ", {"SHADER_DEEP_VISUAL_REVISION": "legacy"}))
         self._unique_plan()
         self.enterContext(patch("shader_deep.workflows.review.entry._invoke", side_effect=self._mismatch))
         self.enterContext(patch("shader_deep.workflows.optimization_workflow.candidates.run_prepared_diagnosis", side_effect=self._diagnose))
@@ -176,6 +180,25 @@ class AutonomousWorkflowTests(unittest.TestCase):
         repeated = run_autonomy(Path(result.directory), expected_revision=result.revision, model=self.model)
         self.assertEqual(repeated.remaining_model_calls, result.remaining_model_calls)
         self.assertEqual(repeated.autonomy_reason, result.autonomy_reason)
+
+    def test_same_frame_keeps_reviewed_scene_without_charging_for_another_review(self) -> None:
+        self._unique_plan()
+        self.enterContext(patch.dict("os.environ", {"SHADER_DEEP_VISUAL_REVISION": "observe"}))
+        self.enterContext(patch("shader_deep.workflows.review.entry._invoke", side_effect=self._mismatch))
+        self.enterContext(patch("shader_deep.workflows.optimization_workflow.candidates.run_prepared_diagnosis", side_effect=self._diagnose))
+
+        def unchanged(path: Path, *, options: GenerationOptions, **_kwargs: object) -> GenerationOutcome:
+            return sealed_output(self.workflow.generate(path, options=options), self.workflow.reference, {**_kwargs, "options": options})
+
+        with patch("shader_deep.workflows.optimization_workflow.entry.run_generation_from_planning", side_effect=unchanged):
+            result = start_workflow(self.workflow.reference, fixture._REQUEST, output_dir=self.run_root, autonomous=True, model=self.model)
+            self.assertEqual((result.phase, result.round, result.remaining_model_calls), ("gate_b", 2, 91))
+            self.assertEqual(len(result.candidates), 1)
+            self.assertEqual(result.current_candidate, result.candidates[0])
+            self.assertEqual(result.candidates[0].id, result.revision_baseline_id)
+            self.assertIn("no_visual_effect", result.autonomy_reason or "")
+            resumed = run_autonomy(Path(result.directory), expected_revision=result.revision, model=self.model)
+            self.assertEqual((resumed.remaining_model_calls, resumed.round), (91, 2))
 
     def test_cancel_signals_active_command_and_excludes_concurrent_runner(self) -> None:
         self._unique_plan()

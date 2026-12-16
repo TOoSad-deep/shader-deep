@@ -14,6 +14,8 @@
 
 主文件直接包含背景登记、精简描述、F/R 基本归属及问题/缺口口径, 普通提交无需先读参考才能知道交付要求. 每个参考仅补充复杂判断方法与短边界例子. 未读取参考本身不再等同于违反主流程; 读取记录仍用于诊断, 不代表质量验收. 原[五图完整答案](../../../../docs/analysis-observation-examples.md)仅供离线校准, 不预置到运行时. 文档导航见[观察粒度解释](../../../../docs/analysis-observation-guidelines.md).
 
+设置 `SHADER_DEEP_TEMPLATE_REUSE_PILOT=1` 后, [试点规则](../../resources/skills/scene-observer/pilot.md) 进入系统指令的保存前及最终回读流程, [分组补充规则](../../resources/skills/scene-observer/references/pilot-grouping.md) 随分组参考按需读取. 保存和回读时检查独立 E 是否具有共同外观, 并用各成员的 F 支撑 `context_notes` 摘要. 跨覆盖区域的变化沿同一底层结构核对, 写入 R. 摘要随接受的观察包交付, 供规划在实际请求中读取. 默认加载原有规则.
+
 ## 输入、工具与上下文
 
 | 内容 | 提供方式 |
@@ -54,3 +56,5 @@ ObservationGuard 为共用 [DraftToolGuard](../draft_runtime.py) 配置观察工
 FixedInput 绑定请求草稿版本, AnalysisSession 通过共用 [DraftReadTracker](../draft_runtime.py) 累计实际进入主模型请求的同版本行范围. 回执保存正文哈希与行范围. 编辑后完整回读最新版本, 正文实际进入后续请求时才更新已见版本.
 
 观察与规划使用同一套草稿运行辅助. 规划工具、规则及 M/S 接受流程见[规划角色](../planning/README.md).
+
+共同外观、成员例外与遮挡未知分别记录。参考图锚点仅绑定原图与窗口，编号不代表成员归属。生成和报告中的使用边界见[规划工作流](../../workflows/planning/README.md#合成依赖确认)。

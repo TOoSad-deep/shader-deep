@@ -24,10 +24,12 @@ class GenerationOutcome:
         state: 已登记候选和结果的最新黑板.
         run_dir: 保存代码、预览与 run.json 的目录.
         selected_candidate: 本轮已渲染并由模型选择的候选, 未完成时为空.
-        stop_reason: completed、blocked、attempt_limit、model_limit 或 error.
+        stop_reason: completed、keep_baseline、blocked、attempt_limit、model_limit 或 error.
         attempts: 已执行的候选尝试次数.
         model_calls: 普通逻辑模型请求轮数, 不包含每轮最多两次 SDK 网络重试; 自动模型摘要已关闭.
         baked_code_path: 已选参数化候选的单文件 GLSL, 无参时为空.
+        keep_reason: 主动保留历史起点的理由, 其他终态为空.
+        selected_receipt_sha256: 选稿时由核验原件生成的回执摘要, 未选定或未启用核验时为空.
         technical_stop_cause: 程序主动终止生成的原因, 普通结束与模型主动停止时为空.
     """
 
@@ -41,6 +43,8 @@ class GenerationOutcome:
     model_calls: int
     baked_code_path: Path | None = None
     technical_stop_cause: GenerationStopCause | None = None
+    keep_reason: str | None = None
+    selected_receipt_sha256: str | None = None
 
 
 class GenerationLimitError(RuntimeError):

@@ -40,6 +40,12 @@ class PlanningDraftStore(JsonDraftStore[ScenePlanningSubmission]):
                     break
                 examples.setdefault(issue.code, {"code": issue.code, "path": issue.path[:180], "message": issue.message[:240]})
             self.diagnostics = {"issue_count": len(issues), "examples": list(examples.values())}
-            return {"valid": not issues, "issues": [issue.model_dump(mode="json") for issue in issues]}
+            contexts: list[JsonValue] = [
+                {"sketch_id": sketch.id, "alternative_index": index, "context_sha256": sketch.composition_sha256(index)}
+                for sketch in report.sketches
+                for index in (None, *range(len(sketch.alternatives)))
+                if not sketch.requires_confirmation(index)
+            ]
+            return {"valid": not issues, "issues": [issue.model_dump(mode="json") for issue in issues], "solid_contexts": contexts}
 
         super().__init__(run_dir, filename="planning.json", model_type=ScenePlanningSubmission, validation=validation, lock=lock)

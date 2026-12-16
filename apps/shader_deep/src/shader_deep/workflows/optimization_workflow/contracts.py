@@ -2,14 +2,16 @@
 
 from __future__ import annotations
 
+import json
 from typing import TYPE_CHECKING, Annotated, Literal, Self
 
 from pydantic import Field, JsonValue, model_validator
 
 from shader_deep.agents.generation.options import WORKFLOW_SCENE_ATTEMPTS
 from shader_deep.domain.local_probe import LocalProbeBinding  # noqa: TC001  # 持久状态需校验局部试验绑定.
-from shader_deep.domain.scene_planning import ObservationRevisionRequest, RiskProbe  # noqa: TC001  # 持久争议和人工试验.
+from shader_deep.domain.scene_planning import CompositionConfirmation, ObservationRevisionRequest, RiskProbe  # noqa: TC001  # 持久争议和人工试验.
 from shader_deep.domain.visual_review import Digest, EvidenceGapKind, FiniteTime, PixelRegion, ReviewModel, ReviewRequest, ReviewVerdict, Text
+from shader_deep.domain.visual_revision import RevisionLock, RevisionPolicy, RevisionRequest  # noqa: TC001  # 门禁和持久快照需要运行时解析修订约束.
 from shader_deep.infrastructure.llm.budget import DEFAULT_OUTPUT_BUDGET, UnconfirmedRequest
 from shader_deep.workflows.diagnosis import RevisionRoute  # noqa: TC001  # 反序列化门禁动作需要路由枚举.
 
@@ -45,6 +47,29 @@ class ComparisonPlan(ReviewModel):
     alternative_index: _Index | None = None
 
 
+class ProtectionTransfer(ReviewModel):
+    """仅在目标标准确定以后, 对列出的同帧整图范围确认沿用原锁."""
+
+    source_scope_digest: Digest
+    expected_lock_digest: Digest
+    target_scope_digests: tuple[Digest, ...] = Field(min_length=1, max_length=2)
+    mode: Literal["inherit"]
+    actor: Text
+
+
+class ProtectionApproval(ReviewModel):
+    """按批准顺序保留各范围的完整锁集合, 空集表示显式解除."""
+
+    scope_digest: Digest
+    source_scope_digest: Digest
+    source_lock_digest: Digest
+    candidate_id: Text
+    revision: _Index
+    actor: Text
+    reason: Text
+    locks: tuple[RevisionLock, ...]
+
+
 class GateADecision(_ProbeDecision):
     """选择整图方案、可选局部试验及人工审核后的冻结标准."""
 
@@ -53,27 +78,43 @@ class GateADecision(_ProbeDecision):
         "run_probe",
         "compare_plans",
         "select_comparison",
+        "restore_protected",
         "archive",
         "revise_observation",
         "replan",
         "retry_criteria",
         "retry_observation",
     ]
+    run_id: Text | None = None
     sketch_id: Text | None = None
     alternative_index: _Index | None = None
     probes: tuple[PlannedProbeSelection, ...] = Field(default=(), max_length=2)
     comparison_plan: ComparisonPlan | None = None
+    composition_confirmations: tuple[CompositionConfirmation, ...] = Field(default=(), max_length=2, exclude_if=lambda value: not value)
+    protection_transfer: ProtectionTransfer | None = None
     candidate_id: Text | None = None
     criteria: ReviewRequest | None = None
     reason: Text | None = None
 
     @model_validator(mode="after")
+    def _restore_protected(self) -> Self:
+        if self.action == "restore_protected":
+            required = {"action", "run_id", "candidate_id", "reason", "expected_revision"}
+            if self.model_fields_set != required or any(getattr(self, name) is None for name in required):
+                msg = "恢复已评起点须绑定原运行、修订号、原稿 ID 和理由"
+                raise ValueError(msg)
+        return self
+
+    @model_validator(mode="after")
     def _selection(self) -> Self:
-        if self.action == "retry_observation" and self.model_fields_set - {"action", "expected_revision", "reason"}:
+        if self.action == "retry_observation" and self.model_fields_set - {"action", "run_id", "expected_revision", "reason"}:
             msg = "Observation retry uses the original reference and remaining workflow budget"
             raise ValueError(msg)
-        if self.action == "retry_criteria" and self.model_fields_set - {"action", "expected_revision", "reason"}:
+        if self.action == "retry_criteria" and self.model_fields_set - {"action", "run_id", "expected_revision", "reason"}:
             msg = "Criteria retry uses the existing observation, planning and budget"
+            raise ValueError(msg)
+        if self.composition_confirmations and self.action not in {"run_probe", "generate_scene", "compare_plans"}:
+            msg = "仅在选择生成方案时允许确认合成依赖"
             raise ValueError(msg)
         if self.action in {"run_probe", "generate_scene", "compare_plans"} and self.sketch_id is None:
             msg = "Gate A generation requires an explicit sketch_id"
@@ -98,10 +139,32 @@ class GateADecision(_ProbeDecision):
         return self
 
 
+class FrameProtection(ReviewModel):
+    """首次预览不切换工作流指针, 二次确认引用这次预览和完整目标范围."""
+
+    mode: Literal["preview", "rebind"]
+    preview_id: Text | None = None
+    target_scope_digest: Digest | None = None
+
+    @model_validator(mode="after")
+    def _bind(self) -> Self:
+        if (self.mode == "rebind") != bool(self.preview_id) or (self.mode == "rebind") != bool(self.target_scope_digest):
+            msg = "重绑须同时指定预览 ID 与目标范围"
+            raise ValueError(msg)
+        return self
+
+
 class GateBDecision(_ProbeDecision):
     """接受、修订、改派、回滚或归档, 由控制面校验可执行路线."""
 
-    action: Literal["accept", "revise", "reroute", "rollback", "archive", "retry_review", "retry_diagnosis"]
+    action: Literal["accept", "revise", "reroute", "rollback", "archive", "retry_review", "retry_diagnosis", "keep_baseline"]
+    run_id: Text | None = None
+    expected_best_candidate_id: Text | None = None
+    expected_lock_digest: Digest | None = None
+    expected_scope_digest: Digest | None = None
+    frame_protection: FrameProtection | None = None
+    pending_review_candidate_id: Text | None = None
+    revision_request: RevisionRequest | None = None
     route: RevisionRoute | None = None
     candidate_id: Text | None = None
     reason: Text | None = None
@@ -111,8 +174,29 @@ class GateBDecision(_ProbeDecision):
     probe_override: RiskProbe | None = None
 
     @model_validator(mode="after")
+    def _revision(self) -> Self:
+        if self.frame_protection and ((self.action, self.route) != ("reroute", "evidence_gap") or self.time is None):
+            msg = "跨帧保护只适用于指定时刻的人工补证"
+            raise ValueError(msg)
+        if self.expected_best_candidate_id is not None and (self.action != "rollback" or self.candidate_id is not None):
+            msg = "默认回滚与指定候选互斥, 只有默认回滚能填写 expected_best_candidate_id"
+            raise ValueError(msg)
+        if self.action == "keep_baseline":
+            required = {"action", "candidate_id", "pending_review_candidate_id", "expected_revision", "reason"}
+            if self.model_fields_set - {"run_id"} != required or any(getattr(self, name) is None for name in required):
+                msg = "保留起点须指定本轮起点、待评候选、门禁修订号和理由"
+                raise ValueError(msg)
+        elif self.pending_review_candidate_id is not None:
+            msg = "仅保留起点时可指定待评候选"
+            raise ValueError(msg)
+        if self.revision_request is not None and self.action not in {"revise", "reroute"}:
+            msg = "只有修订和改派可指定修订要求"
+            raise ValueError(msg)
+        return self
+
+    @model_validator(mode="after")
     def _selection(self) -> Self:
-        if self.action in {"retry_review", "retry_diagnosis"} and self.model_fields_set - {"action", "candidate_id", "expected_revision"}:
+        if self.action in {"retry_review", "retry_diagnosis"} and self.model_fields_set - {"action", "run_id", "candidate_id", "expected_revision"}:
             msg = "重试只使用当前候选、原帧和已冻结标准"
             raise ValueError(msg)
         if self.action == "reroute" and (self.route is None or self.reason is None):
@@ -123,6 +207,16 @@ class GateBDecision(_ProbeDecision):
             raise ValueError(msg)
         if self.parameter_names and (self.action, self.route) != ("reroute", "numeric_tuning"):
             msg = "显式参数仅用于人工改派数值调参"
+            raise ValueError(msg)
+        if self.action in {"accept", "rollback"} and self.model_fields_set - {
+            "action",
+            "run_id",
+            "candidate_id",
+            "reason",
+            "expected_revision",
+            "expected_best_candidate_id",
+        }:
+            msg = "采用或回滚只能指定原视图、目标与理由, 不可附带新的修订条件"
             raise ValueError(msg)
         if len(set(self.parameter_names)) != len(self.parameter_names):
             msg = "人工调参的参数名不可重复"
@@ -136,9 +230,25 @@ class GateBDecision(_ProbeDecision):
         return self
 
 
+def _unambiguous_fields(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    values = dict(pairs)
+    if len(values) != len(pairs):
+        msg = "门禁决定含重复 JSON 字段, 请明确唯一的对象和条件"
+        raise ValueError(msg)
+    return values
+
+
 def decode_gate_decision(phase: str, payload: Mapping[str, object] | str | bytes) -> GateADecision | GateBDecision:
     """按阶段检查请求字段, 此步骤不校验运行身份或决定是否可执行."""
-    schema = GateBDecision if phase == "gate_b" else GateADecision
+    # 跨门禁重放仍须能解析原操作, 是否获准由运行锁中的记录判断.
+    raw = json.loads(payload, object_pairs_hook=_unambiguous_fields) if isinstance(payload, (str, bytes)) else payload
+    action = raw.get("action") if isinstance(raw, dict) else None
+    gate_b = action in ("accept", "revise", "reroute", "rollback", "retry_review", "retry_diagnosis", "keep_baseline")
+    if action == "archive":
+        # 归档后只剩 blocked. 两份合法合同的默认空列表不同, 仍须按原合同校验整个对象.
+        b_only = GateBDecision.model_fields.keys() - GateADecision.model_fields.keys()
+        gate_b = phase == "gate_b" or (phase == "blocked" and isinstance(raw, dict) and not b_only.isdisjoint(raw))
+    schema = GateBDecision if gate_b else GateADecision
     return schema.model_validate_json(payload) if isinstance(payload, (str, bytes)) else schema.model_validate(payload)
 
 
@@ -162,6 +272,9 @@ class WorkflowCandidate(ReviewModel):
     preview_path: Text
     render_record_path: Text | None = None
     render_record_sha256: Digest | None = None
+    selected_receipt_sha256: Digest | None = Field(default=None, exclude_if=lambda value: value is None)
+    generation_operation_id: Text | None = Field(default=None, exclude_if=lambda value: value is None)
+    promoted_from_id: Text | None = Field(default=None, exclude_if=lambda value: value is None)
     baked_code_path: Text | None = None
     baked_code_sha256: Digest | None = None
     code_sha256: Digest
@@ -186,13 +299,43 @@ class WorkflowCandidate(ReviewModel):
     objective_error: Annotated[float, Field(ge=0, le=1)] | None = None
     objective_run: Text | None = Field(default=None, exclude_if=lambda value: value is None)
     optimization_regions: tuple[PixelRegion, ...] = ()
+    inherited_soft_sources: dict[Text, tuple[Text, ...]] = Field(default_factory=dict, exclude_if=lambda value: not value)
+    visual_decision: dict[str, JsonValue] | None = Field(default=None, exclude_if=lambda value: value is None)
     time: FiniteTime
     probe: LocalProbeBinding | None = None
+
+
+AttemptStop = Literal["model_limit", "attempt_limit", "workflow_limit", "technical", "kept", "bottleneck"]
+
+
+class TargetOutcome(ReviewModel):
+    """同一冻结检查的两份正式状态和本次可核实的结果."""
+
+    key: Text
+    before: Text
+    after: Text | None = None
+    result: Literal["failed", "progress", "resolved", "unknown", "disputed", "equal", "kept", "technical", "exhausted", "bottleneck"]
+
+
+class ProtectedFramePreview(ReviewModel):
+    """待确认的另一帧原件, 不进入正式候选和排序."""
+
+    candidate: WorkflowCandidate
+    source_id: Text
+    source_lock_digest: Digest
+    target_scope_digest: Digest
+    revision: _Index
 
 
 class WorkflowAttempt(ReviewModel):
     """为同一稳定必查项保留独立修订的结果."""
 
+    operation_id: Digest | None = Field(default=None, exclude_if=lambda value: value is None)
+    outcomes: tuple[TargetOutcome, ...] = Field(default=(), exclude_if=lambda value: not value)
+    stop_reason: AttemptStop | None = Field(default=None, exclude_if=lambda value: value is None)
+    reason: Text | None = Field(default=None, exclude_if=lambda value: value is None)
+    source_review_sha256: Digest | None = Field(default=None, exclude_if=lambda value: value is None)
+    result_review_sha256: Digest | None = Field(default=None, exclude_if=lambda value: value is None)
     issue_keys: tuple[Text, ...]
     route: RevisionRoute
     unresolved_keys: tuple[Text, ...]
@@ -231,11 +374,66 @@ WorkflowStage = Literal[
 ]
 
 
+class RevisionOperation(ReviewModel):
+    """一次同条件修订的原始选择及重启所需的登记信息."""
+
+    id: Digest
+    route: Literal["code_structure", "numeric_tuning"]
+    started_revision: _Index
+    automatic: bool = Field(default=False, exclude_if=lambda value: not value)
+    attempt_index: _Index | None = None
+    best_candidate_id: Text | None = None
+    manual_best_candidate_id: Text | None = None
+    baseline_optimization: dict[str, JsonValue] | None = Field(default=None, exclude_if=lambda value: value is None)
+    review_attempt_path: Text | None = Field(default=None, exclude_if=lambda value: value is None)
+    report_path: Text | None = None
+    manifest_sha256: Digest | None = None
+    generation_path: Text | None = None
+    last_decision: Digest | None = None
+
+
+class GateResult(ReviewModel):
+    """原决定交还门禁时的独立结果, 后续操作不能用新稿或新余额替代."""
+
+    revision: _Index
+    phase: Literal["gate_a", "gate_b", "completed", "blocked"]
+    round: _Index
+    candidate_id: Text | None
+    review_sha256: Digest | None
+    pending_review_candidate_id: Text | None
+    comparison_candidate_ids: tuple[Text, ...]
+    observation_path: Text | None
+    planning_path: Text | None
+    criteria_path: Text | None
+    delivery_path: Text | None
+    reason: str | None
+    remaining_model_calls: _Index
+    remaining_output_tokens: _Index
+    remaining_total_tokens: _Index | None
+
+
+class GateAuthorization(ReviewModel):
+    """同一次提交的完整身份, 随门禁动作首次改变状态时一同持久化."""
+
+    run_id: Text
+    expected_revision: _Index
+    action: Text
+    candidate_id: Text | None
+    payload_sha256: Digest
+    actor: Literal["human", "autonomy"]
+    result: GateResult | None = Field(default=None, exclude_if=lambda value: value is None)
+
+
 class WorkflowState(ReviewModel):
     """工作流快照, 记录固定输入、预算、门禁与可回读制品."""
 
-    schema_version: Literal["shader_workflow_v1"] = "shader_workflow_v1"
+    schema_version: Literal["shader_workflow_v1", "shader_workflow_v2"] = "shader_workflow_v1"
+    template_reuse_pilot: bool = Field(default=False, strict=True)
+    runtime_protocol: Literal["round3/A/1"] | None = None
+    previous_snapshot_sha256: Digest | None = Field(default=None, exclude_if=lambda value: value is None)
+    migrated_from: Digest | None = Field(default=None, exclude_if=lambda value: value is None)
     revision: _Index = 0
+    gate_authorizations: tuple[GateAuthorization, ...] = Field(default=(), exclude_if=lambda value: not value)
     directory: Text
     phase: Literal["gate_a", "gate_b", "completed", "blocked"] = "gate_a"
     reference_path: Text = "reference.png"
@@ -247,6 +445,23 @@ class WorkflowState(ReviewModel):
     height: Annotated[int, Field(strict=True, gt=0)]
     time: FiniteTime = 0.0
     visual_memory: bool = False
+    revision_mode: Literal["legacy", "observe", "enforce"] = Field(default="legacy", exclude_if=lambda value: value == "legacy")
+    allow_revision_patch: bool = Field(default=True, strict=True, exclude_if=lambda enabled: enabled)
+    observe_comparison: bool = Field(default=True, strict=True, exclude_if=lambda value: value)
+    blind_review: bool = Field(default=False, strict=True, exclude_if=lambda value: not value)
+    protection_history: tuple[ProtectionApproval, ...] = Field(default=(), exclude_if=lambda value: not value)
+    protection_scope: Digest | None = Field(default=None, exclude_if=lambda value: value is None)
+    protection_preview: ProtectedFramePreview | None = Field(default=None, exclude_if=lambda value: value is None)
+    # 沿用已有快照字段名. 起点属于跨阶段探索, 无锁时同样登记, 不能据此推断硬保护.
+    protection_fallback_id: Text | None = Field(default=None, exclude_if=lambda value: value is None)
+    revision_policy: RevisionPolicy | None = Field(default=None, exclude_if=lambda value: value is None)
+    revision_baseline_id: Text | None = Field(default=None, exclude_if=lambda value: value is None)
+    revision_candidate_id: Text | None = Field(default=None, exclude_if=lambda value: value is None)
+    pending_review_candidate_id: Text | None = Field(default=None, exclude_if=lambda value: value is None)
+    revision_operation: RevisionOperation | None = Field(default=None, exclude_if=lambda value: value is None)
+    revision_status: Literal["generating", "pending", "reviewed", "kept", "unreviewed", "failed"] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     strict_adoption: bool = Field(default=False, strict=True, exclude_if=lambda value: not value)
     autonomous: bool = Field(default=False, strict=True, exclude_if=lambda value: not value)
     autonomy_status: Literal["running", "stopped", "cancelled"] | None = Field(default=None, exclude_if=lambda value: value is None)
@@ -277,6 +492,7 @@ class WorkflowState(ReviewModel):
     changed_observation_ids: tuple[Text, ...] = ()
     observation_cascades: tuple[ObservationCascade, ...] = ()
     planning_path: Text | None = None
+    composition_confirmations: tuple[CompositionConfirmation, ...] = Field(default=(), exclude_if=lambda value: not value)
     planning_sha256: Digest | None = Field(default=None, exclude_if=lambda value: value is None)
     criteria_path: Text | None = None
     frozen_criteria_path: Text | None = None
@@ -339,6 +555,14 @@ class WorkflowState(ReviewModel):
         )
 
     @property
+    def exploration_origin_id(self) -> str | None:
+        """跨阶段沿用最初登记的整图, 局部结果和中途选中的对照稿不替换起点."""
+        if self.protection_fallback_id:
+            return self.protection_fallback_id
+        current = self.current_candidate
+        return current.id if current and self._reviewed_scene(current) else None
+
+    @property
     def review_only_gate(self) -> bool:
         """额度无法支持模型请求时, 当前已评审整图仍可由人决定交付或归档."""
         return self._settled_without_budget and self._reviewed_scene(self.current_candidate)
@@ -367,7 +591,11 @@ def _attempt_path(attempts: tuple[WorkflowAttempt, ...], index: int, candidate: 
     identity = candidate.id
     while 0 <= index < len(attempts):
         attempt = attempts[index]
-        if attempt.candidate_id != identity or attempt.source_candidate_id is None or attempt.criteria_sha256 != candidate.criteria_sha256:
+        if (
+            (attempt.candidate_id or attempt.source_candidate_id) != identity
+            or attempt.source_candidate_id is None
+            or attempt.criteria_sha256 != candidate.criteria_sha256
+        ):
             break
         path.append(attempt)
         if attempt.parent_index is None or attempt.parent_index >= index:
@@ -403,6 +631,15 @@ def _issue_escalation(history: tuple[WorkflowAttempt, ...], key: str) -> tuple[R
     previous_manual = None
     for attempt in history:
         if key not in attempt.issue_keys:
+            continue
+        outcome = next((row.result for row in attempt.outcomes if row.key == key), None)
+        if outcome is None and (attempt.operation_id or attempt.outcomes):
+            # 仅无逐项记录的旧协议允许按未解决清单推断.
+            continue
+        if outcome in {"unknown", "disputed", "equal", "technical", "kept", "exhausted"}:
+            continue
+        if outcome == "progress":
+            previous, previous_manual = None, None
             continue
         if key not in attempt.unresolved_keys:
             previous, previous_manual, switch = None, None, None

@@ -1,0 +1,130 @@
+{
+  "canvas": [
+    1600,
+    1000
+  ],
+  "time": 0.0,
+  "overlap_ltrb": [
+    690,
+    465,
+    1235,
+    705
+  ],
+  "trial_size": [
+    400,
+    250
+  ],
+  "reference_sha256": "4c59cae9537ff225749d43dc53bbdebc84eb7461a2797632f1715bc7be20c388",
+  "a_vs_original": 0.0,
+  "trials": {
+    "solo_trials": [
+      {
+        "copper_face_multiplier": 1.0,
+        "rgb_mae": 0.239
+      },
+      {
+        "copper_face_multiplier": 0.8,
+        "rgb_mae": 8.8179
+      },
+      {
+        "copper_face_multiplier": 0.9,
+        "rgb_mae": 4.3205
+      },
+      {
+        "copper_face_multiplier": 1.1,
+        "rgb_mae": 4.6736
+      },
+      {
+        "copper_face_multiplier": 1.2,
+        "rgb_mae": 9.1709
+      }
+    ],
+    "solo_copper_mae": 0.23895636527215477,
+    "scene_initial": {
+      "score": 2.232706568627451,
+      "whole": 2.1414933333333335,
+      "overlap": 0.3378267973856209
+    },
+    "scene_best": {
+      "score": 1.9814726470588238,
+      "whole": 1.8904800000000002,
+      "overlap": 0.3370098039215686
+    },
+    "scene_trials": 39,
+    "accepted": [
+      {
+        "parameter": "E2.geometry[0]",
+        "before": 633.0,
+        "after": 637.0,
+        "score": 2.143563235294118,
+        "whole": 2.05235,
+        "overlap": 0.3378267973856209
+      },
+      {
+        "parameter": "E2.geometry[2]",
+        "before": 287.0,
+        "after": 283.0,
+        "score": 2.083989901960784,
+        "whole": 1.9927766666666666,
+        "overlap": 0.3378267973856209
+      },
+      {
+        "parameter": "E2.angle",
+        "before": 8.4,
+        "after": 8.85,
+        "score": 2.082549901960784,
+        "whole": 1.9913366666666665,
+        "overlap": 0.3378267973856209
+      },
+      {
+        "parameter": "E3.angle",
+        "before": 2.7,
+        "after": 3.1500000000000004,
+        "score": 2.077759901960784,
+        "whole": 1.9865466666666665,
+        "overlap": 0.3378267973856209
+      },
+      {
+        "parameter": "template.edge.width",
+        "before": 1.35,
+        "after": 1.6500000000000001,
+        "score": 2.06953318627451,
+        "whole": 1.9784633333333332,
+        "overlap": 0.3372957516339869
+      },
+      {
+        "parameter": "template.shadow.y",
+        "before": 18.0,
+        "after": 22.0,
+        "score": 2.055739068627451,
+        "whole": 1.9654633333333333,
+        "overlap": 0.33435457516339867
+      },
+      {
+        "parameter": "template.shadow.softness",
+        "before": 39.0,
+        "after": 47.0,
+        "score": 1.9814726470588238,
+        "whole": 1.8904800000000002,
+        "overlap": 0.3370098039215686
+      }
+    ]
+  },
+  "a": {
+    "whole": 12.856323541666667,
+    "overlap": 17.671065239551478
+  },
+  "b": {
+    "whole": 13.089845833333333,
+    "overlap": 14.74703363914373
+  },
+  "c_seed": {
+    "whole": 2.234407291666667,
+    "overlap": 0.40105249745158006
+  },
+  "c": {
+    "whole": 1.959773125,
+    "overlap": 0.4026070336391437
+  },
+  "c_accepts_full_resolution": true
+}

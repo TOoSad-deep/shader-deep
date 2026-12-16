@@ -51,7 +51,7 @@ uv run --no-sync python main.py --help
 
 默认 YAML 位于包内 `resources/analysis.yaml`, 观察、规划和视觉评审条目分别位于 `resources/skills/scene-observer/SKILL.md`、`resources/skills/scene-planner/SKILL.md` 和 `resources/skills/visual-review/items.md`, WebGL2 脚本位于 `rendering/webgl2.js`. 修改资源位置时同步维护 `pyproject.toml` 的 package-data, 并从构建出的 wheel 检查资源与当前公开入口. 仅在可编辑安装中运行成功不足以证明安装包完整.
 
-上面的 wheel 文件名以实际构建输出为准. `check_distribution.py` 核对六条安装命令的名称和目标函数, 在临时解包目录检查目标可加载、领域层与优化层的导入隔离、公开 API 及八个模块的 CLI 帮助. 冒烟测试通过 wheel 注册的 `shader-deep-workflow` 读取最小旧版门禁快照, 提交人工归档, 然后重读并核对落盘状态、理由、原图和剩余调用额度. 检查复用当前环境的依赖, 全程离线.
+上面的 wheel 文件名以实际构建输出为准. `check_distribution.py` 核对六条安装命令的名称和目标函数, 在临时解包目录检查目标可加载、领域层与优化层的导入隔离、公开 API 及八个模块的 CLI 帮助. 冒烟测试通过 wheel 注册的 `shader-deep-workflow` 只读检查最小旧版门禁快照，按原摘要迁移，绑定原运行和版本提交人工归档，再核对决定回执、落盘状态、理由、原图和剩余调用额度。 检查复用当前环境的依赖, 全程离线.
 
 wheel 每次使用新的暂存目录。发行检查核对 wheel 中 `shader_deep/` 和当前 `src/shader_deep/` 的文件清单，并报告遗漏的 Python 模块或源码中已不存在的文件。公开函数的参数名、位置和默认值由[兼容测试](../tests/unit_tests/workflows/test_public_compatibility.py)覆盖。
 
