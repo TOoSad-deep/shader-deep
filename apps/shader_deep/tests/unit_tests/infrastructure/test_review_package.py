@@ -20,7 +20,7 @@ from shader_deep.domain.review_items import CheckAnswer, bound_checks, summarize
 from shader_deep.domain.visual_review import PixelRegion, RequiredRegion, ReviewCoverage, ReviewRequest, ReviewSource, bind_review_criteria
 from shader_deep.imaging.png16 import decode_png16
 from shader_deep.imaging.review_evidence import label_review_png
-from shader_deep.infrastructure.storage.planning_inputs import content_sha256
+from shader_deep.infrastructure.storage.package_bytes import content_sha256
 from shader_deep.infrastructure.storage.review_package import (
     CapturedReviewSource,
     capture_review_source,

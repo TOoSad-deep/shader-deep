@@ -14,6 +14,7 @@ from shader_deep.agents.analysis.native import analysis_input, build_analysis_ag
 from shader_deep.infrastructure.analysis_logging import log_analysis
 from shader_deep.infrastructure.llm.client import build_model
 from shader_deep.infrastructure.llm.transport import transport_failure_chain
+from shader_deep.infrastructure.llm.usage import reported_tokens
 from shader_deep.workflows.analysis.session import AnalysisSession
 
 if TYPE_CHECKING:
@@ -51,13 +52,11 @@ def _require_diagnostic(directory: Path, error: OSError | None) -> None:
 
 def _metrics(session: AnalysisSession, usage: UsageMetadataCallbackHandler, started: float) -> None:
     """只聚合 SDK 实际报告的 usage, 缺失时明确未知."""
-    values = usage.usage_metadata
-    totals = {key: sum(value[key] for value in values.values()) for key in ("input_tokens", "output_tokens", "total_tokens")} if values else None
     session.record_runtime(
         {
             "elapsed_seconds": perf_counter() - started,
             "elapsed_scope": "analysis_before_publication",
-            "token_usage": totals,
+            "token_usage": reported_tokens(usage),
             "usage_scope": "sdk_reported_responses_only",
             "http_request_count": None,
         }

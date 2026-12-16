@@ -3,9 +3,9 @@
 // 工作台只展示任务快照和文件索引中已发布的材料。
 (() => {
   const modes = {workflow:"完整工作流", analyze:"观察", plan:"规划", generate:"直接生成", planned:"按方案生成", report:"按历史报告生成", review:"独立评审", import:"导入制品"};
-  const statuses = {running:"运行中", settling:"旧服务任务仍在执行", gate_a:"门禁 A · 待确认方案", gate_b:"门禁 B · 待验收", completed:"已完成", failed:"失败", error:"失败", partial:"部分完成", presented:"已提交候选", cancelled:"已停止", interrupted:"运行中断", blocked:"受阻", attempt_limit:"渲染预算耗尽", model_limit:"模型预算耗尽"};
+  const statuses = {running:"运行中", settling:"旧服务任务仍在执行", gate_a:"门禁 A · 待确认方案", completed:"已完成", failed:"失败", error:"失败", partial:"部分完成", presented:"已提交候选", cancelled:"已停止", interrupted:"运行中断", blocked:"受阻", attempt_limit:"渲染预算耗尽", model_limit:"模型预算耗尽"};
   const tabs = {stage:"阶段输入与输出", files:"全部制品", code:"GLSL", log:"事件与日志"};
-  let root, inspector, gate, drawer, dialog;
+  let root, inspector, gate, autonomy, exploration, drawer, dialog;
   let query = "", filter = "all", tab = "stage", stageId = "", previewId = "", lastRun = "", lastCandidate = "";
   const busy = record => ["running","settling"].includes(record.status);
   const drawerSizes = ["normal","expanded","collapsed"];
@@ -18,7 +18,9 @@
   const job = () => live().jobs.find(item => item.id === live().selectedId);
   const $ = id => root.querySelector("#" + id);
   const wf = (...args) => window.SDGates.workflowFile(...args);
-  const statusLabel = record => statuses[record.status] || record.status;
+  const statusLabel = record => record.status === "gate_b"
+    ? "门禁 B · " + window.SDGates.gateBLabel(record.workflow?.gate_b_status)
+    : statuses[record.status] || record.status;
   const modeLabel = record => modes[record.mode] || record.mode;
   const title = record => record.name || record.prompt || record.id;
 
@@ -185,7 +187,8 @@
   }
 
   function workflowStages(record) {
-    const state = record.details, current = state.current_candidate;
+    const state = record.details, current = state.pending_review_candidate_id ?
+      state.candidates?.find(row=>row.id === state.pending_review_candidate_id) : state.current_candidate;
     const referenceFiles = [reference].filter(Boolean);
     const observations = matching(record,state.observation_path);
     const plans = matching(record,state.planning_path);
@@ -221,7 +224,7 @@
   function renderSidebar() {
     const jobs = live().jobs;
     const selection = live().selectedId;
-    const key = JSON.stringify([jobs.map(x=>[x.id,x.name,x.prompt,x.mode,x.status]),selection,filter,query]);
+    const key = JSON.stringify([jobs.map(x=>[x.id,x.name,x.prompt,x.mode,x.status,statusLabel(x)]),selection,filter,query]);
     if (key === sidebarKey) return;
     sidebarKey = key;
     $("studio-count").textContent = String(jobs.length);
@@ -539,7 +542,7 @@
     const state = record.details, frame = generationBrowsing?.frame;
     const official = frame && items.find(item=>item.id === frame.candidateId && item.file && item.file.url === frame.file?.url);
     chosen = frame ? official : items.find(item=>item.id === previewId) ||
-      (record.mode === "workflow" ? items.find(item=>item.id === state.current_candidate?.id) : items.find(item=>item.selected) || items.at(-1));
+      (record.mode === "workflow" ? items.find(item=>item.id === (state.pending_review_candidate_id || state.current_candidate?.id)) : items.find(item=>item.selected) || items.at(-1));
     const previewReference = frame && !official ? frame.reference : reference;
     const file = frame?.file || chosen?.file;
     const urls = [previewReference && {src:previewReference.url,label:frame && !official?"本次固定参考图":"参考图"},
@@ -581,9 +584,9 @@
       generationBrowsing = null;
       if (dialog.open) dialog.close();
     }
-    const current = state.current_candidate?.id || "";
+    const current = state.pending_review_candidate_id || state.current_candidate?.id || "";
     if (current !== lastCandidate) {
-      lastCandidate = current; previewId = "";
+      lastCandidate = current; previewId = current;
       if (!generationBrowsing?.run) generationBrowsing = null;
     }
     reference = wf(record,state.reference_path) || record.files.find(f=>f.name === "reference.png") || record.files.find(f=>f.name.endsWith("/reference.png"));
@@ -598,7 +601,7 @@
     $("studio-run-status").textContent = statusLabel(record);
     $("studio-run-meta").textContent = [modeLabel(record),record.id,state.revision == null ? "" : "版本 " + state.revision].filter(Boolean).join(" · ");
     window.SDGates.renderBudget($("studio-budget"), state);
-    $("studio-stop").hidden = record.status !== "running";
+    $("studio-stop").hidden = record.status !== "running" || record.details.autonomy_status === "running";
     $("studio-stop").disabled = stopping;
     renderStages(stages);
     if (stageId !== "generate" || tab !== "stage") generationBrowsing = null;
@@ -618,6 +621,8 @@
     if (!root) return;
     renderSidebar();
     const record = job();
+    autonomy?.render(record);
+    exploration?.render(record);
     $("studio-empty").hidden = Boolean(record);
     $("studio-active").hidden = !record;
     if (record) {
@@ -721,7 +726,7 @@
             <input type="search" class="sidebar-search" id="studio-search" placeholder="搜索任务或运行 ID" aria-label="搜索运行">
             <div class="sidebar-filters" aria-label="运行筛选">
               <button type="button" class="chip-filter" data-filter="all" aria-pressed="true">全部</button>
-              <button type="button" class="chip-filter" data-filter="waiting" aria-pressed="false">待审批</button>
+              <button type="button" class="chip-filter" data-filter="waiting" aria-pressed="false">待处理</button>
               <button type="button" class="chip-filter" data-filter="running" aria-pressed="false">运行中</button>
             </div>
           </div>
@@ -747,7 +752,9 @@
               </section>
               <aside class="cockpit-col" id="studio-cockpit"><div class="cockpit-scroll">
                 <div id="studio-gate-host"></div>
+                <div id="studio-autonomy-host"></div>
                 <section id="studio-passive"><h2>运行状态</h2><p id="studio-state-note"></p><div id="studio-delivery"></div></section>
+                <div id="studio-exploration-host"></div>
                 <div id="studio-handoffs"></div>
               </div></aside>
             </div>
@@ -779,10 +786,19 @@
     };
     gate = window.SDGates.mount($("studio-gate-host"),{
       getJob:job, getViewedId:() => chosen?.candidate?.id || "",
+      showCandidate:id => {
+        previewId = id; generationBrowsing = null; detailKey = ""; render();
+      },
       isBusy:() => live().jobs.some(busy),
       isShowing:(name,file) => Boolean(file && !inspector.hasAttribute("aria-busy") && inspector.images[name === "reference" ? 0 : 1]?.src === file.url),
       post:(path,body)=>live().post(path,body), refresh:()=>live().refresh(),
     });
+    const controls = {
+      getJob:job, isBusy:() => live().jobs.some(busy), select:id=>live().select(id),
+      post:(path,body)=>live().post(path,body), refresh:()=>live().refresh(),
+    };
+    autonomy = window.SDAUTONOMY?.mount({...controls,host:$("studio-autonomy-host")});
+    exploration = window.SDEXPLORATION?.mount({...controls,host:$("studio-exploration-host")});
     render();
   }
   window.SDSTUDIO = {init,render,prefillRevision};

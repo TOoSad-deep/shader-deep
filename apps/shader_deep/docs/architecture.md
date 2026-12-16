@@ -2,7 +2,22 @@
 
 本应用提供观察、规划、生成和独立视觉评审入口。观察 Agent 交付整图 E/F/R，规划 Agent 基于固定观察组织 M/S，调用方选择 S 后进入生成与渲染。评审 Agent 按固定任务标准比较指定参考与渲染 PNG，发布可回读报告。旧完整五库报告沿用既有生成入口。本页保存跨模块关系和阅读导航，模块实现细节放在源码旁的 README。
 
-运行方式见[应用 README](../README.md), 改动流程与检查见[开发指南](development.md), 取舍见 [ADR 0001](decisions/0001-agent-oriented-layout.md).
+运行方式见[应用 README](../README.md), 改动流程与检查见[开发指南](development.md)。[ADR 0002](decisions/0002-product-boundaries.md)说明产品的业务边界及状态写入权, [ADR 0001](decisions/0001-agent-oriented-layout.md)保留采用原生 Agent 工具循环时的历史决定。
+
+## 产品能力如何交接
+
+```text
+参考与要求 → 固定观察 → 绑定观察身份的方案 → 候选源码、实参和实际预览
+                    ↘ 检查来源              ↓
+                    冻结标准 + 双图证据 → 正式评审
+                                              ↓
+                                人工裁定 / 获准的任务推进
+                                              ↓
+                                     局部晋升或整图交付
+评测输入 → 同一完整任务 → 带版本的运行证据 → 评测人员判分
+```
+
+工作台、命令行和图节点执行同一任务用例。观察和规划各自发布正式稿; 制作侧提交实际渲染结果; 评审侧解释视觉证据; 任务侧办理采用、回滚与交付。评测读取运行证据, 队列持有评分而不修改作品。相同渲染被用户采用、存在轻微偏差和某道评测题未通过, 可以同时出现在各自的记录里。
 
 ## 模块导航
 
@@ -25,6 +40,10 @@
 Python 消费者从 [api.py](../src/shader_deep/api.py) 进入。`resources/skills/` 提供角色运行规则，由观察和规划角色说明路由到对应 skill。模块 README 提供开发者阅读入口。
 
 ## 跨模块流程
+
+[跨轮修订](../src/shader_deep/workflows/optimization_workflow/README.md#跨轮修订保护与模式)沿用整体工作流管理已评稿、待评稿和预算。[修订合同](../src/shader_deep/domain/visual_revision.py)描述门禁批准的目标与保护，[原图核验](../src/shader_deep/imaging/visual_revision.py)由生成工具和数值修订共用。独立评审只比较参考与送评稿。工作流在回读正式报告后逐成员比较两稿，选择权仍在门禁 B。当前门禁按原决定对象、可用候选和可信历史分别核验。新运行的审批、预算与保护随版本提交。详见[版本与恢复](../src/shader_deep/workflows/optimization_workflow/README.md#快照版本与恢复)及[第三轮工作记录](work-items/architecture-round3-implementation-20261215.md)。
+
+[重复元素与母版复用优化方案（提案）](work-items/scene-template-reuse-design-20261210.md)说明观察、规划与生成如何按组选择共享画法，并给出正式接入前的验证条件。
 
 [PNG 转 Shader 交互流程图（2026-11-20 设计快照）](../../../.archify/workflow-png-shader-agents-artifacts-20261120-171119/agents-and-artifacts.html)展示旧版角色交接设想；2026-11-25 评审后确认的新一版整体流程优化设计（含整图主干+局部隔离试验、`uniforms` 受控数值优化器、跨制品诊断与两道人工门禁）见[整体流程优化设计方案](work-items/workflow-optimization-design-20261125.md)。运行入口及门禁见[整体优化工作流](../src/shader_deep/workflows/optimization_workflow/README.md)，本地验证和真实模型校准进度见[实施记录](work-items/workflow-optimization-implementation-20261125.md)。
 
@@ -84,6 +103,8 @@ Studio V2 工作台与评测队列通过任务子进程复用现有 CLI。自由
 | 规划固定观察、生成约束、计数与接受终态 | 规划工作流的 `PlanningSession` |
 | 评审固定标准、双图、调用计数与接受终态 | 评审工作流的 `ReviewSession` |
 | 评审六维状态一致性与总体结论 | `visual_review` 领域规则 |
+| Gate B 接受候选后的动作与理由要求 | 完整工作流解释当前候选的评审和回归; 工作台、CLI 和图入口使用同一裁定 |
+| 整图交付内容与任务完成 | 发布器核对正式候选并一次发布文件包; 工作流持锁登记采用决定和完成状态 |
 | 可编辑草稿字节、版本与修改前快照 | 文件存储的 JsonDraftStore，由观察和规划适配绑定领域诊断 |
 | 模型消息、skill 文件与摘要 | 各观察或规划角色的 SDK 图 |
 | 观察字段与归属/引用合法性 | scene_observations 领域规则 |
@@ -96,6 +117,8 @@ Studio V2 工作台与评测队列通过任务子进程复用现有 CLI。自由
 
 ## 当前说明与历史记录
 
+- [全产品迁移记录](work-items/ddd-product-refactor.md)登记各批次的交接、回退点、可选新策略和工程验收范围。
+- [DDD 首批实施记录](work-items/ddd-baseline-and-acceptance.md)列出应用兼容基线、视觉证据与人工交付的写入边界, 以及本批验证范围。
 - [独立视觉评审设计](work-items/independent-visual-review-design-20261117.md)定义统一合同、三种层级模板与任务标准绑定, [评审指标准则](visual-review-rubric.md)定义视觉判断, [实施方案](work-items/independent-visual-review-implementation-20261117.md)维护开发与验证证据.
 - 模块 README 说明当前职责和修改入口。新五库语义见[轻量五库业务设计](work-items/five-library-planning-contract-20261111.md)，历史完整包见[旧数据设计](analysis-five-libraries.md)。实现状态通过源码与对应验证记录核对。
 - 核心公开分析/生成入口及合法五库读取保持. 旧四库执行、固定五库执行器和回放已删除; 保存着历史文件不代表支持续跑或自动转换.

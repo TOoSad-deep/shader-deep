@@ -1,0 +1,1026 @@
+{
+  "conditions": {
+    "tasks": [
+      "clouds",
+      "spheres"
+    ],
+    "criterion": "至少三个位置能区分、具有明确共用外观且变化或遮挡可单独核验的实例",
+    "workflow": "两题完整固定图和中性要求；共享/局部共享/独立机制须依据图像判断。最多三个大轮，各至多六次内部渲染。",
+    "member_metrics": "全图 RGB MAE、预定成员矩形的等权 RGB MAE 和逐项表现；辅助 IoU 在云窗比较暖白填充（R>190 且 R≥G≥B），在球窗比较相对灰底显色部分（通道极差>20）。三者均为像素度量，不代表接受交付。",
+    "instance_diagnostic": "正式候选另外作共享几何与单成员参数扰动，最大 RGB 通道绝对差≥4 计作变化像素。记录所有 ROI 与非目标变化，不用扰动图替代正式候选。"
+  },
+  "cases": [
+    {
+      "case": "clouds",
+      "source": "documents/png-to-shader/system-ui-effects/media/锁屏与壁纸/昼夜光照与配色/lw08-城市天际线的白昼与月夜.png",
+      "source_sha256": "97a747dbf139e5472d82a2165a726f2b41eb713454c6e22e31588dab75d15dc9",
+      "crop": null,
+      "canvas": [
+        1120,
+        700
+      ],
+      "reference": "runs/repeated-instances-20261211/clouds/reference.png",
+      "reference_sha256": "3ad8dfcdbc20cfe84aa2830c2b7eae92607a8a7380292b7466cc2622852ea3ba",
+      "workflow": "runs/repeated-instances-20261211/clouds/workflow/run-5nvfs28o/workflow.json",
+      "frozen_criteria_sha256": "d70b83be29eb75844c8b9fce8683642eff81926a66b230d1297cd6845f84e6de",
+      "rois": {
+        "left": [
+          30,
+          177,
+          246,
+          326
+        ],
+        "behind": [
+          531,
+          295,
+          662,
+          439
+        ],
+        "right": [
+          767,
+          127,
+          992,
+          284
+        ]
+      },
+      "rounds": [
+        {
+          "candidate": "run-efuaauzv:run-efuaauzv-c005",
+          "png": "runs/repeated-instances-20261211/clouds/workflow/run-5nvfs28o/generation/run-efuaauzv/candidate-005.png",
+          "glsl": "runs/repeated-instances-20261211/clouds/workflow/run-5nvfs28o/generation/run-efuaauzv/candidate-005.glsl",
+          "preview_sha256": "7276508c9c11818c051e29adbf424b5b93f24866d9308b39f73838f7aee1358e",
+          "code_sha256": "ed07f34c444675b22517969efd08ca31cdf76c8edb513cb64a0a1eaeff6c133d",
+          "review": "runs/repeated-instances-20261211/clouds/workflow/run-5nvfs28o/review/run-ip09j5kp/report/review.json",
+          "verdict": "no_major_issue_observed",
+          "major": 0,
+          "minor": 12,
+          "regressions": [],
+          "rgb_mae": 10.803372448979593,
+          "alpha_mae": 0.0,
+          "members": {
+            "left": {
+              "rgb_mae": 16.33617118236805,
+              "visible_fill_iou": 0.6144598155467721,
+              "reference_pixels": 16186
+            },
+            "behind": {
+              "rgb_mae": 20.4285588068985,
+              "visible_fill_iou": 0.5354702657106706,
+              "reference_pixels": 8326
+            },
+            "right": {
+              "rgb_mae": 14.121972163246049,
+              "visible_fill_iou": 0.6604203736654805,
+              "reference_pixels": 16192
+            }
+          },
+          "member_mean_rgb_mae": 16.962234050837534
+        },
+        {
+          "candidate": "run-5rp2kpfp:run-5rp2kpfp-c004",
+          "png": "runs/repeated-instances-20261211/clouds/workflow/run-5nvfs28o/generation/run-5rp2kpfp/candidate-004.png",
+          "glsl": "runs/repeated-instances-20261211/clouds/workflow/run-5nvfs28o/generation/run-5rp2kpfp/candidate-004.glsl",
+          "preview_sha256": "9d75a530a5e89e38ac62c80fb6c10fbaf74cd4cdf2682627fea45e60ff84b422",
+          "code_sha256": "0fa18a82a4cf862a54aa5becc5efaf0e5f66e1e8f2f281a62a25a0939a5d4b1c",
+          "review": "runs/repeated-instances-20261211/clouds/workflow/run-5nvfs28o/review/run-u9azk2nt/report/review.json",
+          "verdict": "needs_revision",
+          "major": 4,
+          "minor": 8,
+          "regressions": [
+            "E4:layout-85ef04b5a172",
+            "F4:shape-4242607f61e7",
+            "F4:color-558260763d4a"
+          ],
+          "rgb_mae": 10.47780612244898,
+          "alpha_mae": 0.0,
+          "members": {
+            "left": {
+              "rgb_mae": 11.964910100256857,
+              "visible_fill_iou": 0.7688444839671497,
+              "reference_pixels": 16186
+            },
+            "behind": {
+              "rgb_mae": 17.516839836019226,
+              "visible_fill_iou": 0.6192980943347417,
+              "reference_pixels": 8326
+            },
+            "right": {
+              "rgb_mae": 12.963095069591885,
+              "visible_fill_iou": 0.7249129005348643,
+              "reference_pixels": 16192
+            }
+          },
+          "member_mean_rgb_mae": 14.148281668622657
+        },
+        {
+          "candidate": "run-h9atf0v6:run-h9atf0v6-c003",
+          "png": "runs/repeated-instances-20261211/clouds/workflow/run-5nvfs28o/generation/run-h9atf0v6/candidate-003.png",
+          "glsl": "runs/repeated-instances-20261211/clouds/workflow/run-5nvfs28o/generation/run-h9atf0v6/candidate-003.glsl",
+          "preview_sha256": "bf3c90ea32e8c5e3c929aa12de5019041201e9d994d002553284e7b5d1af1f48",
+          "code_sha256": "b7e8db3ea30ee03b62436ee6424f6b6b84843b14a4e1a651b5905ee3c599a063",
+          "review": "runs/repeated-instances-20261211/clouds/workflow/run-5nvfs28o/review/run-pf140q6_/report/review.json",
+          "verdict": "needs_revision",
+          "major": 1,
+          "minor": 9,
+          "regressions": [
+            "E2:content-872089059402",
+            "E3:content-d0d321ec9ef2",
+            "E4:content-fc7a6eac8377",
+            "F4:shape-636125d7d513",
+            "F5:shape-e54eadcaca0c",
+            "F6:shape-97ada68ec1ea",
+            "F1:color-2641ff564967"
+          ],
+          "rgb_mae": 10.373914965986394,
+          "alpha_mae": 0.0,
+          "members": {
+            "left": {
+              "rgb_mae": 12.258844974728644,
+              "visible_fill_iou": 0.7611208587057487,
+              "reference_pixels": 16186
+            },
+            "behind": {
+              "rgb_mae": 22.970190132880973,
+              "visible_fill_iou": 0.5031965006729475,
+              "reference_pixels": 8326
+            },
+            "right": {
+              "rgb_mae": 13.474404340646378,
+              "visible_fill_iou": 0.7050052737558731,
+              "reference_pixels": 16192
+            }
+          },
+          "member_mean_rgb_mae": 16.234479816085333
+        }
+      ],
+      "observation": {
+        "context_notes": [
+          "扁平矢量插画风格, 无描边, 无渐变柔影; 复刻整图",
+          "云朵共性: 多个圆形组合成蓬松云形, 奶油白填充, 底缘有淡蓝色新月形暗边, 三个云 E 共有"
+        ],
+        "elements": [
+          {
+            "id": "E1",
+            "name": "天空背景",
+            "region": "全图",
+            "feature_ids": [
+              "F1"
+            ]
+          },
+          {
+            "id": "E2",
+            "name": "摩天楼",
+            "region": "中偏左, x≈305-545, y≈135-700(下缘裁切)",
+            "feature_ids": [
+              "F2",
+              "F3",
+              "F4"
+            ]
+          },
+          {
+            "id": "E3",
+            "name": "左侧云",
+            "region": "左上, x≈40-230, y≈195-315",
+            "feature_ids": [
+              "F5"
+            ]
+          },
+          {
+            "id": "E4",
+            "name": "右侧云",
+            "region": "右上, x≈780-980, y≈140-270",
+            "feature_ids": [
+              "F6"
+            ]
+          },
+          {
+            "id": "E5",
+            "name": "楼后云",
+            "region": "楼右缘外侧, x≈545-645, y≈290-425",
+            "feature_ids": [
+              "F7"
+            ]
+          },
+          {
+            "id": "E6",
+            "name": "小人",
+            "region": "楼右面中部, x≈493-503, y≈318-332",
+            "feature_ids": [
+              "F8"
+            ]
+          }
+        ],
+        "relations": [
+          {
+            "id": "R1",
+            "participants": [
+              "E2",
+              "E5"
+            ],
+            "description": "楼后云被楼遮挡: 底层云形延伸至楼右面之下, 楼体覆盖区云完全不可见, 云只在楼外露出"
+          },
+          {
+            "id": "R2",
+            "participants": [
+              "E2",
+              "E6"
+            ],
+            "description": "小人站在楼右面窗格列之间的楼面上, 处于窗户网格的空隙处, 是唯一打破窗户重复群的元素"
+          }
+        ]
+      },
+      "planning": {
+        "methods": [
+          {
+            "id": "M1",
+            "name": "纯色天空底色",
+            "method": "单 Pass 最底层输出：对全图坐标直接返回可重复求值的蓝灰色常量颜色（约 #8FB3C7 一带，具体色值由生成阶段从参考图取点拟合）。无纹理、无渐变。输出作为后续所有层的默认底色。",
+            "conditions": [
+              "纯色均匀、无渐变，参考图任取一点即可采样"
+            ]
+          },
+          {
+            "id": "M2",
+            "name": "摩天楼两面几何掩码",
+            "method": "在归一化图坐标中构造两个多边形判定：左深面为顶点 (425,135)→左缘点 (307,205)→沿左边界 x≈307 竖直向下到图底→回到底边中缝 x≈425 的四边形；右浅绿面为顶点 (425,135)→右缘点 (545,170)→竖直向下到图底→回到底边中缝 x≈425 的四边形。用多边形内测试（或按顶边线性斜率与 x 范围比较）输出 0/1 掩码，分别为楼面返回对应底层色：左面蓝灰暗色（比天空深，偏蓝灰 #5C6E7E 一带），右面浅绿色（#A9CCB4 一带），两色在中缝 x≈425 硬切换。坐标按 iResolution 归一化到参考图同比例 (1120×700)。",
+            "conditions": [
+              "楼为扁平矢量无描边面，底边被图缘裁切",
+              "两面在中缝 x≈425 相接，中缝竖直"
+            ]
+          },
+          {
+            "id": "M3",
+            "name": "左面斜透视窗网格",
+            "method": "仅在左深面掩码内计算：以中缝 x≈425 为透视灭点方向，构造 4 列斜向网格——每列窗的四边形沿顶边斜率（顶点→(307,205) 方向）向下平行排列，列间距随离中缝距离收拢（按透视比例，可由顶边两点插值得到各列左右边界线）。行方向沿竖直方向均匀约 18 行，行距随高度近似一致（可按参考图拟合）。窗内返回浅灰蓝色（比左面楼面更浅），窗外保持左面楼面色。",
+            "conditions": [
+              "窗是平行四边形，列线向中缝透视收拢",
+              "窗色比楼面更浅",
+              "只作用于左面掩码内"
+            ]
+          },
+          {
+            "id": "M4",
+            "name": "右面均匀窗网格",
+            "method": "仅在右浅绿面掩码内计算：等距矩形网格约 5 列 × 19 行，从中缝 x≈425 到右缘 x≈545 均匀分布，行距竖直均匀向下延至图底。窗内返回奶白色，窗外保持浅绿楼面色。网格起始与间距由参考图拟合。",
+            "conditions": [
+              "窗为矩形，行列等距",
+              "只作用于右面掩码内"
+            ]
+          },
+          {
+            "id": "M5",
+            "name": "小人剪影",
+            "method": "在右面中部 (约 x≈493-503, y≈318-332) 用一个简单两段式剪影 SDF/矩形组合（头部小圆 + 躯干窄矩形，站立姿态）覆盖楼面色，颜色为深色（近深灰/深蓝，具体由参考图取点）。输出在窗网格计算之后叠加，位于两列奶白窗格之间的楼面空隙处，不与任何窗格重叠。",
+            "conditions": [
+              "极小尺寸（约 10×14 像素），站立剪影",
+              "必须位于窗格列间空隙，打破窗重复群"
+            ]
+          },
+          {
+            "id": "M6",
+            "name": "三团组合云",
+            "method": "对每个云实例给出三个圆（大圆顶居上中、左下小团、右下中团）的圆心与半径，按 union 合成蓬松云形，填充奶油白（#F2E9DC 一带）。底缘暗边：对云整体掩码向下偏移一小段距离取差集，得到沿下轮廓的新月形窄带，在带内混合淡蓝色（与天空色接近但略暗/偏蓝），带外保持奶油白。圆参数与偏移量按各云实例参数化。",
+            "conditions": [
+              "三团组合，奶油白填充",
+              "暗边只出现在团间底缘与整体下缘，呈新月形",
+              "云与云之间参数不同但构造相同"
+            ]
+          },
+          {
+            "id": "M7",
+            "name": "图层顺序合成",
+            "method": "自底向上合成：M1 天空 → M6 三个云实例（左云、右云、楼后云）→ M2 楼体两面 → M3/M4 窗网格 → M5 小人。楼后云先于楼体绘制，其被楼覆盖的部分自然被楼面色完全替换（实现 R1 遮挡）；左侧云与右侧云完全不与楼相交。每层用上一步颜色作为输入做覆盖混合（掩码内取本层色，掩码外保留下层色），单 Pass 内按固定顺序嵌套求值即可。",
+            "conditions": [
+              "楼体完全不透明显，被覆盖的云不可见",
+              "云与楼不相交处正常显示",
+              "合成顺序固定：云在楼下"
+            ]
+          }
+        ],
+        "selected_sketch": "S1",
+        "composition": "整图为单 Pass 自底向上合成，坐标以 iResolution 归一化到 1120×700 比例，与参考图坐标一致。顺序：M1 天空铺满全图 → M6 生成三个云实例：左侧云 (x≈40-230, y≈195-315)、右侧云 (x≈780-980, y≈140-270)、楼后云 (x≈545-645, y≈290-425，左侧大团延伸到 x≈425 中缝之下，被楼覆盖) → M2 楼体两面目，中缝 x≈425，顶点 (425,135)，左面到 (307,205)/x≈307 左缘，右面到 (545,170)/x≈545 右缘 → M3 左面 4 列×18 行斜透视窗 → M4 右面 5 列×19 行矩形窗 → M5 小人剪影 (x≈493-503, y≈318-332)。遮挡关系 R1：楼后云在 M2 之前绘制，其 x<545 部分被楼面色完全覆盖，只在楼右缘外 (x≈545-645) 露出右侧一大团及楼缘处一小团，大团左下缘的淡蓝新月暗边在露出一侧可见；E3/E4 两朵云与楼不相交，正常完整显示。R2：小人位于右面两列窗格间空隙的浅绿楼面上，在 M4 之后叠加。颜色初值（供渲染拟合）：天空蓝灰 ≈ #8FB3C7，左面蓝灰暗色 ≈ #5F7280，左窗浅灰蓝 ≈ #C6CFD6，右面浅绿 ≈ #A9CCB4，右窗奶白 ≈ #F5EFE1，云奶油白 ≈ #F2E9DC，云暗边淡蓝 ≈ #7FA8BE，小人深色 ≈ #3A3F45。云朵三团共性（大圆顶居上中、左下小团、右下中团、底缘淡蓝新月暗边）由 M6 同一套机制参数化，三个实例仅圆心/半径/位置不同。"
+      },
+      "local_perturbations": {
+        "diagnostics": {
+          "bindings": {
+            "source": "workflow/run-5nvfs28o/generation/run-efuaauzv/candidate-005.glsl",
+            "formal_preview": "workflow/run-5nvfs28o/generation/run-efuaauzv/candidate-005.png",
+            "extra_rois": {
+              "opaque_wall_near_cloud": [
+                480,
+                280,
+                544,
+                440
+              ]
+            },
+            "edits": {
+              "shared": {
+                "old": "sdC(p,a,46.0)",
+                "new": "sdC(p,a,51.0)"
+              },
+              "one_member": {
+                "old": "a2 = vec2(868.0,205.0)",
+                "new": "a2 = vec2(880.0,205.0)"
+              }
+            }
+          },
+          "results": {
+            "baseline_vs_formal": {
+              "scene": {
+                "pixels": 0,
+                "fraction": 0.0,
+                "bbox_xyxy": null
+              },
+              "left": {
+                "pixels": 0,
+                "fraction": 0.0,
+                "bbox_xyxy": null
+              },
+              "behind": {
+                "pixels": 0,
+                "fraction": 0.0,
+                "bbox_xyxy": null
+              },
+              "right": {
+                "pixels": 0,
+                "fraction": 0.0,
+                "bbox_xyxy": null
+              },
+              "opaque_wall_near_cloud": {
+                "pixels": 0,
+                "fraction": 0.0,
+                "bbox_xyxy": null
+              }
+            },
+            "shared": {
+              "scene": {
+                "pixels": 4600,
+                "fraction": 0.00586734693877551,
+                "bbox_xyxy": [
+                  84,
+                  142,
+                  919,
+                  403
+                ]
+              },
+              "left": {
+                "pixels": 1718,
+                "fraction": 0.05338056176982352,
+                "bbox_xyxy": [
+                  84,
+                  195,
+                  185,
+                  309
+                ]
+              },
+              "behind": {
+                "pixels": 1010,
+                "fraction": 0.05354113655640373,
+                "bbox_xyxy": [
+                  545,
+                  295,
+                  609,
+                  403
+                ]
+              },
+              "right": {
+                "pixels": 1839,
+                "fraction": 0.05205944798301486,
+                "bbox_xyxy": [
+                  817,
+                  142,
+                  919,
+                  256
+                ]
+              },
+              "opaque_wall_near_cloud": {
+                "pixels": 0,
+                "fraction": 0.0,
+                "bbox_xyxy": null
+              }
+            },
+            "one_member": {
+              "scene": {
+                "pixels": 2432,
+                "fraction": 0.0031020408163265306,
+                "bbox_xyxy": [
+                  822,
+                  147,
+                  926,
+                  251
+                ]
+              },
+              "left": {
+                "pixels": 0,
+                "fraction": 0.0,
+                "bbox_xyxy": null
+              },
+              "behind": {
+                "pixels": 0,
+                "fraction": 0.0,
+                "bbox_xyxy": null
+              },
+              "right": {
+                "pixels": 2432,
+                "fraction": 0.06884642604387828,
+                "bbox_xyxy": [
+                  822,
+                  147,
+                  926,
+                  251
+                ]
+              },
+              "opaque_wall_near_cloud": {
+                "pixels": 0,
+                "fraction": 0.0,
+                "bbox_xyxy": null
+              }
+            }
+          }
+        },
+        "diagnostics/round-3": {
+          "bindings": {
+            "source": "workflow/run-5nvfs28o/generation/run-h9atf0v6/candidate-003.glsl",
+            "formal_preview": "workflow/run-5nvfs28o/generation/run-h9atf0v6/candidate-003.png",
+            "extra_rois": {
+              "opaque_wall_near_cloud": [
+                480,
+                280,
+                544,
+                440
+              ]
+            },
+            "edits": {
+              "shared": {
+                "old": "float rb, vec2 c, float rc){\n",
+                "new": "float rb, vec2 c, float rc){\n    ra += 5.0;\n"
+              },
+              "one_member": {
+                "old": "vec2(862.0,198.0), 64.0",
+                "new": "vec2(874.0,198.0), 64.0"
+              }
+            }
+          },
+          "results": {
+            "baseline_vs_formal": {
+              "scene": {
+                "pixels": 0,
+                "fraction": 0.0,
+                "bbox_xyxy": null
+              },
+              "left": {
+                "pixels": 0,
+                "fraction": 0.0,
+                "bbox_xyxy": null
+              },
+              "behind": {
+                "pixels": 0,
+                "fraction": 0.0,
+                "bbox_xyxy": null
+              },
+              "right": {
+                "pixels": 0,
+                "fraction": 0.0,
+                "bbox_xyxy": null
+              },
+              "opaque_wall_near_cloud": {
+                "pixels": 0,
+                "fraction": 0.0,
+                "bbox_xyxy": null
+              }
+            },
+            "shared": {
+              "scene": {
+                "pixels": 6966,
+                "fraction": 0.008885204081632653,
+                "bbox_xyxy": [
+                  68,
+                  129,
+                  931,
+                  411
+                ]
+              },
+              "left": {
+                "pixels": 2381,
+                "fraction": 0.07398086005468556,
+                "bbox_xyxy": [
+                  68,
+                  177,
+                  202,
+                  307
+                ]
+              },
+              "behind": {
+                "pixels": 1912,
+                "fraction": 0.10135708227311281,
+                "bbox_xyxy": [
+                  545,
+                  295,
+                  657,
+                  411
+                ]
+              },
+              "right": {
+                "pixels": 2509,
+                "fraction": 0.07102618542108988,
+                "bbox_xyxy": [
+                  793,
+                  129,
+                  931,
+                  267
+                ]
+              },
+              "opaque_wall_near_cloud": {
+                "pixels": 0,
+                "fraction": 0.0,
+                "bbox_xyxy": null
+              }
+            },
+            "one_member": {
+              "scene": {
+                "pixels": 2687,
+                "fraction": 0.003427295918367347,
+                "bbox_xyxy": [
+                  798,
+                  134,
+                  938,
+                  262
+                ]
+              },
+              "left": {
+                "pixels": 0,
+                "fraction": 0.0,
+                "bbox_xyxy": null
+              },
+              "behind": {
+                "pixels": 0,
+                "fraction": 0.0,
+                "bbox_xyxy": null
+              },
+              "right": {
+                "pixels": 2687,
+                "fraction": 0.07606510969568295,
+                "bbox_xyxy": [
+                  798,
+                  134,
+                  938,
+                  262
+                ]
+              },
+              "opaque_wall_near_cloud": {
+                "pixels": 0,
+                "fraction": 0.0,
+                "bbox_xyxy": null
+              }
+            }
+          }
+        }
+      },
+      "reference_repetition": {
+        "method": "相对左云平移，以右云及楼外可见窗口比较，左上原点。楼内的云轮廓仍不可见。",
+        "right": {
+          "window": [
+            775,
+            135,
+            985,
+            278
+          ],
+          "shift_from_left": [
+            743,
+            -46
+          ],
+          "mae_rgb_0_1": 0.0017172370113546585,
+          "mae_rgb_0_255": 0.4378954378954379,
+          "tried": 42
+        },
+        "behind_visible": {
+          "window": [
+            547,
+            293,
+            655,
+            434
+          ],
+          "shift_from_left": [
+            410,
+            111
+          ],
+          "mae_rgb_0_1": 0.0018758015420510205,
+          "mae_rgb_0_255": 0.4783293932230102,
+          "tried": 121
+        }
+      },
+      "workflow_round": 3,
+      "reason": null,
+      "phase": "gate_b",
+      "inflight": null
+    },
+    {
+      "case": "spheres",
+      "source": "documents/png-to-shader/shader-effects-v0/media/C4/C4-09.png",
+      "source_sha256": "92bf0e05bf25dea32d46ec2f4d72915db73d4dc3b7eae419def8f367aa524c81",
+      "crop": [
+        252,
+        144,
+        1038,
+        337
+      ],
+      "canvas": [
+        786,
+        193
+      ],
+      "reference": "runs/repeated-instances-20261211/spheres/reference.png",
+      "reference_sha256": "13913e78a0908e004db68eec72ebc77703a3a02bb59637c10c69ca93c5082a4d",
+      "workflow": "runs/repeated-instances-20261211/spheres/workflow/run-7zsw3h7i/workflow.json",
+      "frozen_criteria_sha256": "589d4d4a68d8bf74e64dc995709034d29801efe0b50f6294dbcb361dcf019d70",
+      "rois": {
+        "yellow": [
+          15,
+          13,
+          189,
+          189
+        ],
+        "green": [
+          194,
+          13,
+          378,
+          189
+        ],
+        "red": [
+          378,
+          13,
+          563,
+          189
+        ],
+        "blue": [
+          561,
+          8,
+          761,
+          189
+        ]
+      },
+      "rounds": [
+        {
+          "candidate": "run-5snp3m8v:run-5snp3m8v-c002",
+          "png": "runs/repeated-instances-20261211/spheres/workflow/run-7zsw3h7i/generation/run-5snp3m8v/candidate-002.png",
+          "glsl": "runs/repeated-instances-20261211/spheres/workflow/run-7zsw3h7i/generation/run-5snp3m8v/candidate-002.glsl",
+          "preview_sha256": "af1edcd9c119fa2703a0b33fe00e463dec8445f27109f8ac259b78c3fa501bde",
+          "code_sha256": "62b4552ac8c3dd6eaccbbef4d2800c3e461b736d561b0f65af384fe2c28dde36",
+          "review": "runs/repeated-instances-20261211/spheres/workflow/run-7zsw3h7i/review/run-0r7ajxxy/report/review.json",
+          "verdict": "needs_revision",
+          "major": 3,
+          "minor": 20,
+          "regressions": [],
+          "rgb_mae": 66.3103864256615,
+          "alpha_mae": 0.0,
+          "members": {
+            "yellow": {
+              "rgb_mae": 62.7549960815047,
+              "visible_fill_iou": 0.7370035652101816,
+              "reference_pixels": 18803
+            },
+            "green": {
+              "rgb_mae": 62.92733036890645,
+              "visible_fill_iou": 0.2618900555898703,
+              "reference_pixels": 14483
+            },
+            "red": {
+              "rgb_mae": 64.80980753480753,
+              "visible_fill_iou": 0.74837946534185,
+              "reference_pixels": 20552
+            },
+            "blue": {
+              "rgb_mae": 66.52685082872928,
+              "visible_fill_iou": 0.527101373008659,
+              "reference_pixels": 17976
+            }
+          },
+          "member_mean_rgb_mae": 64.25474620348699
+        },
+        {
+          "candidate": "run-tl_vh2ko:run-tl_vh2ko-c006",
+          "png": "runs/repeated-instances-20261211/spheres/workflow/run-7zsw3h7i/generation/run-tl_vh2ko/candidate-006.png",
+          "glsl": "runs/repeated-instances-20261211/spheres/workflow/run-7zsw3h7i/generation/run-tl_vh2ko/candidate-006.glsl",
+          "preview_sha256": "a8d24431f1947631f144ea3cc8170a45bb5b783409e49019220d7af212e517f9",
+          "code_sha256": "30379cee29ccaae34c5b881aa59743ca90a51db31cdb93b592ecf68d364bc1ec",
+          "review": "runs/repeated-instances-20261211/spheres/workflow/run-7zsw3h7i/review/run-l4226t1w/report/review.json",
+          "verdict": "needs_revision",
+          "major": 4,
+          "minor": 18,
+          "regressions": [
+            "E3:content-e62490f1c124",
+            "E5:content-8416278ecfe4",
+            "F11:color-7e9018c25a85"
+          ],
+          "rgb_mae": 65.69141979459188,
+          "alpha_mae": 0.0,
+          "members": {
+            "yellow": {
+              "rgb_mae": 64.76136363636364,
+              "visible_fill_iou": 0.7877043181263723,
+              "reference_pixels": 18803
+            },
+            "green": {
+              "rgb_mae": 63.42774209486166,
+              "visible_fill_iou": 0.2617659691967847,
+              "reference_pixels": 14483
+            },
+            "red": {
+              "rgb_mae": 62.96476248976249,
+              "visible_fill_iou": 0.7525553662691652,
+              "reference_pixels": 20552
+            },
+            "blue": {
+              "rgb_mae": 63.85325046040516,
+              "visible_fill_iou": 0.4891558530881746,
+              "reference_pixels": 17976
+            }
+          },
+          "member_mean_rgb_mae": 63.75177967034824
+        },
+        {
+          "candidate": "run-71gti6ym:run-71gti6ym-c004",
+          "png": "runs/repeated-instances-20261211/spheres/workflow/run-7zsw3h7i/generation/run-71gti6ym/candidate-004.png",
+          "glsl": "runs/repeated-instances-20261211/spheres/workflow/run-7zsw3h7i/generation/run-71gti6ym/candidate-004.glsl",
+          "preview_sha256": "0282a02ff3c350ed193aabe4fe97efc2fe511d3af2cd6652b8af51ef4e160c6c",
+          "code_sha256": "c04a82d4c6689aed078964481c44c7aa6da2b86eeb86072d0ca08887d89d7abd",
+          "review": "runs/repeated-instances-20261211/spheres/workflow/run-7zsw3h7i/review/run-8wcbngu6/report/review.json",
+          "verdict": "needs_revision",
+          "major": 1,
+          "minor": 23,
+          "regressions": [
+            "E2:content-2f88677cf44c",
+            "E5:content-8416278ecfe4",
+            "R2:layout-8f2e856214ec",
+            "F11:color-7e9018c25a85",
+            "F51:color-0b8e947eaaf2"
+          ],
+          "rgb_mae": 64.36078260754921,
+          "alpha_mae": 0.0,
+          "members": {
+            "yellow": {
+              "rgb_mae": 63.98190961337513,
+              "visible_fill_iou": 0.7837521346669919,
+              "reference_pixels": 18803
+            },
+            "green": {
+              "rgb_mae": 58.11827857378129,
+              "visible_fill_iou": 0.5705267625059679,
+              "reference_pixels": 14483
+            },
+            "red": {
+              "rgb_mae": 62.77915642915643,
+              "visible_fill_iou": 0.7531822268490039,
+              "reference_pixels": 20552
+            },
+            "blue": {
+              "rgb_mae": 63.85325046040516,
+              "visible_fill_iou": 0.4891558530881746,
+              "reference_pixels": 17976
+            }
+          },
+          "member_mean_rgb_mae": 62.183148769179496
+        }
+      ],
+      "observation": {
+        "context_notes": [
+          "四个球共有外观: 上部/左上部均有亮白高光块, 底部均有椭圆落地阴影 (E2/F22,F23; E3/F32,F33; E4/F42,F43; E5/F52)"
+        ],
+        "elements": [
+          {
+            "id": "E1",
+            "name": "棋盘格布纹背景",
+            "region": "整幅横幅背景",
+            "feature_ids": [
+              "F11",
+              "F12"
+            ]
+          },
+          {
+            "id": "E2",
+            "name": "黄色半透明玻璃球",
+            "region": "画面最左端, 球体较大且接近上缘",
+            "feature_ids": [
+              "F21",
+              "F22",
+              "F23"
+            ]
+          },
+          {
+            "id": "E3",
+            "name": "绿色编织纹玻璃球",
+            "region": "画面左部, 紧邻黄球右侧",
+            "feature_ids": [
+              "F31",
+              "F32",
+              "F33"
+            ]
+          },
+          {
+            "id": "E4",
+            "name": "红色螺旋纹球",
+            "region": "画面中部",
+            "feature_ids": [
+              "F41",
+              "F42",
+              "F43"
+            ]
+          },
+          {
+            "id": "E5",
+            "name": "蓝色碎块拼合球",
+            "region": "画面右部, 靠近右缘",
+            "feature_ids": [
+              "F51",
+              "F52"
+            ]
+          }
+        ],
+        "relations": [
+          {
+            "id": "R1",
+            "participants": [
+              "E1",
+              "E2",
+              "E3",
+              "E5"
+            ],
+            "description": "E2、E3、E5 为透明或带镂空材质, 背后棋盘格透过时变淡、变色并发生折射弯曲"
+          },
+          {
+            "id": "R2",
+            "participants": [
+              "E2",
+              "E3",
+              "E4",
+              "E5"
+            ],
+            "description": "四球沿水平中线大致等距排列, 各自在布面上投下椭圆形柔影"
+          }
+        ]
+      },
+      "planning": {
+        "methods": [
+          {
+            "id": "M1",
+            "name": "褶皱位移棋盘格函数",
+            "method": "以整幅坐标 (x,y) 计算纵向缓波浪位移场 w(x,y)=Σ a_i*sin(k_i*x+φ_i+b_i*y) 形成斜向弧形褶皱, 将采样坐标 q=(x, y+w) 投入固定周期棋盘 (格宽 g≈88px, 大格), 用阈值比较返回中灰 (≈rgb(0.62,0.62,0.62)) 或白 (≈rgb(0.93,0.93,0.93)) 的底层颜色; 该函数可在任意坐标重复求值并输出 vec3 底色。可调因素: 格宽 g、位移振幅 a_i、频率 k_i。",
+            "conditions": [
+              "要求在单 Pass 内可对任意坐标重算, 供透明球 (E2/E3/E5) 内部折射取样复用同一函数"
+            ]
+          },
+          {
+            "id": "M2",
+            "name": "褶皱明暗渐变",
+            "method": "对 M1 的同一位移场 w 求水平梯度 dw/dx, 构造明暗系数 shade=1+s1*dw/dx+s2*w, 波脊处提亮、波谷处压暗并稍降对比, 与 M1 底色相乘得到最终背景色 checkerShaded(q); 中上部振幅大、左右两端 (x<60 或 x>726) 振幅衰减至 0 使格纹变直。可调: 梯度增益 s1、w 增益 s2、端部衰减宽度。",
+            "conditions": [
+              "依赖 M1 的同一褶皱位移场, 需与其共享一次求值结果, 组成自包含的 checkerShaded 函数"
+            ]
+          },
+          {
+            "id": "M3",
+            "name": "通用球体壳渲染",
+            "method": "对给定球心 c、半径 r 的球做正交视线射线-球求交; 命中时输出法线 n、经纬纹理坐标 (u,v) 及壳层明暗系数 (左上方光源的兰伯特漫反射、边缘菲涅尔亮环、底部压暗), 供各球表面图案方法共用; 未命中输出 miss 以透出下层。可调: 光方向、漫反射范围、菲涅尔强度、底部压暗量。",
+            "conditions": [
+              "假定正交投影且四球互不重叠, 各球独立求交",
+              "输出需同时携带法线与球面纹理坐标, 供 M5/M6/M7/M8/M9 使用"
+            ]
+          },
+          {
+            "id": "M4",
+            "name": "椭圆落地阴影",
+            "method": "在球心正下方布面上叠加以 (cx, floorY) 为中心的椭圆柔影, 半轴约 (r*0.85, r*0.22), 用 smoothstep 衰减把 checkerShaded 压暗至约 0.55 倍并轻微模糊。可调: 椭圆半轴比例、暗度、柔度。",
+            "conditions": [
+              "必须绘制在背景 (M1/M2) 之后、各球体之前, 仅作用于布面像素"
+            ]
+          },
+          {
+            "id": "M5",
+            "name": "双高光块与边缘高光",
+            "method": "利用 M3 的球面局部坐标, 在球左上区域沿法线放置两块并列的小亮白方块 (约 12×10px 与 9×7px, smoothstep 柔边, 加性混合), 另在球右侧边缘沿切向加一条柔和白色弧形高光; 输出叠加后的增量色。可调: 两块位置/尺寸、边缘高光强度与角度范围。",
+            "conditions": [
+              "要求已有 M3 的法线与球面局部坐标",
+              "作为加性高光叠加在各球表面颜色之后"
+            ]
+          },
+          {
+            "id": "M6",
+            "name": "黄球透色折射",
+            "method": "球内像素将视线坐标按折射偏移 δ 得 q', 代入可重算的 checkerShaded(q') (M2∘M1) 取样背景, 与橄榄黄 (≈rgb(0.62,0.62,0.10)) 做透明混合 (透射率≈0.55), 提亮并压缩对比, 再与 M3 壳层明暗相乘得到黄球颜色。可调: 折射偏移 δ、黄色浓度、透射率。",
+            "conditions": [
+              "要求 checkerShaded 可在球内坐标重算 (M1/M2 自包含)",
+              "依赖 M3 的命中与壳层明暗"
+            ]
+          },
+          {
+            "id": "M7",
+            "name": "绿色菱形编织网纹",
+            "method": "在 M3 的球面纹理坐标上构造两组相反斜向 (约 ±40°) 的正弦条带场, 各自阈值化成宽条带, 两场相与得菱形网孔; 每条带内部沿带宽方向由亮绿 (≈rgb(0.20,0.75,0.20)) 过渡到暗绿 (≈rgb(0.08,0.40,0.12)) 形成相邻明暗带, 带缘再叠加浅绿高光线 (≈rgb(0.55,0.90,0.55)), 网孔处用高透射率 (≈0.8) 按 M6 的折射取样透出浅色背景, 结果与 M3 壳层明暗相乘。可调: 条带宽度、两组斜角、明暗绿过渡位置、透射率。",
+            "conditions": [
+              "依赖 M3 的纹理坐标",
+              "网孔透背景需 checkerShaded (M1/M2) 可重算取样"
+            ]
+          },
+          {
+            "id": "M8",
+            "name": "红色螺旋条带",
+            "method": "在 M3 的球面纹理坐标上以螺旋相位 p=m*方位角+k*纬度 构造周期条带, 奇数带填浅红粉 (≈rgb(0.93,0.45,0.42)), 偶数带填深红 (≈rgb(0.55,0.05,0.06)), 带缘 smoothstep 柔化并沿带向叠加微弱明暗起伏, 整体不透明, 底部另加深红压暗, 与 M3 壳层明暗相乘。可调: 螺旋圈数 m、纬度系数 k、带宽、双色。",
+            "conditions": [
+              "依赖 M3 的纹理坐标; 不透明, 无需背景取样"
+            ]
+          },
+          {
+            "id": "M9",
+            "name": "蓝色拼合板块",
+            "method": "在 M3 的球面纹理坐标上划分约 4×4 粗网格, 每格按坐标哈希从亮/中/深蓝三档 (≈rgb(0.35,0.65,0.85) / rgb(0.10,0.35,0.65) / rgb(0.05,0.18,0.45)) 取色并对部分格再做子划分, 格缘 3~5px 画亮白描边; 球面中央偏下的一格置为镂空, 按 M6 的折射取样透出背景棋盘格; 板块内沿弧面方向加明暗渐变, 上部与左下板块内叠加白色弧形高光, 与 M3 壳层明暗相乘。可调: 网格数、颜色档分配、镂空格位置、描边宽。",
+            "conditions": [
+              "依赖 M3 的纹理坐标",
+              "镂空格需 checkerShaded (M1/M2) 可重算背景取样"
+            ]
+          }
+        ],
+        "selected_sketch": "S1",
+        "composition": "单 Pass GLSL ES 3.00, 786×193。图层顺序: (1) 背景: 全屏先求 M1 的褶皱位移场与棋盘底色, 再经 M2 明暗组成自包含函数 checkerShaded(q), 直接输出全屏底色; 左右两端约 60px 内位移衰减为 0 使格纹变直 (F11/F12)。(2) 阴影层: M4 以 [[E2]](c≈(103,95),r≈88)、[[E3]](c≈(292,97),r≈77)、[[E4]](c≈(487,95),r≈74)、[[E5]](c≈(688,96),r≈74) 各自球心正下方的 floorY(≈球底 y+4) 为椭圆中心, 叠加四枚柔影 (F23/F33/F43 与 R2 的落地阴影)。(3) 球体层: 按从左到右顺序对 [[E2]]→[[E3]]→[[E4]]→[[E5]] 逐一执行 M3 正交射线求交 (球互不重叠, 独立命中测试), 命中像素按球类取表面画法: [[E2]] 用 M6 折射透出黄色化棋盘格 (F21, R1); [[E3]] 用 M7 菱形网纹, 网孔经折射取样 checkerShaded 透出浅色背景 (F31, R1); [[E4]] 用 M8 不透明螺旋条带 (F41); [[E5]] 用 M9 拼合板块, 中央偏下一格镂空透出背景 (F51, R1)。各球表面颜色之后统一叠加 M5: 左上两块并列白高光加右侧柔和边缘高光 (F22/F32/F42/F52, 四球共享同一方法, 仅随球心/半径平移缩放)。透明显色来源: checkerShaded 为 M1+M2 的可重算函数, [[E2]]/[[E3]]/[[E5]] 内部以各自折射偏移 δ 在球内坐标直接调用, 无需读屏; 黄球上缘接近 y≈7, 超出画布部分自然裁切。数值均为按参考图估计的初值, 生成阶段再校准。"
+      },
+      "local_perturbations": {
+        "diagnostics": {
+          "bindings": {
+            "candidate": {
+              "id": "run-71gti6ym:run-71gti6ym-c004",
+              "native_id": "run-71gti6ym-c004",
+              "code_path": "generation/run-71gti6ym/candidate-004.glsl",
+              "code_sha256": "c04a82d4c6689aed078964481c44c7aa6da2b86eeb86072d0ca08887d89d7abd",
+              "preview_path": "generation/run-71gti6ym/candidate-004.png",
+              "preview_sha256": "0282a02ff3c350ed193aabe4fe97efc2fe511d3af2cd6652b8af51ef4e160c6c",
+              "time": 0.0
+            },
+            "edits": {
+              "shared-radius": {
+                "before": "vec4 sphereHit(vec2 p, vec2 c, float r){\n",
+                "after": "vec4 sphereHit(vec2 p, vec2 c, float r){\n    r *= 0.92;\n"
+              },
+              "yellow-position": {
+                "before": "vec2 c2 = vec2(100.0, 95.0);",
+                "after": "vec2 c2 = vec2(108.0, 95.0);"
+              }
+            }
+          },
+          "results": {
+            "baseline": {
+              "reproduced_pixels": true,
+              "identical_png_bytes": true,
+              "candidate": "run-71gti6ym:run-71gti6ym-c004"
+            },
+            "shared-radius": {
+              "yellow": {
+                "changed_pixels": 11870,
+                "area_pixels": 30624,
+                "fraction": 0.38760449
+              },
+              "green": {
+                "changed_pixels": 16810,
+                "area_pixels": 32384,
+                "fraction": 0.5190835
+              },
+              "red": {
+                "changed_pixels": 13748,
+                "area_pixels": 32560,
+                "fraction": 0.42223587
+              },
+              "blue": {
+                "changed_pixels": 11882,
+                "area_pixels": 36200,
+                "fraction": 0.32823204
+              }
+            },
+            "yellow-position": {
+              "yellow": {
+                "changed_pixels": 17327,
+                "area_pixels": 30624,
+                "fraction": 0.56579807
+              },
+              "green": {
+                "changed_pixels": 0,
+                "area_pixels": 32384,
+                "fraction": 0.0
+              },
+              "red": {
+                "changed_pixels": 0,
+                "area_pixels": 32560,
+                "fraction": 0.0
+              },
+              "blue": {
+                "changed_pixels": 0,
+                "area_pixels": 36200,
+                "fraction": 0.0
+              }
+            }
+          }
+        }
+      },
+      "workflow_round": 3,
+      "reason": null,
+      "phase": "gate_b",
+      "inflight": null
+    }
+  ]
+}

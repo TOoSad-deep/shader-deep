@@ -103,6 +103,7 @@ class PlanningComparisonItem(ComparisonItem):
     review_error: str | None = None
     render_record_path: str | None = None
     baked_code_path: str | None = None
+    selected_receipt_sha256: str | None = None
     generation_calls: int | None = None
     review_calls: int | None = None
 

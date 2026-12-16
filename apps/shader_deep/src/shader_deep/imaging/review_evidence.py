@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 from dataclasses import dataclass
+from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
 from PIL import Image, ImageDraw, ImageFont
@@ -24,8 +25,6 @@ from shader_deep.imaging.png_chunks import GRAYSCALE_COLOR_TYPES, copy_png_color
 from shader_deep.imaging.png_display import display_pixels
 
 if TYPE_CHECKING:
-    from pathlib import Path
-
     from shader_deep.domain.scene_observations import ReferenceMeasurement
     from shader_deep.domain.visual_review import ReviewRequest
 
@@ -220,6 +219,21 @@ def _stats(engine: ReferenceMeasurements, region: PixelRegion, label: str, view:
         msg = f"{role}的统计区域未生成完整的像素统计: {label}"
         raise ValueError(msg)
     return RegionStatistics(region=region, mean_rgb=result.mean_rgb, mean_luma=result.mean_luma, pixel_count=result.samples_per_value)
+
+
+def reference_statistics(image: bytes, regions: tuple[PixelRegion, ...]) -> dict[PixelRegion, RegionStatistics]:
+    """为门禁 A 的各独立窗口复用正式评审的白底统计口径.
+
+    Args:
+        image: 评审测量用的固定参考 PNG.
+        regions: 参考 PNG 内的成员窗口.
+
+    Returns:
+        按原始区域去重的统计值.
+    """
+    # region_stats 只在内存计算, 不产生裁片或其他目录制品.
+    engine = ReferenceMeasurements(image, Path(), "gate-a", "reference", len(regions))
+    return {region: _stats(engine, region, "门禁 A 成员定位", None, "参考图") for region in dict.fromkeys(regions)}
 
 
 def _samples(request: ReviewRequest, images: tuple[bytes, bytes], directory: Path) -> tuple[PairedRegionStatistics, ...]:

@@ -18,6 +18,27 @@ next_action 仅为 provide_input 或 try_another_scheme, 只提出补充输入�
 PLANNING_PROMPT = """
 依据 planning_scheme 的完整 E/F/R 与 selected 整图方案实现, 核对方法 conditions、观察 gaps 和方案 gaps, 按 execution_render 处理坐标与尺寸.
 在同一方案内修正实现与参数, 不自动切换草图或备选.
+method_sources 记录生效 M 的 F 主归属和 R 参与者. 共享方法不能证明实际共享几何, 只报告源码与画面能核实的差异.
+composition_evidence.default_read_only 只作对照. 按 effective 和已确认的 interpretation 处理层序及底层取样.
+reference_measurements 中裁片只用于定位, 无成员归属时不可猜测目标, 不把锚点后缀当作元素编号.
+"""
+
+REVISION_PROMPT = """
+approved_revision 的历史起点 ID 不可用于 finish_shader 或 optimize_uniforms.
+原稿更合适时, 随时调用 keep_baseline(baseline_id, reason) 保留原稿并解释取舍.
+提交完整代码时, 在 render_shader 传入 rewrite_reason. 有可用新稿后只做局部改动, 提取参数缺声明或区间不可调时可说明原因后重交.
+用 current_revision_comparisons 按原尺寸比较本步 P→C、整轮 B→C 和各稿对参考 R 的误差. 缩略表只用于定位.
+finish_shader 只允许当前请求已带起点 B 和候选 C 全图的版本. 记忆模式先用 read_materials 回读候选整图, 收到后再选择.
+有冻结目标时用 approved_revision.policy.targets 的完整 key 指定补丁、剩余目标与自检. 一个短键对应多项时, 精确修改必须选一项.
+目标框使用左上原点 left,top,right,bottom, 右下界不含. 框内变化只说明像素发生变化, 未测属性必须交独立评审.
+遵守已冻结的修订目的和硬保护. 可见修复必须看实际画面和每项变化, 不能用源码变化或其他成员的改善代替.
+无变化或违规稿不能作为视觉修复提交. 可在 finish_shader 的 target_claims 中按冻结目标键填写逐项判断.
+"""
+
+PLANNING_PILOT_PROMPT = """
+按 selected.choices 和 selected.composition 落实共享、独立或部分共享的画法. 用共享函数和各实例参数表达共用操作, 实现成员差异和层间顺序.
+需要底层颜色时, 按生效方案在单 Pass 内求值各层所需的输入, 保持覆盖、混合和裁切关系. 未安排复用的方案照原方案实现.
+本轮启用外置参数且提交参数时, 用独立 uniform 表达需独立调整的控制, 并提供对应的 ParameterSpec 名称、类型、默认值和边界.
 """
 
 REPORT_PROMPT = """
@@ -37,7 +58,7 @@ MEMORY_PROMPT = (
     )
     + """
 本轮启用视觉记忆: 参考图、固定生效方案和最新成功候选持续提供, 最近失败的代码与错误只默认提供一轮.
-最新候选有外置参数时, 预览旁会附实际参数. 已验证片段和修订基线预览默认只随首次请求提供, 之后可按需回看.
+最新候选有外置参数时, 预览旁会附实际参数. 已验证片段默认只随首次请求提供. 已授权的同帧修订起点持续提供.
 历史候选、代码和错误均已保存. list_materials 返回简短目录, read_materials 按 ID 返回真实图像或正文, 可一次请求多份作对照.
 历史优化回执中的 optimization_material_id 指向固定搜索结果, 含拐点预览和实际参数的材料 ID.
 region 为来源图片左上角起的整数像素 x,y,width,height, 只适用于图像. 局部回看不等于看过候选整图.

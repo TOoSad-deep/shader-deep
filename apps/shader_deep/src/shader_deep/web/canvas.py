@@ -168,7 +168,7 @@ class CanvasRuns:
         directory = self._directory(identity)
         record = _read(directory).nodes[node].outputs[port]
         path = directory / "published" / node / (port + SUFFIXES[record.type])
-        if not path.resolve().is_relative_to(directory) or not path.is_file():
+        if not path.is_relative_to(directory / "published") or path.resolve() != path or not path.is_file():
             msg = "画布产物不存在"
             raise KeyError(msg)
         return path
@@ -179,9 +179,14 @@ class CanvasRuns:
             msg = "只有正式观察与规划包可导入工作台"
             raise ValueError(msg)
         public = self.file(identity, node, port)
-        root = self._directory(identity) / "nodes" / node
-        directory = (root / public.with_suffix(".package").read_text(encoding="utf-8")).resolve()
-        if not directory.is_relative_to(root.resolve()) or not directory.is_dir():
+        run = self._directory(identity)
+        root = run / "nodes" / node
+        pointer = public.with_suffix(".package")
+        if root.resolve() != root or pointer.resolve() != pointer:
+            msg = "节点报告包不存在"
+            raise ValueError(msg)
+        directory = (root / pointer.read_text(encoding="utf-8")).resolve()
+        if not directory.is_relative_to(root) or not directory.is_dir():
             msg = "节点报告包不存在"
             raise ValueError(msg)
         return directory

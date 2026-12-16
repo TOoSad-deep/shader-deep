@@ -95,13 +95,44 @@ def _summary(candidate: WorkflowCandidate) -> dict[str, JsonValue]:
             "objective_run",
             "review_sha256",
             "code_sha256",
+            "selected_receipt_sha256",
+            "generation_operation_id",
+            "promoted_from_id",
             "time",
+            "visual_decision",
+            "inherited_soft_sources",
         },
     )
 
 
 def _snapshot(state: WorkflowState) -> dict[str, JsonValue]:
     return {
+        **state.model_dump(
+            mode="json",
+            include={
+                "revision_mode",
+                "gate_authorizations",
+                "composition_confirmations",
+                "blind_review",
+                "observe_comparison",
+                "allow_revision_patch",
+                "revision_policy",
+                "protection_history",
+                "protection_scope",
+                "protection_preview",
+                "protection_fallback_id",
+                "revision_baseline_id",
+                "pending_review_candidate_id",
+                "revision_candidate_id",
+                "revision_status",
+                "revision_operation",
+            },
+        ),
+        **(
+            {"runtime_protocol": state.runtime_protocol, "template_reuse_pilot": state.template_reuse_pilot, "migrated_from": state.migrated_from}
+            if state.schema_version == "shader_workflow_v2"
+            else {}
+        ),
         "reference": state.vista_reference_record,
         "phase": state.phase,
         "round": state.round,
@@ -153,10 +184,51 @@ def diagnosis_history(state: WorkflowState) -> list[JsonValue]:
     if not isinstance(candidates, list):
         msg = "Invalid candidate list in workflow history"
         raise TypeError(msg)
-    history = candidates[-8:]
+    # 模型只读行动策略明确允许的事实. 旧快照曾经保存的旁路建议也不能再次注入.
+    allowed = {
+        "id",
+        "vista_record",
+        "vista_review_record",
+        "vista_diagnosis_record",
+        "scope",
+        "criteria_sha256",
+        "verdict",
+        "major_issues",
+        "matched_checks",
+        "remaining_issues",
+        "minor_issue_count",
+        "regressions",
+        "objective_error",
+        "objective_run",
+        "review_sha256",
+        "code_sha256",
+        "selected_receipt_sha256",
+        "time",
+    }
+    if state.revision_mode == "enforce":
+        allowed.add("visual_decision")
+    candidates = [{k: v for k, v in row.items() if k in allowed} for row in candidates if isinstance(row, dict)]
+    history: list[JsonValue] = list(candidates[-8:])
     attempts = snapshot["attempts"]
     if isinstance(attempts, list) and attempts:
-        history.append({"revision_attempts": attempts[-8:]})
+        fields = {
+            "operation_id",
+            "outcomes",
+            "stop_reason",
+            "reason",
+            "source_review_sha256",
+            "result_review_sha256",
+            "issue_keys",
+            "route",
+            "unresolved_keys",
+            "structure_bottleneck",
+            "automatic",
+            "candidate_id",
+            "criteria_sha256",
+            "source_candidate_id",
+            "parent_index",
+        }
+        history.append({"revision_attempts": [{k: v for k, v in row.items() if k in fields} for row in attempts[-8:] if isinstance(row, dict)]})
     best = next((item for item in candidates if isinstance(item, dict) and item["id"] == snapshot["best_candidate"]), None)
     if best is not None:
         history.append({"best_candidate": best})

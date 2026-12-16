@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING
 
 from langchain_openai import ChatOpenAI
 
-from shader_deep.infrastructure.llm.budget import BudgetChatOpenAI, budget_active
+from shader_deep.infrastructure.llm.budget import BudgetChatOpenAI, budget_active, workflow_default_output_limit
 from shader_deep.infrastructure.llm.openrouter import OpenRouterChatOpenAI, is_openrouter
 
 if TYPE_CHECKING:
@@ -64,12 +64,16 @@ def configured_output_default(fallback: int) -> int:
     return 131_072 if model in GLM_FLASH_MODELS else fallback
 
 
-def workflow_role_output_limit(default: int, model: BaseChatModel | None) -> int:
+def workflow_role_output_limit(
+    default: int, model: BaseChatModel | None, *, workflow_output_total: int | None = None, explicit_role_limit: bool = False
+) -> int:
     """为工作流构造观察/评审默认配置, 缩小一次传输失败可占用的输出额度.
 
     Args:
         default: 独立角色已解析的默认单次上限.
         model: 工作流注入的模型, 省略时按当前有效配置组选择.
+        workflow_output_total: 原始工作流输出总额, 省略时沿用在途阶段账本配置.
+        explicit_role_limit: 角色上限是否来自调用方显式配置.
 
     Returns:
         显式客户配置的上限或工作流默认上限; 全局账本在发送时再按余额裁剪.
@@ -80,13 +84,16 @@ def workflow_role_output_limit(default: int, model: BaseChatModel | None) -> int
             limits.extend(fields.get(key) for key in ("max_tokens", "max_completion_tokens"))
         explicit = [value for value in limits if type(value) is int and value > 0]
         if explicit:
-            return min(explicit)
+            return min(*explicit, default) if explicit_role_limit else min(explicit)
         name = model.model_name
     elif model is None:
         name = os.getenv(f"{_configuration_prefix()}_MODEL", "").strip()
     else:
+        name = ""
+    if explicit_role_limit:
         return default
-    return min(default, GLM_WORKFLOW_REQUEST_OUTPUT) if name in GLM_FLASH_MODELS else default
+    role_default = min(default, GLM_WORKFLOW_REQUEST_OUTPUT) if name in GLM_FLASH_MODELS else default
+    return workflow_default_output_limit(role_default, workflow_output_total=workflow_output_total)
 
 
 def _openrouter_body(model: str) -> dict[str, object]:

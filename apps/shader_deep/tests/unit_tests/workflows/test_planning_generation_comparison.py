@@ -12,7 +12,9 @@ from typing import TYPE_CHECKING
 from unittest.mock import patch
 
 from langchain_core.language_models.fake_chat_models import FakeListChatModel
+from PIL import Image
 
+from shader_deep.agents.generation.contracts import GenerationOutcome
 from shader_deep.agents.generation.options import GenerationOptions
 from shader_deep.domain.evidence import ImageRegion
 from shader_deep.domain.generation_comparison import GenerationPlan
@@ -29,7 +31,8 @@ from shader_deep.infrastructure.storage.review_package import read_review_packag
 from shader_deep.workflows.generation_comparison import run_planning_generation_comparison
 from shader_deep.workflows.planning.review_criteria import bind_local_probe
 from shader_deep.workflows.review import freeze_workflow_review
-from tests.unit_tests.fixtures._planning_fixture import planning_report
+from tests.unit_tests.fixtures._planning_fixture import planning_report, with_independent_gradient
+from tests.unit_tests.fixtures._revision_receipt import sealed_output
 from tests.unit_tests.workflows.test_upstream_review_criteria import scene_task
 
 if TYPE_CHECKING:
@@ -62,7 +65,8 @@ class PlanningGenerationComparisonTests(unittest.TestCase):
         manifest = source.observation_manifest.model_copy(update={"reference_measurements": (anchor,)})
         observations = write_observation_package(self.directory / "with-anchor", source.observations, manifest, source.reference_bytes)
         fixed_source = capture_planning_source(observations, self.directory / "fixed", source.request, generation_options=self.options)
-        return write_planning_package(self.directory / "anchored-plan", fixed_source, plan.report)
+        sketch = with_independent_gradient(plan.report.sketches[0])
+        return write_planning_package(self.directory / "anchored-plan", fixed_source, plan.report.model_copy(update={"sketches": (sketch,)}))
 
     def snippet(self, planning: Path, target: str) -> VerifiedSnippet:
         package = read_planning_package(planning)
@@ -84,7 +88,7 @@ class PlanningGenerationComparisonTests(unittest.TestCase):
             review_report_sha256="a" * 64,
         )
 
-    def test_parallel_children_use_same_criteria_and_preserve_independent_artifacts(self) -> None:
+    def test_parallel_children_review_the_same_capture_even_when_a_child_input_is_replaced(self) -> None:
         start = Barrier(2, timeout=5)
         planning = self.plan_with_reference_anchor()
         snippet = self.snippet(planning, "F8")
@@ -99,7 +103,7 @@ class PlanningGenerationComparisonTests(unittest.TestCase):
             run_dir: Path,
             inputs: CapturedPlanningInputs,
             model: FakeListChatModel,
-        ) -> SimpleNamespace:
+        ) -> GenerationOutcome:
             self.assertEqual((options.width, options.height, options.time), (32, 24, 1.5))
             self.assertIs(model, injected)
             (captured,) = inputs.verified_snippets
@@ -110,9 +114,15 @@ class PlanningGenerationComparisonTests(unittest.TestCase):
             identity = "default" if selected["alternative_index"] is None else "alternative"
             preview, code = run_dir / "candidate.png", run_dir / "candidate.glsl"
             preview.write_bytes(Path(inputs.reference_path).read_bytes())
+            if identity == "alternative":
+                with Image.new("RGBA", (32, 24), (0, 0, 0, 255)) as replacement:
+                    replacement.save(inputs.reference_path)
             code.write_text(identity, encoding="utf-8")
             candidate = CandidateRecord(id=identity, task_id=task_id, preview_path=str(preview), code_path=str(code))
-            return SimpleNamespace(selected_candidate=candidate, stop_reason="completed", model_calls=2, baked_code_path=None)
+            result = GenerationOutcome(
+                state=_state, run_dir=run_dir, selected_candidate=candidate, stop_reason="completed", model_calls=2, attempts=1
+            )
+            return sealed_output(result, preview, {"inputs": inputs})
 
         def review(session: ReviewSession, _usage: object) -> None:
             session.model_calls = 1
@@ -135,9 +145,12 @@ class PlanningGenerationComparisonTests(unittest.TestCase):
         self.assertEqual([item.selected_candidate_id for item in record.items], ["default", "alternative"])
         self.assertNotEqual(record.items[0].run_dir, record.items[1].run_dir)
         self.assertNotEqual(record.items[0].review_report_dir, record.items[1].review_report_dir)
+        original = read_planning_package(planning).source.reference_bytes
         for item in record.items:
             self.assertEqual(item.review_status, "completed", item.review_error)
+            self.assertEqual(item.review_calls, 1)
             source = read_review_package(Path(item.review_report_dir)).source
+            self.assertEqual(dict(source.contents)["reference.png"], original)
             self.assertEqual(source.workflow_criteria, fixed)
             self.assertEqual(source.request.source.candidate_id, item.selected_candidate_id)
             self.assertEqual([sample.label for sample in source.request.samples], ["参考锚点 measured-background"])
@@ -147,6 +160,22 @@ class PlanningGenerationComparisonTests(unittest.TestCase):
         incompatible = self.snippet(self.planning, "R9")
         with self.assertRaisesRegex(ValueError, "目标方法依赖"):
             run_planning_generation_comparison(self.planning, _PLANS, options=self.options, verified_snippets=(incompatible,))
+        self.assertEqual(tuple(self.options.output_dir.iterdir()), ())
+
+    def test_comparison_requires_independence_on_both_sides_before_either_session(self) -> None:
+        package = read_planning_package(self.plan_with_reference_anchor())
+        sketch = package.report.sketches[0]
+        option = sketch.alternatives[0]
+        dependencies = option.dependencies.model_copy(update={"sampling": "计算 F8 前须先读取 E7 的实际颜色"})
+        stale = option.model_copy(update={"dependencies": dependencies})
+        updated = sketch.model_copy(update={"alternatives": (stale,)})
+        path = write_planning_package(self.directory / "changed", package.source, package.report.model_copy(update={"sketches": (updated,)}))
+        snippet = self.snippet(path, "F8")
+        with patch(f"{_WORKFLOW}._run_session") as execute:
+            for plans in (_PLANS, _PLANS[::-1]):
+                with self.subTest(plans=plans), self.assertRaisesRegex(ValueError, "目标方法依赖"):
+                    run_planning_generation_comparison(path, plans, options=self.options, verified_snippets=(snippet,))
+            execute.assert_not_called()
         self.assertEqual(tuple(self.options.output_dir.iterdir()), ())
 
     def test_shared_local_context_is_required_and_one_failure_keeps_sibling_result(self) -> None:
@@ -185,3 +214,38 @@ class PlanningGenerationComparisonTests(unittest.TestCase):
             result = run_planning_generation_comparison(self.planning, _PLANS, options=self.options, local_probes=both)
         self.assertEqual([item.stop_reason for item in result.items], ["error", "blocked"])
         self.assertIn("单项生成异常", result.items[0].error)
+
+    def test_unsealed_scene_on_either_side_cannot_trigger_review(self) -> None:
+        def generate(
+            state: BlackboardState,
+            task_id: str,
+            _root: Path,
+            _options: GenerationOptions,
+            *,
+            run_dir: Path,
+            inputs: CapturedPlanningInputs,
+            model: FakeListChatModel,
+        ) -> GenerationOutcome:
+            del model
+            preview, code = run_dir / "candidate.png", run_dir / "candidate.glsl"
+            preview.write_bytes(inputs.reference_bytes)
+            code.write_text("void mainImage(out vec4 c, in vec2 p){c=vec4(1.0);}")
+            candidate = CandidateRecord(id="first", task_id=task_id, code_path=str(code), preview_path=str(preview))
+            return GenerationOutcome(state=state, run_dir=run_dir, selected_candidate=candidate, stop_reason="completed", model_calls=2, attempts=1)
+
+        with (
+            patch(f"{_WORKFLOW}._run_session", side_effect=generate),
+            patch(f"{_WORKFLOW}.run_workflow_review") as review,
+        ):
+            record = run_planning_generation_comparison(
+                self.planning,
+                _PLANS,
+                options=self.options,
+                criteria=freeze_workflow_review(scene_task()),
+                model=FakeListChatModel(responses=["offline"]),
+            )
+        review.assert_not_called()
+        for item in record.items:
+            self.assertEqual(item.stop_reason, "error")
+            self.assertIsNone(item.selected_candidate_id)
+            self.assertIn("缺少选稿来源摘要", item.error)

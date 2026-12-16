@@ -43,6 +43,7 @@ class ScenePlanningBinding:
         sketch_id: 本次选中的整图方案.
         alternative: 可选局部备选的零基索引.
         schema_version: 序列化后用于辨认绑定的协议.
+        scheme_sha256: 已核对的生效方案正文摘要, 仅在生成任务登记时固定.
     """
 
     report_path: str
@@ -52,6 +53,7 @@ class ScenePlanningBinding:
     sketch_id: str
     alternative: int | None = None
     schema_version: Literal["scene_planning_v1"] = "scene_planning_v1"
+    scheme_sha256: str | None = None
 
 
 def validate_generation_task(task: TaskRecord) -> None:
@@ -79,6 +81,8 @@ def validate_generation_task(task: TaskRecord) -> None:
         if isinstance(binding, ScenePlanningBinding)
         else ("content_sha256", "reference_sha256")
     )
+    if isinstance(binding, ScenePlanningBinding) and binding.scheme_sha256 is not None:
+        hashes = (*hashes, "scheme_sha256")
     for name in hashes:
         if re.fullmatch(r"[0-9a-f]{64}", getattr(binding, name)) is None:
             msg = f"Invalid generation binding {name}"

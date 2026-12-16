@@ -11,9 +11,10 @@
 | [report_package.py](report_package.py) | `read_report_package` 与 `read_sketch` 负责历史五库整包校验和按方案取材 |
 | [json_draft.py](json_draft.py) | `JsonDraftStore` 执行单份 JSON 草稿的版本核对、唯一替换及原子写入 |
 | [observation_draft.py](observation_draft.py)、[planning_draft.py](planning_draft.py) | 分别将共用草稿绑定到观察与规划字段及业务诊断 |
-| [observation_package.py](observation_package.py) | `write_observation_package` / `read_observation_package`: 全图 E/F/R 观察包发布与正式回读 |
-| [planning_inputs.py](planning_inputs.py) | `capture_planning_source` 捕获观察、要求与生成约束, 计算完整观察身份 |
-| [planning_package.py](planning_package.py) | `write_planning_package`、`read_planning_package`、`read_planning_sketch` 发布并校验整图 M/S 方案 |
+| [observation_package.py](observation_package.py) | 发布整图观察包, 校验并捕获原图、E/F/R、元数据及同批字节的内容身份 |
+| [planning_inputs.py](planning_inputs.py) | `capture_planning_source` 固定观察、用户要求和生成约束, 未指定的尺寸取自已捕获原图 |
+| [planning_package.py](planning_package.py) | 发布、校验和复制整图 M/S 正式包, 解析显式 S 与零基备选 |
+| [package_bytes.py](package_bytes.py) | 正式文件包共用的路径校验、严格 JSON 解码与文件集合身份 |
 | [review_package.py](review_package.py) | `capture_review_source` 固定双图与标准, `write_review_package` / `read_review_package` 发布和核验独立评审包 |
 | [generation_planning_inputs.py](generation_planning_inputs.py) | `capture_planning_generation_inputs` 固定正式规划包、显式方案及本轮执行条件 |
 | [report_evidence.py](report_evidence.py) | 校验历史五库证据的路径、哈希、像素与统计字段 |
@@ -27,9 +28,11 @@
 
 历史完整五库交付保存同一选定版本的五库、公共状态、固定原图和可选证据. `report/` 保存 manifest、五库 JSON、原图、导航及可选证据. `read_sketch` 返回显式选择的草图或一项局部备选所需材料.
 
-轻量观察包独立使用 `scene_observations_v1`: manifest 保存状态、原图身份、上下文和问题, E/F/R 分为三个 JSON 文件, README 从同一快照派生全图树状视图. 保存合同见[观察领域](../../domain/scene_observations.py), `read_observation_package` 返回 `ObservationManifest` 与 `SceneObservations`. 观察包不包含 M/S, 不表示已具备草图生成输入.
+轻量观察包使用 `scene_observations_v1`. manifest 保存状态、原图身份、上下文和问题, E/F/R 分为三个 JSON 文件, README 提供全图树状视图. `read_observation_snapshot` 从同批已校验字节取得完整内容身份、原图和 E/F/R. 完整身份覆盖 manifest、E/F/R 及参考 PNG. `read_observation_package` 延用 manifest 与观察集合的返回格式. 保存规则见[观察领域](../../domain/scene_observations.py).
 
-整图规划包使用 `scene_planning_v1`, 包内保存固定观察副本、要求、生成约束、M/S 正文及派生候选索引. `read_planning_package` 返回 `PlanningPackage`, 其 source 提供固定观察与原图, report 提供规划正文. `read_planning_sketch` 根据 S 和可选备选序号返回生效选择、方法、组织说明及两类缺口. 领域规则见[scene_planning.py](../../domain/scene_planning.py).
+启用母版复用试点时, 观察工作流在 manifest 中写入 `probe_reuse_scope="selected_plan"`, 将基于该包的局部试画限制在原规划包、原选择和原渲染帧. 从旧观察包直接启动试点规划时, 规划工作流将该字段写入 `generation_constraints.json`. 这两处均参与各自包的内容哈希, 读取时继承已有约束, 后续关闭开关也继续按冻结范围校验. 默认运行省略该字段, 历史包缺少此字段时读作 `None` 并保留原字节和内容身份. 含该字段的试点包需要升级后的读取器.
+
+整图规划包使用 `scene_planning_v1`, 包内保存固定观察副本、要求、生成约束、M/S 正文及派生候选索引. `read_planning_package` 与 `capture_planning_package` 使用同一验证规则. 已校验包提供 `select`、`bind_selection` 和 `require_source`, 分别展开生效方案、绑定生成交接材料以及核对完整观察与用户要求. `read_planning_sketch` 复用 `select`, 返回方法、组合、条件、上游观察缺口及方案缺口. 领域规则见[scene_planning.py](../../domain/scene_planning.py).
 
 生成输入捕获接收合法报告及明确选择, 输出副本、内容身份和内存材料. 后续请求复用捕获字节, 不跟随源文件的后续变化. 旧五库报告入口采用参数化基线时, 校验渲染记录与源码、预览的内容身份, 将三项制品一同固定在本次运行目录. 存储层不保存可续跑的模型会话, 业务终态由调用方决定.
 
@@ -81,7 +84,9 @@
 
 planning_inputs 捕获观察 manifest、E/F/R 与原图的实际字节, 用文件名和长度边界计算观察内容身份. 要求与 GenerationConstraints 作为本轮固定输入一起保存. 正式规划包将这些输入与 M/S 正文发布为自包含材料, 迁移目录后重新校验哈希、引用、完整性和候选派生.
 
-generation_planning_inputs 捕获正式规划包, 校验副本内容身份, 按显式 S 和可选备选构造 CapturedPlanningInputs. 该对象为生成保存整图观察、生效方案、方法条件、上游观察 gaps 和 S.gaps. 省略生成配置时继承规划尺寸与时间, 显式配置的执行差异写入固定方案材料及结果 metadata.
+generation_planning_inputs 通过正式规划包固定显式选择, 用 CapturedPlanningInputs 向生成交接完整观察、生效方案、方法条件及两类缺口. [生成执行选项](../../domain/generation_options.py)依据这份副本解析尺寸、时刻和预算, 显式覆盖记录到方案材料. 旧报告基线和整图修订共享候选捕获逻辑. 捕获时校验并复制同一份 GLSL、PNG 和参数记录, 参数记录中的文件名指向本轮副本, 继续保留历史候选 ID、原始哈希及实际时刻.
+
+同方案整图修订可由工作流传入 `revision_policy`. 捕获时按这份绑定核对方案、原生候选、画布、帧时刻和源文件字节. 硬保护使用锁定时原稿的 PNG, 按候选 ID 去重并单独复制到 `inputs/revision/locks/`. 快照在 `inputs.planning` 中保留源参数摘要、改名后的参数副本摘要和各锁的副本路径. 复制的参数记录只允许修改 `glsl`、`png` 文件名及 JSON 排版, 真实值和其余字段必须一致. [生成中间件](../../agents/generation/middleware.py)确认完整预览、源码和实际参数进入同一次成功返回的请求后, 有编辑授权的旧稿才可作补丁父版. 使用前重新检查本轮副本. 单独传入 `revision_candidate` 或缺少独立同帧证据的材料只能参考. 详见[继承回归](../../../../tests/unit_tests/agents/test_revision_inheritance.py).
 
 方案来源与本轮执行条件在捕获阶段固定. 实际渲染候选及结束资格由[生成工作流](../../workflows/generation.py)与[生成会话](../../agents/generation/tools/session.py)管理.
 
@@ -116,3 +121,23 @@ V2 完整接受时, `results/accepted.json` 在一次替换中保存汇总、逐
 裁剪记录直接来源和像素区域, 保留原始 RGBA 像素, 相同任务/来源/区域可以复用. 索引通过同目录临时文件替换发布, 不承诺跨文件事务或模型会话恢复.
 
 生成侧捕获允许的输入、登记候选文件, 并把单次渲染结果发布为固定 JSON 材料; 公共存储仅执行材料操作, 不查询黑板或解释错误. 持续更新的 `run.json` 不作为固定哈希材料. 模型回看工具及一轮展开策略在生成模块, 不由存储决定候选完成资格. 约定与验证项见[实施方案](../../../../docs/work-items/vista-minimal-harness-implementation-20261111.md), 存储行为测试见[test_visual_memory.py](../../../../tests/unit_tests/infrastructure/test_visual_memory.py).
+
+### 修订选稿回执
+
+[revision_receipt.py](revision_receipt.py) 将选稿时的源码、预览、实际参数、直接父稿及策略身份与完整差分一起封存为 `receipt-<sha256>.json`。运行快照保存同一记录，交接摘要由生成或寻优结果单独传递，再进入工作流候选与 VISTA 历史。寻优中可选择的拐点保留各自的原件，生成会话将评分文件清单绑定到最终选择。
+
+[数值修订](../../workflows/numeric_revision.py)发布时将胜者和各拐点的 PNG、GLSL、参数规格和有效实参与优化器返回值逐一核对。完整的 `revision.json` 绑定起点、时刻、评分窗口、锚点、胜者、拐点及实际分数。执行端以原始摘要核对诊断文件和交接值，存在候选时将诊断摘要一并封入选稿回执，历史选用时重新核验。
+
+正式工作流在生成前按门禁选择固定 `GenerationOptions.handoffs`。首稿、局部试验和双方案的每一侧使用独立的 `round3/A13/v2` 选稿回执。操作身份由工作流名和本轮生成或对照编号确定，同帧修订使用已登记的修订操作 ID。生成端从实际捕获的规划读取观察、规划、草图和备选，封存执行帧、评审标准摘要和操作身份。交接时 `verify_handoff(..., expected=...)` 对照派发前的预期值，同时核对参与差分的参考字节、预览的实际尺寸及参数记录时刻。双方案在逐侧送评前和登记前各核对一次，单侧失败不取消另一侧。
+
+重新读取时按候选登记的操作和标准核对。已通过的局部补丁晋升整图后，`promoted_from_id` 指回原局部试验，原 PNG 按局部来源核验，再按整图标准复评。跨工作流探索先核对父交付和原回执，重新封装的参考副本仅携带交付材料身份。已有 `round3/A13/v1` 原件沿用原摘要，检查能够复核的参考、预览、帧与规划记录，不补造缺失的授权。独立单稿可使用不同于参考图的分辨率，无法测量时仍核验制品身份与归档的实际帧，不将缺少比较证据当作视觉改进。
+
+[工作流核验](../../workflows/optimization_workflow/receipts.py) 在交接、读回、选用时核查来源，按照原回执查验当时的 B 和 L，即使切换范围或解除锁也不会恢复旧权限，送审前分别按实际父稿与轮次起点重算。缺少源头摘要的早期回执只能提供查阅线索，不能据此补造可信统计。摘要绑定能检测单份回执、文件和旁存原件相对于已登记身份的变化，无法识别连同可信历史和检查点一并替换的整目录副本。
+
+[整图输入捕获](generation_planning_inputs.py)在派发前从运行内的正式副本和调用者原选择重新展开方案，核对参考图字节、请求图像、完整方案正文、实际渲染覆盖与人工确认的合成解释。普通及按需记忆请求共用核对后的观察包身份、参考图测量、所选 M 与 F/R 的来源。裁片只标明定位。v1 测量没有成员外键，保留为未归属整图材料，默认不参与自动评分。备选依赖与结果字段见[规划工作流](../../workflows/planning/README.md#合成依赖确认)。
+
+[规划草稿](planning_draft.py)的保存与编辑回执通过 `validation.solid_contexts` 提供每个可核对选择的合成摘要。生成捕获只传递当前选择仍适用的 `selected.independent_features`。旧规划缺少该声明时不补写原包。详见[纯色试画的独立依据](../../workflows/planning/README.md#纯色试画的独立依据)。
+
+### 生效方案与请求身份
+
+[整图入口](../../workflows/generation_from_planning.py)从本次捕获的正式规划包重新展开批准的草图和备选，核对实际帧、方案正文、参考图路径、请求图像和固定字节。核对通过后，把正文的 `scheme_sha256` 随生成任务的 `ScenePlanningBinding` 登记。普通上下文和视觉记忆都在读取时与任务身份核对，不能用同一规划包的另一份正文替换。视觉记忆的 `MaterialOrigin` 也记录该摘要。历史规划包无需重写。相关反例见[生成捕获测试](../../../../tests/unit_tests/agents/test_generation_capture.py)。

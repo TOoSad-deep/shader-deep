@@ -181,11 +181,14 @@ class _Objective:
     guards: tuple[tuple[RegionBox, float, Image.Image | None], ...]
 
     def error(self, candidate: Mapping[RegionBox, Image.Image]) -> float:
+        return self.scores(candidate)[0]
+
+    def scores(self, candidate: Mapping[RegionBox, Image.Image]) -> tuple[float, float, float | None]:
         roi_error = fmean(_roi_loss(self.features[box], candidate[box]) for box in self.targets)
         if not self.anchors:
-            return roi_error
+            return roi_error, roi_error, None
         stats = _anchor_loss(self.anchor_stats, [candidate[box] for box in self.anchors])
-        return (roi_error + stats) / 2
+        return (roi_error + stats) / 2, roi_error, stats
 
     def regresses(self, baseline: Mapping[RegionBox, Image.Image], candidate: Mapping[RegionBox, Image.Image]) -> bool:
         return any(_regresses(baseline[box], candidate[box], tolerance, mask) for box, tolerance, mask in self.guards)
@@ -294,3 +297,26 @@ def display_samples(objective: _Objective, pixels: tuple[bytes, ...]) -> Iterato
             # 缩小的像素已在 GPU 上逐原像素白底合成, 并保留各区域平均 alpha.
             samples[box] = image if size is not None else stack.enter_context(_display(image))
         yield samples
+
+
+def remaining_guard_tolerance(origin: bytes, current: bytes, region: PixelRegion, tolerance: float) -> float:
+    """从首次匹配稿的容差扣除已有漂移, 不让每轮调参重置保护.
+
+    Args:
+        origin: 首次正式匹配的原始图片.
+        current: 下一轮起点原图.
+        region: 两张图使用相同坐标的保护区.
+        tolerance: 首次确定的归一化最大差.
+
+    Returns:
+        仍可作加法保证的最大差. 已经超限时返回负值, 由工作流暂停自动选择.
+    """
+    with ExitStack() as stack:
+        windows = []
+        for data in (origin, current):
+            image = stack.enter_context(Image.open(io.BytesIO(data)))
+            pixels = stack.enter_context(display_pixels(image, data))
+            crop = stack.enter_context(pixels.crop(_box(region)))
+            windows.append(stack.enter_context(_display(crop)))
+        with ImageChops.difference(*windows) as delta:
+            return tolerance - max(peak for _, peak in ImageStat.Stat(delta).extrema) / _BYTE_RANGE

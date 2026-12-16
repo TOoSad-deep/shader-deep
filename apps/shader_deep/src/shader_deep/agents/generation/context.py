@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -20,7 +21,11 @@ from shader_deep.infrastructure.storage.scene_inputs import CapturedSceneInputs
 if TYPE_CHECKING:
     from shader_deep.domain.tasks import BlackboardState, CandidateRecord, ResultRecord, TaskRecord, TaskRecords
     from shader_deep.infrastructure.storage.generation_inputs import CapturedBaseline, CapturedGenerationInputs
+    from shader_deep.infrastructure.storage.generation_planning_inputs import CapturedRevision
     from shader_deep.infrastructure.storage.scene_inputs import CapturedSceneElement
+
+
+REVISION_PREVIEW_LABEL = "本轮固定修订基线预览"
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -86,6 +91,36 @@ def _result_data(state: BlackboardState, result: ResultRecord) -> dict[str, obje
     }
 
 
+def _revision_data(revision: CapturedRevision) -> dict[str, object]:
+    # 只开放修订所需的来源 ID、保护和意图. 原件路径、校验摘要不占用模型输入.
+    payload: dict[str, object] = {
+        "guidance": revision.guidance,
+        "baseline_candidate_id": revision.candidate_id,
+        "baseline_glsl": revision.code,
+        "parameterized_render": json.loads(revision.parameterized_render) if revision.parameterized_render else None,
+    }
+    if revision.policy is not None:
+        payload["editable"] = revision.editable is not None and revision.policy.allow_revision_patch
+        payload["can_keep_baseline"] = revision.editable is not None
+        payload["policy"] = revision.policy.model_dump(
+            mode="json",
+            include={
+                "allow_revision_patch",
+                "intent",
+                "structure_purpose",
+                "targets",
+                "impact_regions",
+                "soft_regions",
+                "soft_tolerances",
+                "locks",
+                "scoring_anchors",
+                "missing_guard_keys",
+            },
+            exclude={"locks": {"__all__": {"preview_path", "preview_sha256"}}},
+        )
+    return payload
+
+
 def _metadata(
     state: BlackboardState,
     records: TaskRecords,
@@ -121,12 +156,7 @@ def _metadata(
         if inputs.verified_snippets:
             payload["verified_snippets"] = [{"source": json.loads(item.metadata_json), "code": item.code} for item in inputs.verified_snippets]
         if inputs.revision is not None:
-            settings = inputs.revision.parameterized_render
-            payload["approved_revision"] = {
-                "guidance": inputs.revision.guidance,
-                "baseline_glsl": inputs.revision.code,
-                "parameterized_render": json.loads(settings) if settings is not None else None,
-            }
+            payload["approved_revision"] = _revision_data(inputs.revision)
     elif isinstance(inputs, CapturedSceneInputs):
         payload["scene_plan"] = asdict(inputs.plan)
         payload["scene_elements"] = [_scene_element_data(slot, element) for slot, element in enumerate(inputs.elements, start=1)]
@@ -187,6 +217,9 @@ def _validate_inputs(records: TaskRecords, inputs: CapturedGenerationInputs | Ca
     if isinstance(inputs, CapturedPlanningInputs):
         if inputs.binding != task.generation_binding or task.baseline_id is not None or task.candidate_ids:
             msg = "Prepared planning inputs do not match the whole-scene task binding"
+            raise ValueError(msg)
+        if inputs.binding.scheme_sha256 != hashlib.sha256(inputs.scheme_json.encode()).hexdigest():
+            msg = "生效方案正文与生成任务登记的内容不一致"
             raise ValueError(msg)
         if records.target.reference_path != inputs.reference_path or records.target.request != inputs.request:
             msg = "Prepared planning inputs do not match the task target"
@@ -264,14 +297,18 @@ def _image_materials(
         reference = Path(inputs.reference_path)
         images = [(f"完整参考图: 目标 {records.target.version}", reference)]
         images.extend((f"已验证局部片段 {index} 的真实预览", Path(item.preview_path)) for index, item in enumerate(inputs.verified_snippets, start=1))
+        cached = {reference: inputs.reference_url}
         if inputs.revision is not None and inputs.revision.preview_path is not None:
-            images.append(("本轮固定修订基线预览", Path(inputs.revision.preview_path)))
+            preview = Path(inputs.revision.preview_path)
+            images.append((REVISION_PREVIEW_LABEL, preview))
+            if inputs.revision.preview_url is not None:
+                cached[preview] = inputs.revision.preview_url
         images.extend(
             (f"整图候选预览: {candidate.id}", (root / candidate.preview_path).resolve())
             for candidate in candidates
             if candidate.preview_path is not None
         )
-        return tuple(images), {reference: inputs.reference_url}
+        return tuple(images), cached
     if inputs is not None:
         return _captured_images(records, candidates, root, inputs)
     return _images(records, candidates, root), {}
@@ -284,12 +321,18 @@ def _build_generation_context(
     asset_root: Path | None = None,
     inputs: CapturedGenerationInputs | CapturedSceneInputs | CapturedPlanningInputs | None = None,
     reference: tuple[Path, str] | None = None,
+    recall_candidate: str | None = None,
 ) -> GenerationContext:
     records = read_task(state, task_id)
     _validate_inputs(records, inputs)
     root = (asset_root if asset_root is not None else Path.cwd()).resolve()
     candidates = _candidates(records)
-    images, cached = _image_materials(records, candidates, root, inputs)
+    visible = candidates
+    if isinstance(inputs, CapturedPlanningInputs) and inputs.revision and inputs.revision.editable:
+        # 当轮只常驻最新成功稿, 回选旧稿通过下一次请求补齐对照.
+        latest = next((item.id for item in reversed(candidates) if item.preview_path), None)
+        visible = tuple(item for item in candidates if item.id in {latest, recall_candidate})
+    images, cached = _image_materials(records, visible, root, inputs)
     if reference is not None:
         path, url = reference
         images = ((images[0][0], path), *images[1:])

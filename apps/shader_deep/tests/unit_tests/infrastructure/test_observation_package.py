@@ -11,9 +11,12 @@ from unittest.mock import patch
 
 from shader_deep.domain.scene_observations import ObservationIssue, SceneObservationSubmission, build_scene_observations
 from shader_deep.infrastructure.storage.observation_package import (
+    OBSERVATION_CONTENT_FILES,
     ObservationManifest,
     ObservationReference,
+    observation_content_sha256,
     read_observation_package,
+    read_observation_snapshot,
     write_observation_package,
 )
 from tests.unit_tests.domain.test_scene_observations import scene_submission
@@ -68,6 +71,22 @@ class ObservationPackageTests(TestCase):
         self.manifest = self.manifest.model_copy(update={"context_notes": submission.context_notes, "open_questions": ()})
         self.assertEqual(read_observation_package(self.publish())[1].elements, ())
 
+    def test_legacy_manifest_omits_reuse_scope_and_preserves_observation_identity(self) -> None:
+        report = self.publish()
+        files = {name: (report / name).read_bytes() for name in OBSERVATION_CONTENT_FILES}
+        self.assertNotIn("probe_reuse_scope", json.loads(files["manifest.json"]))
+        snapshot = read_observation_snapshot(report)
+        self.assertIsNone(snapshot.manifest.probe_reuse_scope)
+        self.assertEqual(snapshot.content_sha256, observation_content_sha256(files))
+        self.assertEqual({name: content for name, content in snapshot.files if name in files}, files)
+        self.assertEqual((report / "manifest.json").read_bytes(), files["manifest.json"])
+
+        scoped = self.manifest.model_copy(update={"probe_reuse_scope": "selected_plan"})
+        new_report = write_observation_package(self.root / "scoped", self.scene, scoped, self.reference)
+        new_snapshot = read_observation_snapshot(new_report)
+        self.assertEqual(new_snapshot.manifest.probe_reuse_scope, "selected_plan")
+        self.assertNotEqual(new_snapshot.content_sha256, snapshot.content_sha256)
+
     def test_partial_requires_gaps_and_keeps_unknown_observations_separate(self) -> None:
         issue = ObservationIssue(refs=("E7",), description="无法辨认必要边缘细节")
         self.manifest = self.manifest.model_copy(update={"status": "partial", "gaps": (issue,)})
@@ -96,7 +115,7 @@ class ObservationPackageTests(TestCase):
         self.assertEqual({item.name: item.read_bytes() for item in report.iterdir()}, before)
 
     def test_write_or_official_read_failure_cleans_staging_without_publication(self) -> None:
-        for name in ("_write_contents", "read_observation_package"):
+        for name in ("_write_contents", "read_observation_snapshot"):
             with (
                 self.subTest(name=name),
                 patch(f"shader_deep.infrastructure.storage.observation_package.{name}", side_effect=OSError("disk failure")),

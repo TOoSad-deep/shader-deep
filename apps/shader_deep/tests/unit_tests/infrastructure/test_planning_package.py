@@ -16,11 +16,18 @@ from PIL import Image
 from shader_deep.agents.generation.options import GenerationOptions
 from shader_deep.domain.scene_observations import ObservationIssue, SceneObservations
 from shader_deep.domain.scene_planning import ScenePlanningSubmission
-from shader_deep.infrastructure.storage.observation_package import ObservationManifest, ObservationReference, write_observation_package
-from shader_deep.infrastructure.storage.planning_inputs import capture_planning_source, content_sha256, parse_json
+from shader_deep.infrastructure.storage.observation_package import (
+    ObservationManifest,
+    ObservationReference,
+    read_observation_snapshot,
+    write_observation_package,
+)
+from shader_deep.infrastructure.storage.package_bytes import content_sha256, parse_json
+from shader_deep.infrastructure.storage.planning_inputs import capture_planning_source
 from shader_deep.infrastructure.storage.planning_package import (
     PAYLOAD_FILES,
     PLANNING_FILES,
+    capture_planning_package,
     read_planning_package,
     read_planning_sketch,
     write_planning_package,
@@ -91,6 +98,48 @@ class PlanningPackageTests(TestCase):
         package = read_planning_package(write_planning_package(self.root / "planning", source, self.report))
         self.assertEqual(package.source.observations, self.observations)
         self.assertEqual(package.source.reference_bytes, self.reference)
+
+    def test_bound_alternative_keeps_both_gaps_and_verified_versions(self) -> None:
+        gap = ObservationIssue(refs=("E2",), description="上游必要观察缺失")
+        self.observation_dir = self.publish_observation("partial", gaps=(gap,))
+        payload = self.report.model_dump(mode="json")
+        payload["sketches"][0]["gaps"] = [{"refs": ["F3"], "description": "前圆参数来源缺失"}]
+        self.report = ScenePlanningSubmission.model_validate(payload)
+        directory = self.publish()
+        snapshot = read_observation_snapshot(self.observation_dir)
+        captured = capture_planning_package(directory, self.root / "copy")
+        captured.require_source(snapshot, "复刻整图并保留交叠变化")
+        self.assertEqual(captured.source.reference_path, self.root / "copy/observation/reference.png")
+        self.assertEqual(captured.content_sha256, read_planning_package(directory).content_sha256)
+        directory.joinpath("sketches.json").unlink()
+        captured.report.sketches[0].default.clear()
+        selection = captured.bind_selection("S1", alternative_index=0)
+        selection.selected.choices.clear()
+        self.assertEqual(selection.selected.choices["R2"], ("M4", "M2"))
+        self.assertEqual(selection.selected.observation_gaps, (gap,))
+        self.assertEqual(selection.selected.gaps[0].refs, ("F3",))
+        self.assertFalse(selection.selected.complete)
+        self.assertEqual(selection.binding.report_path, str(self.root / "copy"))
+        self.assertEqual(selection.binding.observation_sha256, snapshot.content_sha256)
+        self.assertEqual(selection.binding.reference_sha256, hashlib.sha256(self.reference).hexdigest())
+        self.assertEqual((selection.binding.sketch_id, selection.binding.alternative), ("S1", 0))
+        with self.assertRaises(ValueError):
+            captured.bind_selection("S1", alternative_index=1)
+
+    def test_current_binding_checks_content_and_full_request_even_with_same_reference_and_ids(self) -> None:
+        package = read_planning_package(self.publish())
+        previous = read_observation_snapshot(self.observation_dir)
+        with self.assertRaises(ValueError):
+            package.require_source(previous, "另一个整图要求")
+        path = self.observation_dir / "manifest.json"
+        manifest = json.loads(path.read_bytes())
+        manifest["context_notes"] = ["同一张图的新观察内容"]
+        path.write_text(json.dumps(manifest), encoding="utf-8")
+        current = read_observation_snapshot(self.observation_dir)
+        self.assertEqual(current.observations.identities, previous.observations.identities)
+        self.assertEqual(current.reference_bytes, previous.reference_bytes)
+        with self.assertRaises(ValueError):
+            package.require_source(current, package.source.request)
 
     def test_all_observation_business_fields_change_bound_identity(self) -> None:
         original = self.capture("original").observation_sha256

@@ -7,6 +7,7 @@ import io
 import json
 import tempfile
 import unittest
+from importlib.resources import files
 from pathlib import Path
 from typing import TYPE_CHECKING
 from unittest.mock import patch
@@ -150,6 +151,48 @@ class NativePlanningTests(unittest.TestCase):
             self.assertEqual(images[0]["image_url"]["url"], session.reference_url)
         self.assertEqual(session.accepted_revision, session.seen_revision)
         self.assertTrue((session.directory / "results/planning.json").is_file())
+
+    def test_planner_can_bind_solid_isolation_from_the_last_tool_receipt(self) -> None:
+        def context(messages: list[BaseMessage], call_id: str) -> str:
+            message = next(row for row in messages if isinstance(row, ToolMessage) and row.tool_call_id == call_id)
+            return json.loads(message.text)["validation"]["solid_contexts"][0]["context_sha256"]
+
+        class ConfirmingPlanner(PlanningModel):
+            def _generate(
+                self, messages: list[BaseMessage], stop: list[str] | None = None, run_manager: object = None, **kwargs: object
+            ) -> ChatResult:
+                if len(self.requests) == len(initial):
+                    proof = {"context_sha256": context(messages, "edit"), "features": {"F1": "仅由圆心和半径确定覆盖率"}}
+                    before = '"name": "全图圆形方案"'
+                    after = f'{before}, "solid_isolation": {json.dumps(proof, ensure_ascii=False)}'
+                    self.responses.append(call("edit_file", {"file_path": "/draft/planning.json", "old_string": before, "new_string": after}, "bind"))
+                return super()._generate(messages, stop=stop, run_manager=run_manager, **kwargs)
+
+        edit = {"file_path": "/draft/planning.json", "old_string": "两次应用", "new_string": "分别计算圆形覆盖率, 两次应用"}
+        session = self.make_session()
+        initial = [call("save_planning_draft", {"report": planning()}, "save"), call("edit_file", edit, "edit")]
+        model = ConfirmingPlanner(responses=initial.copy())
+        self.invoke(model, session)
+        self.assertEqual(session.finalize().status, "completed")
+        self.assertNotEqual(context(model.requests[1], "save"), context(model.requests[2], "edit"))
+        self.assertEqual(session.submission.sketches[0].independent_features(None), {"F1": "仅由圆心和半径确定覆盖率"})
+
+    def test_template_reuse_rule_and_hash_follow_pilot_switch(self) -> None:
+        resource = files("shader_deep.resources").joinpath("skills", "scene-planner")
+        original = resource.joinpath("SKILL.md").read_text(encoding="utf-8")
+        pilot = resource.joinpath("template-reuse-pilot.md").read_text(encoding="utf-8")
+        for enabled in (False, True):
+            with self.subTest(enabled=enabled), patch.dict("os.environ", {"SHADER_DEEP_TEMPLATE_REUSE_PILOT": str(int(enabled))}):
+                session, model = self.make_session(), PlanningModel()
+                self.invoke(model, session)
+                expected = original + "\n" + pilot if enabled else original
+                system_message = model.requests[0][0]
+                self.assertIn(expected.strip(), system_message.text)
+                self.assertEqual(pilot.strip() in system_message.text, enabled)
+                self.assertEqual(session.execution()["rule_sha256"], hashlib.sha256(expected.encode("utf-8")).hexdigest())
+                hashes = session.execution()["resource_sha256"]
+                self.assertIsInstance(hashes, dict)
+                self.assertEqual(hashes.get("template-reuse-pilot.md"), hashlib.sha256(pilot.encode("utf-8")).hexdigest() if enabled else None)
 
     def test_local_reference_repair_and_dependent_edits(self) -> None:
         session = self.make_session()

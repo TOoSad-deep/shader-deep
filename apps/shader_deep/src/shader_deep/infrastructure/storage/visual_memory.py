@@ -63,6 +63,7 @@ class MaterialOrigin(_Record):
     report_path: str | None = None
     content_sha256: str | None = None
     observation_sha256: str | None = None
+    scheme_sha256: str | None = None
     reference_sha256: str | None = None
     element_id: str | None = None
     sketch_id: str | None = None

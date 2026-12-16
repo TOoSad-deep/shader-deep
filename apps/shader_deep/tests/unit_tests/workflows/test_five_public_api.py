@@ -24,6 +24,7 @@ from shader_deep.domain.blackboard import add_target, add_task, new_blackboard
 from shader_deep.domain.scene_observations import SceneObservationSubmission
 from shader_deep.domain.tasks import TargetRecord, TaskRecord
 from shader_deep.infrastructure.storage.generation_inputs import capture_generation_inputs
+from shader_deep.infrastructure.storage.observation_package import read_observation_snapshot
 from shader_deep.workflows.options import AnalysisOptions
 from tests.unit_tests.agents.test_native_analysis import NativeRoutingModel, call
 
@@ -78,6 +79,8 @@ class ScenePublicApiTests(TestCase):
         self.assertEqual(record["analysis_protocol"], "scene_observations_v1")
         self.assertEqual(record["options"]["max_model_calls"], 20)
         self.assertNotIn("max_tasks", record["options"])
+        self.assertEqual(outcome.observation_sha256, read_observation_snapshot(outcome.report_dir).content_sha256)
+        self.assertEqual(record["observation_sha256"], outcome.observation_sha256)
 
     def test_task_entry_preserves_original_constraints(self) -> None:
         state = add_target(
@@ -127,7 +130,7 @@ class ScenePublicApiTests(TestCase):
         self.assertFalse((self.root / "runs").exists())
 
     def test_publish_failure_preserves_acceptance_but_records_failed(self) -> None:
-        with patch("shader_deep.workflows.analysis.entry.write_observation_package", side_effect=OSError("publish disk failure")):
+        with patch("shader_deep.workflows.analysis.entry.publish_observation_package", side_effect=OSError("publish disk failure")):
             outcome = self.run_model(submit(report()))
         self.assertEqual(outcome.stop_reason, "failed")
         self.assertIsNone(outcome.report_dir)

@@ -80,6 +80,8 @@ class UpstreamRetryTests(TestCase):
         state = self.ui.server.jobs.items[identity].details()
         self.assertEqual(state["phase"], "blocked")
         self.assertEqual(state["remaining_output_tokens"], 0)
+        (receipt,) = state["unconfirmed_request_details"]
+        self.assertEqual((receipt["stage"], receipt["reserved_output_tokens"], receipt["receipt_status"]), ("analysis", 2048, "unconfirmed"))
         self.assertFalse(state["observation_retry_available"])
         expect(self.ui.page.locator('#gate-action option[value="retry_observation"]')).to_have_count(0)
 

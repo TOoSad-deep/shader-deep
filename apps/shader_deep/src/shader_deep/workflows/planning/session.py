@@ -9,7 +9,6 @@ from shader_deep.agents.draft_runtime import DraftReadTracker
 from shader_deep.domain.scene_planning import ScenePlanningSubmission, validate_scene_planning
 from shader_deep.infrastructure.storage.json_draft import DraftError
 from shader_deep.infrastructure.storage.planning_draft import DRAFT_PATH, PlanningDraftStore
-from shader_deep.infrastructure.storage.planning_inputs import reference_size
 from shader_deep.infrastructure.storage.snapshots import write_snapshot
 from shader_deep.workflows.planning.contracts import ScenePlanningResult
 
@@ -46,6 +45,7 @@ class PlanningSession:
         self.reason: str | None = None
         self.observation_revision_request: ObservationRevisionRequest | None = None
         self.model_calls = 0
+        self.model_call_limit_reached = False
         self.validation_errors = 0
         self.tool_refusals = 0
         self.runtime_metadata: dict[str, JsonValue] = {}
@@ -155,6 +155,7 @@ class PlanningSession:
                 return False
             if self.model_calls >= self.options.max_model_calls:
                 self.state, self.reason = "stopped", "model_call_limit"
+                self.model_call_limit_reached = True
                 return False
             self.model_calls += 1
             return True
@@ -241,7 +242,7 @@ class PlanningSession:
         with self._lock:
             self._require_running()
             if observation_revision_request is not None:
-                observation_revision_request.validate_against(self.source.observations, reference_size(self.source.reference_bytes))
+                observation_revision_request.validate_against(self.source.observations, self.source.reference_dimensions)
             self.observation_revision_request = observation_revision_request
             self.state, self.reason = "stopped", reason
             self.save_manifest()

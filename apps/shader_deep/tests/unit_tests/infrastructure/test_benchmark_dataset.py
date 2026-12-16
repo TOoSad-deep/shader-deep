@@ -111,6 +111,29 @@ class BenchmarkDatasetStorageTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "真值隔离目录"):
                 read_benchmark_dataset(dataset_dir, verify_files=True)
 
+    def test_agent_input_rejects_remapped_reference_and_alias_to_oracle(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            dataset_dir = _build_temp_dataset(root, asset_rel="references/remapped.png")
+            assets = root / "media_root"
+            reference = assets / "references" / "remapped.png"
+            public = assets / "media" / "remapped.png"
+            public.parent.mkdir(exist_ok=True)
+            reference.rename(public)
+            reference.symlink_to(public)
+            loaded = read_benchmark_dataset(dataset_dir, verify_files=False)
+            with self.assertRaisesRegex(ValueError, "真值隔离目录"):
+                build_agent_input(loaded, "T-C1-01")
+
+            manifest = dataset_dir / "assets.json"
+            data = json.loads(manifest.read_bytes())
+            data["assets"][0]["path"] = "media/oracle.png"
+            manifest.write_text(json.dumps(data), encoding="utf-8")
+            (assets / "media" / "oracle.png").symlink_to(assets / "references" / "c1.frag")
+            loaded = read_benchmark_dataset(dataset_dir, verify_files=False)
+            with self.assertRaisesRegex(ValueError, "真值隔离目录"):
+                build_agent_input(loaded, "T-C1-01")
+
     def test_shader_effects_v0_manifest_and_optional_media_integrity(self) -> None:
         loaded = read_benchmark_dataset(V0_DATASET_DIR, verify_files=False)
         self.assertEqual(len(loaded.dataset.assets), 93)

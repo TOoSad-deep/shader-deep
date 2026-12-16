@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING
 
 from shader_deep.domain.visual_review import ReviewRequest
 from shader_deep.infrastructure.analysis_logging import analysis_console
-from shader_deep.infrastructure.storage.planning_inputs import parse_json
+from shader_deep.infrastructure.storage.package_bytes import parse_json
 from shader_deep.workflows.review import ReviewOptions, republish_review, run_review
 from shader_deep.workflows.review.configuration import apply_review_overrides, load_review_options
 

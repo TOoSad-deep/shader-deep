@@ -21,3 +21,4 @@ class AnalysisOutcome:
     run_dir: Path
     stop_reason: str
     report_dir: Path | None = None
+    observation_sha256: str | None = None

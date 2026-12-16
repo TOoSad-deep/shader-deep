@@ -5,9 +5,13 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
+import re
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+from shader_deep.agents.generation.tools.verification import verify_render
 from shader_deep.domain.blackboard import add_candidate, add_result
 from shader_deep.domain.local_probe import validate_patch_fragment
 from shader_deep.domain.shader_parameters import bake_uniforms, resolve_uniforms
@@ -23,6 +27,22 @@ if TYPE_CHECKING:
     from shader_deep.domain.local_probe import LocalProbeBinding
     from shader_deep.domain.shader_parameters import ParameterSpec, UniformValue
 
+CompileFingerprint = tuple[str, int, int, float, tuple[tuple[str, tuple[float, ...]], ...]]
+_SOURCE_ERROR = re.compile(r"^\s*ERROR:\s*0:(\d{1,8}):\s*([^\x00\r\n]+)", re.MULTILINE)
+_OPERANDS = re.compile(r"left-hand operand of type '([^']+)' and a right operand of type '([^']+)'")
+_TRANSIENT = re.compile(r"out[ _-]of[ _-]memory|context[ _-](?:(?:is|was)[ _-])?lost|could not allocate", re.IGNORECASE)
+_LINE_DIRECTIVE = re.compile(r"^\s*#\s*line\b", re.MULTILINE)
+_MAX_DIAGNOSTICS = 4
+_MAX_LINE_LENGTH = 320
+
+
+@dataclass(frozen=True, kw_only=True)
+class FailedCompilation:
+    """同一会话中已登记的确定性失败及其原响应."""
+
+    candidate_id: str
+    response: str
+
 
 def _bind_code(glsl: str, probe: LocalProbeBinding | None) -> str:
     if probe is None or probe.baseline_glsl is None or probe.patch_source is None:
@@ -32,33 +52,71 @@ def _bind_code(glsl: str, probe: LocalProbeBinding | None) -> str:
     return probe.baseline_glsl.replace(probe.patch_source, glsl, 1)
 
 
-def render_candidate(session: RenderSession, glsl_code: str, specs: tuple[ParameterSpec, ...] = ()) -> str:
+def render_candidate(session: RenderSession, glsl_code: str, specs: tuple[ParameterSpec, ...] = (), *, rewrite_reason: str | None = None) -> str:
     """在会话的渲染线程中执行候选尝试并登记结果.
 
     Args:
         session: 持有预算、黑板和浏览器的当前会话.
         glsl_code: 待编译与渲染的完整 mainImage 代码.
         specs: 可选的外置参数声明, 首次渲染采用声明默认值.
+        rewrite_reason: 继承历史基线后需要重写整稿的具体原因.
 
     Returns:
         JSON 格式的候选状态、预览路径或错误和剩余预算.
     """
-    if session.scoped_choices and session.successful and not session.is_finished and session.attempts < session.options.max_attempts:
-        return json.dumps({"status": "use_scoped_edit", "message": "已有成功基线, 请用 patch_shader 修改一个 F/R, 或用 optimize_uniforms 定向调参."})
+    if (rejection := session.finished_receipt()) is not None:
+        return rejection
+    if session.scoped_choices and session.attempts < session.options.max_attempts:
+        # 有资格的新稿尚未进入请求时先回看, 违规首稿则不占据基线位置.
+        editable = session.modifiable_candidates(session.successful)
+        if editable and not session.needs_declaration:
+            return json.dumps({"status": "use_scoped_edit", "message": "请先回看已有可用稿, 再用 patch_shader 或 optimize_uniforms 定向修改."})
+        if session.revision is not None and (not rewrite_reason or not rewrite_reason.strip()):
+            return json.dumps({"status": "rewrite_reason_required", "message": "请填写整稿重写原因 rewrite_reason."})
     if specs and not session.options.optimize_parameters:
         return json.dumps({"status": "invalid_parameters", "message": "本轮未启用外置参数"})
-    rejection = session.begin_attempt()
-    if rejection is not None:
-        return rejection
-    candidate_id, preview = candidate_paths(session)
-    code_path = preview.with_suffix(".glsl")
     try:
         glsl_code = _bind_code(glsl_code, session.local_probe)
     except ValueError as exc:
-        _save_code(session, candidate_id, code_path, glsl_code)
-        return record_candidate(session, candidate_id, code_path, None, str(exc))
-    _save_code(session, candidate_id, code_path, glsl_code)
-    return _render_attempt(session, candidate_id, glsl_code, code_path, preview, specs)
+        return _invalid_source(session, glsl_code, str(exc))
+    return _render_attempt(session, glsl_code, specs, rewrite_reason=rewrite_reason)
+
+
+def _fingerprint(session: RenderSession, code: str, uniforms: dict[str, UniformValue]) -> CompileFingerprint:
+    options = session.options
+    values = tuple((name, value if isinstance(value, tuple) else (value,)) for name, value in sorted(uniforms.items()))
+    return hashlib.sha256(code.encode("utf-8")).hexdigest(), options.width, options.height, options.time, values
+
+
+def _compiler_diagnostics(error: RenderError, code: str) -> list[dict[str, object]]:
+    # 编译阶段也会报告显存或上下文故障. 只有定位到当前源码的驱动错误可以复用.
+    if error.stage != "fragment_compile" or _TRANSIENT.search(error.log) or _LINE_DIRECTIVE.search(code):
+        return []
+    lines = code.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    evidence: list[dict[str, object]] = []
+    for match in _SOURCE_ERROR.finditer(error.log):
+        line, message = int(match[1]), match[2]
+        if not 0 < line <= len(lines):
+            continue
+        item: dict[str, object] = {"line": line, "source": lines[line - 1][:_MAX_LINE_LENGTH], "message": message[:_MAX_LINE_LENGTH]}
+        if (operands := _OPERANDS.search(message)) is not None:
+            item["operand_types"] = {"left": operands[1], "right": operands[2]}
+        evidence.append(item)
+        if len(evidence) >= _MAX_DIAGNOSTICS:
+            break
+    return evidence
+
+
+def _replay_failure(session: RenderSession, cached: FailedCompilation) -> str:
+    session.note_compile_replay(cached.candidate_id)
+    receipt = json.loads(cached.response)
+    receipt.update(
+        reused_compile_failure=True,
+        attempts_remaining=session.options.max_attempts - session.attempts,
+        message="这份有效源码已在同一条件下编译失败。请修正诊断指出的表达式后再提交。",
+    )
+    session.save()
+    return json.dumps(receipt, ensure_ascii=False)
 
 
 def _save_code(session: RenderSession, candidate_id: str, code_path: Path, glsl_code: str) -> None:
@@ -67,25 +125,76 @@ def _save_code(session: RenderSession, candidate_id: str, code_path: Path, glsl_
         session.memory.register_code(candidate_id, code_path, operation="patch_shader" if candidate_id in session.patch_history else "render_shader")
 
 
+def _invalid_source(
+    session: RenderSession, code: str, error: str, provenance: dict[str, object] | None = None, *, rewrite_reason: str | None = None
+) -> str:
+    if (rejection := session.begin_attempt()) is not None:
+        return rejection
+    identity, preview = candidate_paths(session)
+    path = preview.with_suffix(".glsl")
+    if provenance is not None:
+        session.patch_history[identity] = provenance
+    if rewrite_reason:
+        session.rewrite_reasons[identity] = rewrite_reason.strip()
+    _save_code(session, identity, path, code)
+    return record_candidate(session, identity, path, None, error)
+
+
 def _render_attempt(
     session: RenderSession,
-    candidate_id: str,
     glsl_code: str,
-    code_path: Path,
-    preview: Path,
     specs: tuple[ParameterSpec, ...],
     uniforms: dict[str, UniformValue] | None = None,
+    *,
+    provenance: dict[str, object] | None = None,
+    rewrite_reason: str | None = None,
 ) -> str:
     try:
         uniforms = resolve_uniforms(specs, uniforms)
-        if session.options.optimize_parameters:
+        if specs or session.options.optimize_parameters:
             bake_uniforms(glsl_code, specs, uniforms)
-        params = CandidateParameters(specs=specs, uniforms=uniforms) if specs else None
+    except ValueError as exc:
+        return _invalid_source(session, glsl_code, str(exc), provenance, rewrite_reason=rewrite_reason)
+    fingerprint = _fingerprint(session, glsl_code, uniforms)
+    if (failed := session.compile_failures.get(fingerprint)) is not None:
+        return _replay_failure(session, failed)
+    if (rejection := session.begin_attempt()) is not None:
+        return rejection
+    candidate_id, preview = candidate_paths(session)
+    code_path = preview.with_suffix(".glsl")
+    if provenance is not None:
+        session.patch_history[candidate_id] = provenance
+    if rewrite_reason:
+        session.rewrite_reasons[candidate_id] = rewrite_reason.strip()
+    _save_code(session, candidate_id, code_path, glsl_code)
+    params = CandidateParameters(specs=specs, uniforms=uniforms) if specs else None
+    try:
         _render_png(session, glsl_code, preview, params)
     except (RenderError, ValueError) as exc:
-        # 编译/渲染错误转成工具反馈, 让模型依据真实日志修正; 文件 I/O 错误仍会抛出.
-        return record_candidate(session, candidate_id, code_path, None, str(exc))
-    return record_candidate(session, candidate_id, code_path, preview, None, params=params)
+        return _renderer_failure(session, candidate_id, code_path, glsl_code, fingerprint, exc)
+    return record_candidate(
+        session, candidate_id, code_path, preview, None, params=params, parent_id=str(provenance["baseline_id"]) if provenance else None
+    )
+
+
+def _renderer_failure(
+    session: RenderSession, candidate_id: str, path: Path, code: str, fingerprint: CompileFingerprint, error: RenderError | ValueError
+) -> str:
+    evidence = _compiler_diagnostics(error, code) if isinstance(error, RenderError) else []
+    if not evidence:
+        return record_candidate(session, candidate_id, path, None, str(error))
+    compile_failure: dict[str, object] = {"stage": "fragment_compile", "source_sha256": fingerprint[0], "diagnostics": evidence}
+    session.compile_diagnostics[candidate_id] = compile_failure
+    response = record_candidate(
+        session,
+        candidate_id,
+        path,
+        None,
+        str(error),
+        extra={"code_path": str(path), "compile_failure": compile_failure},
+    )
+    session.compile_failures[fingerprint] = FailedCompilation(candidate_id=candidate_id, response=response)
+    return response
 
 
 def current_renderer(session: RenderSession) -> WebGL2Renderer:
@@ -117,6 +226,7 @@ def record_candidate(
     *,
     params: CandidateParameters | None = None,
     extra: dict[str, object] | None = None,
+    parent_id: str | None = None,
 ) -> str:
     """登记已落盘或失败的候选, 由上下文负责呈现成功预览."""
     parameter_path = None
@@ -147,8 +257,10 @@ def record_candidate(
             limitations=(error,) if error is not None else (),
         ),
     )
+    verification = {}
     if preview is not None:
         session.successful.add(candidate_id)
+        verification = verify_render(session, candidate, parent_id)
         if (
             (reference := session.comparison_reference) is not None
             and (frame := comparison_frame(preview.read_bytes())) is not None
@@ -167,6 +279,7 @@ def record_candidate(
             "error": error,
             "attempts_remaining": session.options.max_attempts - session.attempts,
             **(extra or {}),
+            **verification,
             **materials,
         },
         ensure_ascii=False,

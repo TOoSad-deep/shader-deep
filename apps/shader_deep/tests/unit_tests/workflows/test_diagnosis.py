@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import tempfile
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING
 from unittest.mock import patch
@@ -16,13 +17,13 @@ from shader_deep.domain.review_items import CheckAnswer, CheckFinding
 from shader_deep.domain.scene_planning import ExtraCandidate
 from shader_deep.domain.shader_parameters import ParameterSpec
 from shader_deep.domain.tasks import CandidateRecord
-from shader_deep.domain.visual_review import EvidenceGap, PixelRegion, RequiredRegion, ReviewCoverage
+from shader_deep.domain.visual_review import EvidenceGap, PixelRegion, RequiredRegion, ReviewCoverage, ReviewSource
 from shader_deep.infrastructure.llm.budget import RequestBudget, TokenBalance, meter_requests, workflow_model
 from shader_deep.infrastructure.storage.parameterized_candidate import CandidateParameters
 from shader_deep.infrastructure.storage.planning_package import read_planning_package, write_planning_package
 from shader_deep.infrastructure.storage.review_package import read_review_package
 from shader_deep.infrastructure.storage.snapshots import write_snapshot
-from shader_deep.workflows.diagnosis import FindingDiagnosis, RevisionProposal, run_diagnosis
+from shader_deep.workflows.diagnosis import FindingDiagnosis, RevisionProposal, prepare_diagnosis, run_diagnosis, run_prepared_diagnosis
 from shader_deep.workflows.numeric_revision import NumericRevision
 from shader_deep.workflows.optimization_workflow import GateBDecision, read_workflow
 from shader_deep.workflows.optimization_workflow.candidates import _candidate, _review_findings
@@ -36,6 +37,7 @@ from shader_deep.workflows.review.options import ReviewOptions
 from tests.unit_tests.agents.test_native_analysis import NativeRoutingModel, call
 from tests.unit_tests.fixtures._planning_fixture import planning_report
 from tests.unit_tests.fixtures._review_model import ReviewModel, review_call, review_context
+from tests.unit_tests.fixtures.workflow_snapshot import save_fixture
 from tests.unit_tests.workflows.test_upstream_review_criteria import scene_task
 
 if TYPE_CHECKING:
@@ -96,7 +98,13 @@ class DiagnosisTests(unittest.TestCase):
             responses=[review_call("finish_review", {"summary": "双图对照", "answers": [item.model_dump(mode="json") for item in answers]})]
         )
         with patch("shader_deep.workflows.review.entry.build_model", return_value=model):
-            result = run_workflow_review(self.reference, self.preview, criteria, options=ReviewOptions(output_dir=self.root / "review"))
+            result = run_workflow_review(
+                self.reference,
+                self.preview,
+                criteria,
+                source=ReviewSource(candidate_id="C1", run_id=self.render.name),
+                options=ReviewOptions(output_dir=self.root / "review"),
+            )
         self.assertEqual(result.status, "completed", result.error)
         return read_review_package(result.report_dir), model
 
@@ -123,20 +131,25 @@ class DiagnosisTests(unittest.TestCase):
             self.fail("评审包缺少冻结的门禁标准")
         write_snapshot(self.root / "criteria.json", criteria.model_dump(mode="json"))
         context = _Context(
-            WorkflowState(
-                directory=str(self.root),
-                phase="gate_b",
-                reference_path=self.reference.relative_to(self.root).as_posix(),
-                reference_sha256=_fingerprint(self.reference),
-                request=report.source.request.requirements,
-                width=32,
-                height=24,
-                remaining_model_calls=10,
-                planning_path=self.plan.directory.relative_to(self.root).as_posix(),
-                observation_path=self.plan.source.observation_dir.relative_to(self.root).as_posix(),
-                frozen_criteria_path="criteria.json",
-                frozen_criteria_sha256=criteria.criteria_sha256,
-                sketch_id="S1",
+            save_fixture(
+                WorkflowState(
+                    schema_version="shader_workflow_v2",
+                    runtime_protocol="round3/A/1",
+                    revision=read_workflow(self.root).revision if (self.root / "workflow.json").exists() else 0,
+                    directory=str(self.root),
+                    phase="gate_b",
+                    reference_path=self.reference.relative_to(self.root).as_posix(),
+                    reference_sha256=_fingerprint(self.reference),
+                    request=report.source.request.requirements,
+                    width=32,
+                    height=24,
+                    remaining_model_calls=10,
+                    planning_path=self.plan.directory.relative_to(self.root).as_posix(),
+                    observation_path=self.plan.source.observation_dir.relative_to(self.root).as_posix(),
+                    frozen_criteria_path="criteria.json",
+                    frozen_criteria_sha256=criteria.criteria_sha256,
+                    sketch_id="S1",
+                )
             )
         )
         candidate = _candidate(context, record, self.render, None, time=0, probe=None)
@@ -160,6 +173,25 @@ class DiagnosisTests(unittest.TestCase):
         self.assertIn("多点求值", available["M3"]["method"])
         self.assertEqual(available["M3"]["conditions"], ["底层颜色可独立重复求值"])
         self.assertEqual(payload["extra_candidates"], [extra.model_dump(mode="json")])
+
+    def test_prepared_diagnosis_uses_verified_materials_after_original_files_disappear(self) -> None:
+        review, _ = self.review()
+        record = self.candidate("F8")
+        original_code = self.code.read_text(encoding="utf-8")
+        material = prepare_diagnosis(review, self.plan, sketch_id="S1", alternative_index=0, candidate=record)
+        for path in (self.code, self.preview, self.parameters, self.plan.directory / "sketches.json", review.directory / "manifest.json"):
+            path.unlink()
+        model = self.diagnosis(review, "planning_limit")
+        proposal = run_prepared_diagnosis(material, model=model)
+        self.assertEqual(proposal.review_sha256, review.content_sha256)
+        payload = json.loads(str(model.requests[0][-1].content))
+        self.assertEqual(payload["implementation"]["glsl"], original_code)
+        self.assertEqual(payload["implementation"]["uniforms"], {"u_gain": 0.5})
+        (target,) = payload["frozen_targets_by_issue"].values()
+        self.assertIn(target["key"], review.member_assessments)
+        self.assertEqual(target["eligible_parameters"], ["u_gain"])
+        self.assertEqual(payload["criteria_sha256"], review.report.criteria.criteria_sha256)
+        self.assertEqual(payload["planning"]["alternative_index"], 0)
 
     def test_global_observation_diagnosis_keeps_its_source_and_targets_a_current_observation(self) -> None:
         review, _ = self.review(source="user_requirement")
@@ -210,6 +242,19 @@ class DiagnosisTests(unittest.TestCase):
                     model = self.diagnosis(review, "numeric_tuning", source, ("u_gain",))
                     proposal = run_diagnosis(review.directory, self.plan.directory, sketch_id="S1", candidate=self.candidate(target), model=model)
                     self.assertEqual(proposal.items[0].parameter_names, ("u_gain",))
+
+    def test_numeric_finding_without_exposed_parameters_keeps_evidence_as_a_structure_proposal(self) -> None:
+        review, _ = self.review()
+        self.code.write_text("void mainImage(out vec4 c, in vec2 p) { c = vec4(0.25); }")
+        record = CandidateRecord(id="C1", task_id="G1", code_path=str(self.code), preview_path=str(self.preview))
+        material = prepare_diagnosis(review, self.plan, sketch_id="S1", candidate=record)
+        model = self.diagnosis(review, "numeric_tuning", names=("u_gain",))
+        result = run_prepared_diagnosis(replace(material, adapt_missing_uniforms=True), model=model)
+        (item,) = result.items
+        self.assertEqual((item.route, item.parameter_names, item.evidence), ("code_structure", (), ("对照后圆的可见主色",)))
+        self.assertIn("u_gain", item.target)
+        self.assertIn("调整后圆色场", item.target)
+        self.assertEqual(result.model_calls, 1)
 
     def test_numeric_diagnosis_rejects_unrelated_sibling_and_unknown_parameter(self) -> None:
         review, _ = self.review()
@@ -289,7 +334,7 @@ class DiagnosisTests(unittest.TestCase):
         for text in ("只改后圆公式", "调整后圆色场", "保留前圆填充", "核对交叠变化", "(1, 1, 5, 6)"):
             self.assertIn(text, guidance)
 
-    def test_automatic_numeric_exposes_unprotected_global_check(self) -> None:
+    def test_automatic_numeric_rejects_partially_protected_matched_checks(self) -> None:
         review, _ = self.review()
         record = self.candidate("F8")
         context, candidate = self.workflow(review, record)
@@ -299,12 +344,14 @@ class DiagnosisTests(unittest.TestCase):
         result = NumericRevision(run_dir=self.root, candidate=None, baked_code_path=None, diagnostics={"status": "baseline_satisfied"})
         with patch("shader_deep.workflows.optimization_workflow.revisions.run_numeric_revision", return_value=result) as optimize:
             self.assertIsNone(_auto_numeric(context, candidate, proposal))
-        optimize.assert_called_once()
+        optimize.assert_not_called()
         state = read_workflow(self.root)
-        self.assertEqual(state.optimization["unprotected_matched_checks"], ["核对交叠变化"])
+        self.assertIsNone(state.optimization)
+        self.assertIn("核对交叠变化", state.reason)
+        self.assertEqual(state.round, 0)
         self.assertEqual(state.current_candidate, candidate)
 
-    def test_automatic_numeric_allows_unboxed_matches_for_local_target_only_without_guards(self) -> None:
+    def test_automatic_numeric_requires_protection_for_global_and_local_search(self) -> None:
         for area in (None, _SAMPLE):
             with self.subTest(area=area):
                 review, _ = self.review(protect_front=False, target_area=area)
@@ -322,13 +369,10 @@ class DiagnosisTests(unittest.TestCase):
                 with patch("shader_deep.workflows.optimization_workflow.revisions.run_numeric_revision", return_value=result) as optimize:
                     self.assertIsNone(_auto_numeric(context, candidate, proposal))
                 state = read_workflow(self.root)
-                if area is None:
-                    optimize.assert_not_called()
-                    self.assertIn("缺少可锁定的原图区域", state.reason or "")
-                else:
-                    optimize.assert_called_once()
-                    self.assertEqual(optimize.call_args.kwargs["regions"], (area,))
-                    self.assertEqual(state.optimization["unprotected_matched_checks"], ["保留前圆填充", "核对交叠变化"])
+                optimize.assert_not_called()
+                self.assertIn("缺少可锁定的原图区域", state.reason or "")
+                self.assertIn("保留前圆填充", state.reason or "")
+                self.assertIn("核对交叠变化", state.reason or "")
 
     def test_satisfied_numeric_baseline_keeps_visual_verdict_and_no_failed_attempt(self) -> None:
         review, _ = self.review(protect_relation=True)

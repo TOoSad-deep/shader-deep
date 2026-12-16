@@ -18,6 +18,8 @@ from langchain_openai import ChatOpenAI
 
 from shader_deep.agents.draft_runtime import DraftBackend, DraftToolGuard
 from shader_deep.domain.scene_planning import ObservationRevisionRequest, ScenePlanningSubmission  # noqa: TC001  # 工具 schema 在运行时解析类型.
+from shader_deep.infrastructure.configuration import template_reuse_pilot_enabled
+from shader_deep.infrastructure.llm.evidence import model_evidence
 from shader_deep.infrastructure.llm.messages import _message
 from shader_deep.infrastructure.llm.options import ResolvedModelOptions, reasoning_effort
 from shader_deep.infrastructure.llm.transport import _retryable, configure_analysis_model, validate_analysis_message
@@ -39,11 +41,13 @@ ALLOWED_TOOLS = frozenset({"read_file", "edit_file", "save_planning_draft", "fin
 WRITE_TOOLS = frozenset({"edit_file", "save_planning_draft", "finish_planning", "stop_planning"})
 SKILL_PATH = "/skills/scene-planner/"
 SKILL_FILES = ("SKILL.md", "references/mechanisms.md", "references/alternatives.md", "references/conditions-and-gaps.md")
+PILOT_RULES = "template-reuse-pilot.md"
 
 
 def _skill_texts() -> dict[str, str]:
     resource = files("shader_deep.resources").joinpath("skills", "scene-planner")
-    return {name: resource.joinpath(name).read_text(encoding="utf-8") for name in SKILL_FILES}
+    names = (*SKILL_FILES, PILOT_RULES) if template_reuse_pilot_enabled() else SKILL_FILES
+    return {name: resource.joinpath(name).read_text(encoding="utf-8") for name in names}
 
 
 def planning_input(session: PlanningSession) -> dict[str, object]:
@@ -84,6 +88,7 @@ class FixedPlanningInput(AgentMiddleware[AgentState[object], None]):
 
     def __init__(self, session: PlanningSession, *, transport_guard: bool) -> None:
         """绑定本次固定材料及响应校验开关."""
+        self._attempts: dict[int, int] = {}
         self.session, self.transport_guard = session, transport_guard
         self._close_reminded = False
 
@@ -123,25 +128,31 @@ class FixedPlanningInput(AgentMiddleware[AgentState[object], None]):
     def wrap_model_call(self, request: ModelRequest, handler: Callable[[ModelRequest], ModelResponse]) -> ModelResponse:
         """只在实际成功主请求包含正文后更新已见回执."""
         prepared = self._prepare(request)
-        response = self._validated(handler(prepared))
+        with model_evidence(self.session.directory, "planning", self.session.model_calls, prepared, self._attempts) as evidence:
+            response = handler(prepared)
+            evidence.complete(response)
+        response = self._validated(response)
         self.session.present_reads(list(prepared.messages))
         return response
 
     async def awrap_model_call(self, request: ModelRequest, handler: Callable[[ModelRequest], Awaitable[ModelResponse]]) -> ModelResponse:
         """异步主请求遵循相同的固定材料与回读规则."""
         prepared = self._prepare(request)
-        response = self._validated(await handler(prepared))
+        with model_evidence(self.session.directory, "planning", self.session.model_calls, prepared, self._attempts) as evidence:
+            response = await handler(prepared)
+            evidence.complete(response)
+        response = self._validated(response)
         self.session.present_reads(list(prepared.messages))
         return response
 
 
-def _runtime_metadata(model: BaseChatModel, texts: dict[str, str]) -> dict[str, JsonValue]:
+def _runtime_metadata(model: BaseChatModel, texts: dict[str, str], system_prompt: str) -> dict[str, JsonValue]:
     hashes = {name: hashlib.sha256(text.encode("utf-8")).hexdigest() for name, text in texts.items()}
     identifier = getattr(model, "model_name", None)
     return {
         "model_id": identifier if isinstance(identifier, str) else None,
         "reasoning_effort": reasoning_effort(model),
-        "rule_sha256": hashes["SKILL.md"],
+        "rule_sha256": hashlib.sha256(system_prompt.encode("utf-8")).hexdigest(),
         "resource_sha256": hashes,
         "skill_bundle_sha256": hashlib.sha256(json.dumps(hashes, sort_keys=True).encode("utf-8")).hexdigest(),
     }
@@ -159,7 +170,10 @@ def build_planning_agent(model: BaseChatModel, session: PlanningSession, options
         具有受限草稿工具的可调用图.
     """
     texts = _skill_texts()
-    session.record_runtime(_runtime_metadata(model, texts))
+    system_prompt = texts["SKILL.md"]
+    if PILOT_RULES in texts:
+        system_prompt += "\n" + texts[PILOT_RULES]
+    session.record_runtime(_runtime_metadata(model, texts, system_prompt))
     selected = (
         configure_analysis_model(
             model, ResolvedModelOptions(options.request_timeout_seconds, options.stream_model_responses, options.max_output_tokens)
@@ -172,14 +186,14 @@ def build_planning_agent(model: BaseChatModel, session: PlanningSession, options
         allowed_tools=ALLOWED_TOOLS,
         write_tools=WRITE_TOOLS,
         draft_path="/draft/planning.json",
-        resource_paths=frozenset(SKILL_PATH + name for name in SKILL_FILES),
+        resource_paths=frozenset(SKILL_PATH + name for name in texts),
         readable_prefixes=("/inputs/", "/conversation_history/", "/large_tool_results/"),
     )
     return create_deep_agent(
         model=selected,
         tools=_tools(session),
         name="scene-planner",
-        system_prompt=texts["SKILL.md"],
+        system_prompt=system_prompt,
         backend=CompositeBackend(default=StateBackend(), routes={"/draft/": DraftBackend(session, filename="planning.json")}),
         subagents=[],
         middleware=[

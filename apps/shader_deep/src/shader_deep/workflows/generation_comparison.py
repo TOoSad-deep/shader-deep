@@ -10,7 +10,6 @@ from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from shader_deep.agents.generation.options import GenerationOptions
 from shader_deep.domain.blackboard import new_blackboard
 from shader_deep.domain.generation_comparison import (
     PLAN_COUNT,
@@ -21,12 +20,15 @@ from shader_deep.domain.generation_comparison import (
     PlanningGenerationComparison,
     validate_generation_plans,
 )
+from shader_deep.domain.generation_options import GenerationHandoff, GenerationOptions, resolve_planning_options
 from shader_deep.domain.visual_review import ReviewSource
 from shader_deep.infrastructure.llm.client import build_model
 from shader_deep.infrastructure.storage.artifacts import create_run_directory
 from shader_deep.infrastructure.storage.generation_comparison import write_generation_comparison, write_planning_generation_comparison
 from shader_deep.infrastructure.storage.generation_inputs import _reuse_generation_inputs
+from shader_deep.infrastructure.storage.generation_planning_inputs import confirmed_selections
 from shader_deep.infrastructure.storage.planning_package import read_planning_package
+from shader_deep.infrastructure.storage.revision_receipt import verify_handoff
 from shader_deep.optimization.records import selected_optimization
 from shader_deep.workflows.generation import _run_session
 from shader_deep.workflows.generation_from_planning import _prepare_planning_generation
@@ -34,13 +36,14 @@ from shader_deep.workflows.generation_from_report import PreparedGeneration, _pr
 from shader_deep.workflows.review import ReviewOptions, freeze_workflow_review, run_workflow_review
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Callable, Sequence
     from contextvars import Context
 
     from langchain_core.language_models import BaseChatModel
 
     from shader_deep.domain.local_probe import LocalProbeBinding, VerifiedSnippet
     from shader_deep.domain.scene_observations import ReferenceMeasurement
+    from shader_deep.domain.scene_planning import CompositionConfirmation
     from shader_deep.domain.tasks import BlackboardState, CandidateRecord
     from shader_deep.domain.visual_review import BoundReviewCriteria
     from shader_deep.infrastructure.storage.planning_package import PlanningPackage
@@ -224,13 +227,12 @@ def _comparison_review(
     options: ReviewOptions,
     reference_measurements: tuple[ReferenceMeasurement, ...],
 ) -> PlanningComparisonItem:
-    reference = Path(prepared.inputs.reference_path)
     if candidate.preview_path is None:
         return replace(item, review_status="blocked", review_error="已选候选没有渲染预览")
     try:
         optimized = selected_optimization(prepared.run_dir, candidate.id)
         outcome = run_workflow_review(
-            reference,
+            prepared.inputs.reference_bytes,
             Path(candidate.preview_path),
             criteria,
             options=options,
@@ -260,6 +262,8 @@ def _run_planning_plan(
     criteria: BoundReviewCriteria | None,
     review_options: ReviewOptions,
     reference_measurements: tuple[ReferenceMeasurement, ...],
+    expected: GenerationHandoff,
+    review_guard: Callable[[GenerationPlan, bytes], None] | None = None,
 ) -> PlanningComparisonItem:
     item = PlanningComparisonItem(plan=plan, run_dir=str(prepared.run_dir), task_id="G1", stop_reason="error")
     try:
@@ -278,27 +282,25 @@ def _run_planning_plan(
     item = replace(item, stop_reason=outcome.stop_reason, generation_calls=outcome.model_calls)
     if candidate is None or outcome.stop_reason != "completed":
         return item
+    try:
+        verify_handoff(prepared.run_dir, candidate, outcome.selected_receipt_sha256, expected=expected)
+    except (OSError, ValueError) as exc:
+        return replace(item, stop_reason="error", error=f"选稿交接失败: {exc}")
     item = replace(
         item,
+        selected_receipt_sha256=outcome.selected_receipt_sha256,
         selected_candidate_id=candidate.id,
         code_path=candidate.code_path,
         preview_path=candidate.preview_path,
         render_record_path=candidate.render_record_path,
         baked_code_path=str(outcome.baked_code_path) if outcome.baked_code_path is not None else None,
     )
+    if review_guard is not None and candidate.preview_path is not None:
+        try:
+            review_guard(plan, Path(candidate.preview_path).read_bytes())
+        except (OSError, ValueError) as exc:
+            return replace(item, review_error=str(exc), review_status="blocked", review_calls=0)
     return item if criteria is None else _comparison_review(item, prepared, candidate, criteria, review_options, reference_measurements)
-
-
-def _planning_comparison_options(
-    package: PlanningPackage, options: GenerationOptions | None, probes: tuple[LocalProbeBinding, ...]
-) -> GenerationOptions:
-    if options is not None:
-        return options
-    if probes:
-        probe = probes[0]
-        return GenerationOptions(width=probe.width, height=probe.height, time=probe.time, max_attempts=probe.max_attempts, optimize_parameters=True)
-    fixed = package.source.constraints
-    return GenerationOptions(width=fixed.width, height=fixed.height, time=fixed.time, optimize_parameters=True)
 
 
 def _validate_prepared_comparison(
@@ -319,6 +321,38 @@ def _comparison_model_name(model: BaseChatModel) -> str:
     return identifier if isinstance(identifier, str) and identifier else model._llm_type
 
 
+def _comparison_handoffs(
+    directory: Path,
+    package: PlanningPackage,
+    plans: tuple[GenerationPlan, ...],
+    options: GenerationOptions,
+    criteria: BoundReviewCriteria | None,
+    *,
+    local: bool,
+) -> tuple[GenerationHandoff, ...]:
+    # 独立入口也从共同规划和调用参数确定两侧身份. 工作流调用额外核对原门禁的授权.
+    authority = options.handoffs[0] if options.handoffs else None
+    expected = tuple(
+        GenerationHandoff(
+            workflow_id=authority.workflow_id if authority else directory.name,
+            operation_id=authority.operation_id if authority else "comparison",
+            criteria_sha256=criteria.criteria_sha256 if criteria else None,
+            reference_sha256=package.source.observation_manifest.reference.sha256,
+            observation_sha256=package.source.observation_sha256,
+            planning_sha256=package.content_sha256,
+            sketch_id=plan.sketch_id,
+            alternative_index=plan.alternative,
+            frame=options.frame,
+            local=local,
+        )
+        for plan in plans
+    )
+    if options.handoffs and options.handoffs != expected:
+        msg = "双方案对照与调用方冻结的材料或选择不一致"
+        raise ValueError(msg)
+    return expected
+
+
 def run_planning_generation_comparison(
     planning_dir: Path,
     plans: Sequence[GenerationPlan],
@@ -329,6 +363,9 @@ def run_planning_generation_comparison(
     review_options: ReviewOptions | None = None,
     verified_snippets: Sequence[VerifiedSnippet] = (),
     model: BaseChatModel | None = None,
+    expected_planning_sha256: str | None = None,
+    composition_confirmations: tuple[CompositionConfirmation, ...] = (),
+    review_guard: Callable[[GenerationPlan, bytes], None] | None = None,
 ) -> PlanningGenerationComparison:
     """在同一固定参考、渲染约束下并行执行两套方案, 供人工对照.
 
@@ -344,6 +381,9 @@ def run_planning_generation_comparison(
         review_options: 同一评审预算, 报告保存到本次对照目录.
         verified_snippets: 与两套整图方案均兼容的共同已验证片段. 局部对照不接受片段.
         model: 可选的共同生成模型, 省略时分别构造等配置的客户端. 评审使用独立会话与默认模型配置.
+        composition_confirmations: 仅为缺少合成依赖的旧备选提供逐侧解释.
+        review_guard: 可选的逐侧 PNG 保护检查, 抛出 ValueError 或 OSError 时仅阻止该侧送评.
+        expected_planning_sha256: 可选的上游已确认规划内容身份, 在执行双方之前核对.
 
     Returns:
         同一执行条件下各自独立的两项结果和材料位置.
@@ -361,8 +401,10 @@ def run_planning_generation_comparison(
         msg = "并行对照需要两个不同的方案选择"
         raise ValueError(msg)
     criteria = _shared_criteria(probes, criteria)
-    package = read_planning_package(planning_dir)
-    options = _planning_comparison_options(package, options, probes)
+    package = read_planning_package(planning_dir, expected_planning_sha256=expected_planning_sha256)
+    confirmed_selections(package, tuple((item.sketch_id, item.alternative) for item in selected), composition_confirmations)
+    fixed = package.source.constraints
+    options = resolve_planning_options((fixed.width, fixed.height, fixed.time), options, probes[0] if probes else None)
     if criteria is not None and (coverage := criteria.request.coverage) is not None:
         window = coverage.rendered_window
         if (window.right - window.left, window.bottom - window.top) != (options.width, options.height):
@@ -370,13 +412,17 @@ def run_planning_generation_comparison(
             raise ValueError(msg)
     directory = create_run_directory(options.output_dir)
     try:
-        child_options = replace(options, output_dir=directory / "runs")
+        handoffs = _comparison_handoffs(directory, package, selected, options, criteria, local=bool(probes))
         prepared = tuple(
             _prepare_planning_generation(
                 planning_dir,
                 plan.sketch_id,
                 alternative_index=plan.alternative,
-                options=child_options,
+                composition_confirmation=next(
+                    (row for row in composition_confirmations if (row.sketch_id, row.alternative_index) == (plan.sketch_id, plan.alternative)), None
+                ),
+                options=replace(options, output_dir=directory / "runs", handoffs=(handoffs[index],)),
+                expected_planning_sha256=package.content_sha256,
                 verified_snippets=snippets,
                 local_probe=probes[index] if probes else None,
             )
@@ -391,7 +437,9 @@ def run_planning_generation_comparison(
     measurements = package.source.observation_manifest.reference_measurements
 
     def execute(side: int, budget: Context) -> PlanningComparisonItem:
-        return budget.run(_run_planning_plan, selected[side], prepared[side], models[side], criteria, selected_review, measurements)
+        return budget.run(
+            _run_planning_plan, selected[side], prepared[side], models[side], criteria, selected_review, measurements, handoffs[side], review_guard
+        )
 
     with ThreadPoolExecutor(max_workers=2, thread_name_prefix="shader-planning-comparison") as workers:
         first = workers.submit(execute, 0, copy_context())

@@ -80,7 +80,7 @@ class GenerationIntegrationTests(GenerationFixture):
         self.assertEqual(set(task_payloads(self.requests[0])[0]["generation_scheme"]["evidence"]["links"]), {"F1"})
 
     def test_real_render_failures_stop_with_preserved_code(self) -> None:
-        self.response = lambda _request: self.call("render_shader", {"glsl_code": "invalid_glsl"})
+        self.response = lambda _request: self.call("render_shader", {"glsl_code": f"invalid_glsl_{len(self.requests)}"})
         outcome = run_generation(self.state, "G1", asset_root=self.root, options=self.options)
         self.assertIsNone(outcome.selected_candidate)
         self.assertEqual(outcome.stop_reason, "attempt_limit")
@@ -88,6 +88,20 @@ class GenerationIntegrationTests(GenerationFixture):
         self.assertEqual(len(list(outcome.run_dir.glob("*.glsl"))), 2)
         self.assertEqual(list(outcome.run_dir.glob("*.png")), [])
         self.assertEqual(json.loads((outcome.run_dir / "run.json").read_text())["stop_reason"], "attempt_limit")
+
+    def test_repeated_webgl_compile_error_preserves_the_first_diagnostic(self) -> None:
+        code = "void mainImage(out vec4 color, in vec2 fragCoord) {\n vec2 uv = fragCoord - iResolution;\n color=vec4(uv,0.,1.);\n}"
+        self.response = lambda _request: self.call("render_shader", {"glsl_code": code})
+        outcome = run_generation(self.state, "G1", asset_root=self.root, options=self.options)
+        self.assertEqual(outcome.technical_stop_cause, "repeated_compile_error")
+        self.assertEqual((outcome.attempts, outcome.model_calls), (1, 3))
+        self.assertIsNone(outcome.selected_candidate)
+        files = list(outcome.run_dir.glob("*.glsl"))
+        self.assertEqual([path.read_text() for path in files], [code])
+        errors = [receipt for receipt in tool_results(self.requests[-1]) if receipt.get("reused_compile_failure")]
+        diagnostic = errors[-1]["compile_failure"]["diagnostics"][0]
+        self.assertEqual(diagnostic["line"], 2)
+        self.assertIn("fragCoord - iResolution", diagnostic["source"])
 
     def test_two_plans_deliver_independent_real_previews(self) -> None:
         report = generation_report(self.root)

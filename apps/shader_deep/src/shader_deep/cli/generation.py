@@ -9,8 +9,10 @@ from typing import TYPE_CHECKING
 
 from PIL import Image
 
-from shader_deep.agents.generation.options import GenerationOptions
-from shader_deep.api import read_planning_package, run_generation_from_planning, run_generation_from_report, run_shader
+from shader_deep.api import run_generation_from_report, run_shader
+from shader_deep.domain.generation_options import GenerationOptions
+from shader_deep.domain.scene_planning import CompositionConfirmation
+from shader_deep.workflows.generation_from_planning import _execute_planning_generation, _prepare_planning_generation
 
 if TYPE_CHECKING:
     from shader_deep.agents.generation.contracts import GenerationOutcome
@@ -19,6 +21,8 @@ PNG_POSITIONAL_COUNT = 2
 
 
 def _input_mode(parser: argparse.ArgumentParser, args: argparse.Namespace) -> argparse.Namespace:
+    if args.composition_confirmation is not None and (args.planning_report is None or args.alternative is None):
+        parser.error("--composition-confirmation requires --planning-report and --alternative")
     if args.planning_report is not None:
         if args.inputs or args.report is not None or args.sketch is None or args.background is not None:
             parser.error("planning mode requires --planning-report and --sketch; the request and background come from the fixed planning package")
@@ -52,6 +56,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--sketch", help="Explicit sketch ID in the report")
     parser.add_argument("--background", help="Required background behavior for report generation")
     parser.add_argument("--alternative", type=int, help="Optional zero-based local alternative index")
+    parser.add_argument("--composition-confirmation", type=Path, help="旧规划替换正文所需的层序与取样确认 JSON 文件")
     parser.add_argument("--width", type=int, help="Render width (PNG default: 512; report default: reference width)")
     parser.add_argument("--height", type=int, help="Render height (PNG default: 512; report default: reference height)")
     parser.add_argument("--time", type=float, help="Fixed iTime in seconds (PNG/report default: 0; planning default: captured value)")
@@ -67,9 +72,17 @@ def parse_args() -> argparse.Namespace:
 
 def _run(args: argparse.Namespace) -> GenerationOutcome:
     if args.planning_report is not None:
-        return run_generation_from_planning(
-            args.planning_report, sketch_id=args.sketch, alternative_index=args.alternative, options=_planning_options(args)
+        prepared = _prepare_planning_generation(
+            args.planning_report,
+            args.sketch,
+            alternative_index=args.alternative,
+            composition_confirmation=CompositionConfirmation.model_validate_json(args.composition_confirmation.read_bytes())
+            if args.composition_confirmation is not None
+            else None,
+            options=_planning_options(args),
+            frame_overrides=(args.width, args.height, args.time),
         )
+        return _execute_planning_generation(prepared)
     if args.report is not None:
         return run_generation_from_report(
             args.report,
@@ -104,11 +117,7 @@ def _run(args: argparse.Namespace) -> GenerationOutcome:
 
 
 def _planning_options(args: argparse.Namespace) -> GenerationOptions:
-    constraints = read_planning_package(args.planning_report).source.constraints
     return GenerationOptions(
-        width=constraints.width if args.width is None else args.width,
-        height=constraints.height if args.height is None else args.height,
-        time=constraints.time if args.time is None else args.time,
         max_attempts=args.max_attempts,
         output_dir=args.output_dir,
         visual_memory=args.visual_memory,

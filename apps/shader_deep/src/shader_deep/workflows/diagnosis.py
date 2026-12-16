@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 from collections import Counter
+from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Literal
 
@@ -11,12 +13,12 @@ from langchain.messages import AIMessage, HumanMessage, SystemMessage
 from pydantic import Field, ValidationError
 
 from shader_deep.domain.scene_observations import ObservationId  # noqa: TC001  # Pydantic 运行时解析观察 ID.
-from shader_deep.domain.scene_planning import effective_planning_sketch
-from shader_deep.domain.visual_review import ReviewModel, Text
+from shader_deep.domain.visual_review import PixelRegion, ReviewModel, Text
+from shader_deep.domain.visual_revision import RevisionTarget
 from shader_deep.infrastructure.llm.budget import budget_active
 from shader_deep.infrastructure.llm.client import build_model
 from shader_deep.infrastructure.llm.transport import invoke_with_transport_retry
-from shader_deep.infrastructure.storage.parameterized_candidate import read_candidate_parameters
+from shader_deep.infrastructure.storage.parameterized_candidate import parse_candidate_parameters
 from shader_deep.infrastructure.storage.planning_package import read_planning_package
 from shader_deep.infrastructure.storage.review_package import read_review_package
 from shader_deep.optimization import ProtectedRegion
@@ -28,9 +30,12 @@ if TYPE_CHECKING:
     from pydantic import JsonValue
 
     from shader_deep.domain.scene_observations import SceneObservations
+    from shader_deep.domain.scene_planning import EffectivePlanningSketch
+    from shader_deep.domain.shader_parameters import ParameterSpec
     from shader_deep.domain.tasks import CandidateRecord
     from shader_deep.domain.visual_review import FrozenReviewCheck
     from shader_deep.infrastructure.storage.parameterized_candidate import CandidateParameters
+    from shader_deep.infrastructure.storage.planning_package import PlanningPackage
     from shader_deep.infrastructure.storage.review_package import ReviewPackage
 
 RevisionRoute = Literal["observation_error", "planning_limit", "code_structure", "numeric_tuning", "evidence_gap"]
@@ -97,6 +102,70 @@ class RevisionProposal(DiagnosisSubmission):
     review_sha256: str
     protected_regions: tuple[ProtectedRegion, ...] = ()
     model_calls: int
+
+
+@dataclass(frozen=True, kw_only=True)
+class PreparedDiagnosis:
+    """已核对的诊断输入. 模型调用不再读取文件."""
+
+    review: ReviewPackage
+    plan: PlanningPackage
+    expected: dict[str, str]
+    protected: tuple[ProtectedRegion, ...]
+    selected: EffectivePlanningSketch | None = None
+    glsl: str = ""
+    parameters: CandidateParameters | None = None
+    adapt_missing_uniforms: bool = False
+
+
+def revision_index(
+    package: ReviewPackage, planning: PlanningPackage, selected: EffectivePlanningSketch, specs: tuple[ParameterSpec, ...]
+) -> tuple[RevisionTarget, ...]:
+    """按冻结检查键关联正式归属和生效方案, 诊断与执行读取同一份事实."""
+    choices = selected.choices
+    observations = planning.source.observations
+    owners = {feature: element.id for element in observations.elements for feature in element.feature_ids}
+    targets = []
+    for key, row in package.member_assessments.items():
+        source = row.check.source_ref
+        member = row.check.member_id or owners.get(source or "") or (source if source and source.startswith("E") else None)
+        refs = tuple(sorted(observations.target_refs((source,)) & choices.keys())) if source else ()
+        if source in owners and member != owners[source]:
+            msg = f"冻结成员与特征归属冲突: {key}"
+            raise ValueError(msg)
+        mechanisms = tuple(dict.fromkeys(method for ref in refs for method in choices[ref]))
+        names = tuple(spec.name for spec in specs if spec.target_ref and spec.target_ref in refs)
+        bound = bool(member and row.region)
+        targets.append(
+            RevisionTarget(
+                key=key,
+                check=row.check.check,
+                source_ref=source,
+                member_id=member,
+                approved_refs=refs,
+                mechanism_ids=mechanisms,
+                eligible_parameters=names,
+                regions=(row.region,) if row.region else (),
+                reliable=bound,
+                coverage="unknown"
+                if not bound
+                else "complete"
+                if row.region == PixelRegion(left=0, top=0, right=package.source.rendered_size[0], bottom=package.source.rendered_size[1])
+                else "partial",
+            )
+        )
+    return tuple(targets)
+
+
+def _diagnosis_index(material: PreparedDiagnosis, selected: EffectivePlanningSketch) -> dict[str, JsonValue]:
+    index = revision_index(material.review, material.plan, selected, material.parameters.specs if material.parameters else ())
+    rows = material.review.member_assessments
+    return {
+        issue_id: target.model_dump(mode="json")
+        for target in index
+        for issue_id in (*rows[target.key].issue_ids, *rows[target.key].unassessed_ids)
+        if issue_id in material.expected
+    }
 
 
 def _reported_items(review: ReviewPackage) -> dict[str, str]:
@@ -235,7 +304,7 @@ def _request(data: dict[str, object], model: BaseChatModel | None) -> DiagnosisI
         SystemMessage(
             content=(
                 "你负责跨制品诊断。逐条读评审问题、观察、方案、实际代码参数和历史, 并为每项提交带证据的靶点。"
-                "对 issues_to_diagnose 的每个键恰好提交一项, 逐字保留 issue_id。来源由程序从固定报告绑定。"
+                "对 issues_to_diagnose 的每个键恰好提交一项, 逐字保留 issue_id。核对 frozen_targets_by_issue 中的要求、成员、区域、方案和参数。"
                 "原因选 observation_error、planning_limit、code_structure、numeric_tuning 或 evidence_gap。"
                 "观察误差在 disputed_ids 填入应复核的实际 E/F/R ID。直接观察来源默认复核该 ID。"
                 "user_requirement 来源的观察误差须从当前观察中选出具体 ID。当前观察没有任何条目时可留空。"
@@ -277,53 +346,104 @@ def _parse_model_items(args: dict[str, object]) -> DiagnosisInput:
         raise ValueError(msg) from error
 
 
-def run_diagnosis(
-    review_dir: Path,
-    planning_dir: Path,
+def prepare_diagnosis(
+    review: ReviewPackage,
+    plan: PlanningPackage,
     *,
     sketch_id: str,
     candidate: CandidateRecord,
     alternative_index: int | None = None,
+    expected_code_sha256: str | None = None,
+    expected_parameters_sha256: str | None = None,
+    expected_time: float | None = None,
+) -> PreparedDiagnosis:
+    """将同一份正式评审、规划和候选字节固定在预算调用前."""
+    if review.report.criteria.request.protocol != "visual_review_v2":
+        msg = "跨制品诊断需要正式 V2 评审包"
+        raise ValueError(msg)
+    if candidate.preview_path is None:
+        msg = "评审双图与当前候选或上游参考不匹配"
+        raise ValueError(msg)
+    preview = Path(candidate.preview_path)
+    png = preview.read_bytes()
+    images = dict(review.source.contents)
+    if png != images["rendered.png"] or plan.source.reference_bytes != images["reference.png"]:
+        msg = "评审双图与当前候选或上游参考不匹配"
+        raise ValueError(msg)
+    reviewed_time = review.source.request.conditions.rendered_time
+    if expected_time is not None and reviewed_time is not None and expected_time != reviewed_time:
+        msg = "正式评审的时刻与候选渲染记录不一致"
+        raise ValueError(msg)
+    expected, protected = _reported_items(review), _protected_regions(review)
+    if not expected:
+        return PreparedDiagnosis(review=review, plan=plan, expected=expected, protected=protected)
+    code = Path(candidate.code_path)
+    glsl = code.read_bytes()
+    if expected_code_sha256 is not None and hashlib.sha256(glsl).hexdigest() != expected_code_sha256:
+        msg = "Workflow candidate GLSL has changed"
+        raise ValueError(msg)
+    params = None
+    if candidate.render_record_path is not None:
+        data = Path(candidate.render_record_path).read_bytes()
+        if expected_parameters_sha256 is not None and hashlib.sha256(data).hexdigest() != expected_parameters_sha256:
+            msg = "Workflow candidate parameter record has changed"
+            raise ValueError(msg)
+        params = parse_candidate_parameters(data, code=code, glsl=glsl, preview=preview, png=png, expected_time=expected_time)
+    return PreparedDiagnosis(
+        review=review,
+        plan=plan,
+        expected=expected,
+        protected=protected,
+        selected=plan.select(sketch_id, alternative_index=alternative_index),
+        glsl=glsl.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n"),
+        parameters=params,
+    )
+
+
+def _without_uniforms(submission: DiagnosisSubmission) -> DiagnosisSubmission:
+    """保留数值差异和原建议, 将不存在调参入口的请求改为可执行的结构建议."""
+    items = []
+    for item in submission.items:
+        adjusted = item
+        if item.route == "numeric_tuning":
+            proposed = ", ".join(item.parameter_names)
+            adjusted = item.model_copy(
+                update={
+                    "route": "code_structure",
+                    "target": f"{item.target}。原建议调节 {proposed}, 当前没有已声明的外置参数。请提取可调参数或修改对应结构。",
+                    "parameter_names": (),
+                }
+            )
+        items.append(adjusted)
+    return DiagnosisSubmission(items=tuple(items))
+
+
+def run_prepared_diagnosis(
+    material: PreparedDiagnosis,
+    *,
     optimization: Mapping[str, JsonValue] | None = None,
     history: Sequence[JsonValue] = (),
     model: BaseChatModel | None = None,
 ) -> RevisionProposal:
-    """用已落盘的评审、规划、候选和历史生成只读修订建议."""
-    review = read_review_package(review_dir)
-    if review.report.criteria.request.protocol != "visual_review_v2":
-        msg = "跨制品诊断需要正式 V2 评审包"
-        raise ValueError(msg)
-    plan = read_planning_package(planning_dir)
-    if (
-        candidate.preview_path is None
-        or Path(candidate.preview_path).read_bytes() != dict(review.source.contents)["rendered.png"]
-        or plan.source.reference_path.read_bytes() != dict(review.source.contents)["reference.png"]
-    ):
-        msg = "评审双图与当前候选或上游参考不匹配"
-        raise ValueError(msg)
-    expected, protected = _reported_items(review), _protected_regions(review)
-    if not expected:
-        return RevisionProposal(items=(), review_sha256=review.content_sha256, protected_regions=protected, model_calls=0)
-    code, preview = Path(candidate.code_path), Path(candidate.preview_path)
-    params = read_candidate_parameters(Path(candidate.render_record_path), code, preview) if candidate.render_record_path else None
+    """根据已核对的内存材料执行诊断."""
+    review, plan, params, selected = material.review, material.plan, material.parameters, material.selected
+    if selected is None:
+        return RevisionProposal(items=(), review_sha256=review.content_sha256, protected_regions=material.protected, model_calls=0)
+    report = plan.report
     draft = _request(
         {
             "review": review.report.model_dump(mode="json"),
-            "issues_to_diagnose": expected,
+            "issues_to_diagnose": material.expected,
+            "frozen_targets_by_issue": _diagnosis_index(material, selected),
+            "criteria_sha256": review.report.criteria.criteria_sha256,
             "reference_observations": plan.source.observations.model_dump(mode="json"),
             "reference_measurements": [item.model_dump(mode="json") for item in plan.source.observation_manifest.reference_measurements],
-            "planning": effective_planning_sketch(
-                plan.report,
-                plan.source.observations,
-                sketch_id,
-                alternative_index=alternative_index,
-                upstream_gaps=plan.source.observation_manifest.gaps,
-            ).model_dump(mode="json"),
-            "available_sketches_and_alternatives": [item.model_dump(mode="json") for item in plan.report.sketches],
-            "available_mechanisms": [item.model_dump(mode="json") for item in plan.report.mechanisms],
-            "extra_candidates": [item.model_dump(mode="json") for item in plan.report.extra_candidates],
+            "planning": selected.model_dump(mode="json"),
+            "available_sketches_and_alternatives": [item.model_dump(mode="json") for item in report.sketches],
+            "available_mechanisms": [item.model_dump(mode="json") for item in report.mechanisms],
+            "extra_candidates": [item.model_dump(mode="json") for item in report.extra_candidates],
             "implementation": {
-                "glsl": code.read_text(encoding="utf-8"),
+                "glsl": material.glsl,
                 "parameter_specs": [item.model_dump(mode="json") for item in params.specs] if params else (),
                 "uniforms": params.uniforms if params else {},
                 "optimization": optimization,
@@ -332,7 +452,32 @@ def run_diagnosis(
         },
         model,
     )
-    result = _context_routes(_bind_sources(draft, expected), review)
+    result = _context_routes(_bind_sources(draft, material.expected), review)
+    if material.adapt_missing_uniforms and not (params and params.specs):
+        result = _without_uniforms(result)
     bottleneck = optimization is not None and optimization.get("status") == "structure_bottleneck"
     _validate(result, params, plan.source.observations, bottleneck=bottleneck)
-    return RevisionProposal(items=result.items, review_sha256=review.content_sha256, protected_regions=protected, model_calls=1)
+    return RevisionProposal(items=result.items, review_sha256=review.content_sha256, protected_regions=material.protected, model_calls=1)
+
+
+def run_diagnosis(
+    review_dir: Path,
+    planning_dir: Path,
+    *,
+    sketch_id: str,
+    candidate: CandidateRecord,
+    alternative_index: int | None = None,
+    expected_planning_sha256: str | None = None,
+    optimization: Mapping[str, JsonValue] | None = None,
+    history: Sequence[JsonValue] = (),
+    model: BaseChatModel | None = None,
+) -> RevisionProposal:
+    """用已落盘的评审、规划、候选和历史生成只读修订建议."""
+    material = prepare_diagnosis(
+        read_review_package(review_dir),
+        read_planning_package(planning_dir, expected_planning_sha256=expected_planning_sha256),
+        sketch_id=sketch_id,
+        candidate=candidate,
+        alternative_index=alternative_index,
+    )
+    return run_prepared_diagnosis(material, optimization=optimization, history=history, model=model)

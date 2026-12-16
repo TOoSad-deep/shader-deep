@@ -13,9 +13,11 @@ from shader_deep.domain.visual_review import DIMENSION_IDS
 from shader_deep.infrastructure.llm.client import build_model
 from shader_deep.infrastructure.storage.planning_package import read_planning_package
 from shader_deep.workflows.optimization_workflow import GateADecision, GateBDecision, advance_workflow, read_workflow, start_workflow
+from shader_deep.workflows.optimization_workflow.observe import read_comparison
 from tests.unit_tests.domain.test_scene_observations import scene_submission
 from tests.unit_tests.fixtures._generation_fixture import GenerationFixture, tool_results
 from tests.unit_tests.fixtures._planning_fixture import planning_report
+from tests.unit_tests.fixtures.gate_decision import approved
 from tests.unit_tests.workflows.test_upstream_review_criteria import scene_task
 
 if TYPE_CHECKING:
@@ -76,53 +78,67 @@ class WorkflowRoundTripTests(GenerationFixture):
                 return self.call("DiagnosisSubmission", {"items": items})
             message = self.render_then_finish(request)
             if reviewed and message["tool_calls"][0]["function"]["name"] == "render_shader":
-                message = self.call("render_shader", {"glsl_code": "void mainImage(out vec4 c, in vec2 p) { c=vec4(0., 0., 0., 1.); }"})
+                message = self.call(
+                    "render_shader",
+                    {
+                        "glsl_code": "void mainImage(out vec4 c, in vec2 p) { c=vec4(0., 0., 0., 1.); }",
+                        "rewrite_reason": "重建全图输出路径, 检查完整替换后的回归与回滚",
+                    },
+                )
             return message
 
         self.response = fixture
         state = start_workflow(package.source.reference_path, "本地固定图对照", output_dir=self.root / "workflows", max_output_tokens=1000)
         self.assertEqual(state.phase, "gate_a", state.reason)
         root = Path(state.directory)
-        first = advance_workflow(root, GateADecision(action="generate_scene", sketch_id="S1"))
+        first = advance_workflow(root, approved(state, GateADecision(action="generate_scene", sketch_id="S1")))
         self.assertIsNotNone(first.current_candidate, first.reason)
         self.assertEqual(first.current_candidate.verdict, "no_major_issue_observed", first.reason)
-        revised = advance_workflow(root, GateBDecision(action="reroute", route="code_structure", reason="再生成一轮并核对回滚"))
+        revised = advance_workflow(root, approved(first, GateBDecision(action="reroute", route="code_structure", reason="再生成一轮并核对回滚")))
         self.assertIsNotNone(revised.current_candidate, revised.reason)
         self.assertNotEqual(revised.current_candidate.id, first.current_candidate.id)
         self.assertNotEqual(revised.current_candidate.preview_sha256, first.current_candidate.preview_sha256)
+        self.assertEqual((revised.revision_baseline_id, revised.revision_status), (first.current_candidate.id, "reviewed"))
+        self._assert_observed(first, revised)
         self.assertTrue(revised.current_candidate.major_issues, revised.reason)
         self.assertTrue(revised.current_candidate.regressions)
         card = json.loads((root / revised.current_candidate.diagnosis_path).read_bytes())
         self.assertEqual(card["items"][0]["route"], "code_structure")
-        restored = advance_workflow(root, GateBDecision(action="rollback", candidate_id=first.current_candidate.id))
+        restored = advance_workflow(root, approved(revised, GateBDecision(action="rollback", candidate_id=first.current_candidate.id)))
         self.assertEqual(restored.current_candidate.id, first.current_candidate.id)
-        approved = advance_workflow(root, GateBDecision(action="accept"))
-        self.assertEqual(approved, read_workflow(root))
-        self.assertEqual(approved.phase, "completed", approved.reason)
-        self.assertEqual((root / approved.delivery_path / "preview.png").read_bytes(), (root / first.current_candidate.preview_path).read_bytes())
-        self.assertEqual(approved.reported_output_tokens, len(self.requests))
-        self.assertEqual(approved.request_attempts, len(self.requests))
-        self.assertEqual(approved.remaining_output_tokens, 1000 - len(self.requests))
+        delivered = advance_workflow(root, approved(restored, GateBDecision(action="accept")))
+        self.assertEqual(delivered, read_workflow(root))
+        self.assertEqual(delivered.phase, "completed", delivered.reason)
+        self.assertEqual((root / delivered.delivery_path / "preview.png").read_bytes(), (root / first.current_candidate.preview_path).read_bytes())
+        self.assertEqual(delivered.reported_output_tokens, len(self.requests))
+        self.assertEqual(delivered.request_attempts, len(self.requests))
+        self.assertEqual(delivered.remaining_output_tokens, 1000 - len(self.requests))
         trace = [json.loads(line) for line in (root / "workflow-trace.jsonl").read_text().splitlines()]
         self.assertEqual([row["action"] for row in trace if row["event"] == "gate_submitted"], ["generate_scene", "reroute", "rollback", "accept"])
 
-    def test_diagnosis_tunes_unbound_uniform_and_protects_the_matched_pixels(self) -> None:
+    def _assert_observed(self, first: WorkflowState, revised: WorkflowState) -> None:
+        self.assertIsNone(revised.current_candidate.visual_decision)
+        self.assertEqual(read_comparison(revised, first.current_candidate, revised.current_candidate)["effect"], "unverified_target")
+
+    def test_diagnosis_tunes_bound_uniform_and_protects_the_matched_pixels(self) -> None:
         self._numeric_revision("automatic")
 
     def test_manual_numeric_tuning_can_override_code_structure_diagnosis(self) -> None:
         self._numeric_revision("manual")
 
-    def test_unboxed_match_regression_ends_automatic_tuning_at_gate_b(self) -> None:
+    def test_unbound_uniform_stops_before_automatic_search(self) -> None:
+        self._numeric_revision("unbound")
+
+    def test_unboxed_match_stops_before_automatic_search(self) -> None:
+        self._numeric_revision("unboxed")
+
+    def test_new_regression_ends_automatic_tuning_at_gate_b(self) -> None:
         self._numeric_revision("regression")
 
     def _numeric_revision(self, scenario: str) -> None:
         package = read_planning_package(planning_report(self.root / "material"))
         drafts = self._drafts(package.report.model_dump(mode="json"))
-        checks = [
-            {"check": "左侧红色分量", "source_ref": "F8", "region": {"left": 0, "top": 0, "right": 16, "bottom": 24}, "tolerance": None},
-            {"check": "整图主色", "source_ref": "F15", "region": {"left": 0, "top": 0, "right": 32, "bottom": 24}, "tolerance": None},
-            {"check": "全局外观要求", "source_ref": "user_requirement", "region": None, "tolerance": None},
-        ]
+        checks, parameter = self._numeric_inputs(scenario)
         glsl = """
         uniform float uRed;
         void mainImage(out vec4 color, in vec2 p) {
@@ -134,7 +150,7 @@ class WorkflowRoundTripTests(GenerationFixture):
 
         def diagnose(request: dict) -> dict:
             data = json.loads(request["messages"][-1]["content"])
-            self.assertIsNone(data["implementation"]["parameter_specs"][0]["target_ref"])
+            self.assertEqual(data["implementation"]["parameter_specs"][0]["target_ref"], parameter.get("target_ref"))
             self.assertTrue(any(row["id"] == "M3" and row["method"] for row in data["available_mechanisms"]))
             diagnoses.append(data)
             return self.call(
@@ -168,14 +184,21 @@ class WorkflowRoundTripTests(GenerationFixture):
                 return self.render_then_finish(request)
             return self.call(
                 "render_shader",
-                {"glsl_code": glsl, "parameter_specs": [{"name": "uRed", "type": "float", "default": 0.2, "min": 0.0, "max": 1.0}]},
+                {"glsl_code": glsl, "parameter_specs": [parameter]},
             )
 
         self.response = fixture
         result = self._advance_numeric_revision(package.source.reference_path, scenario)
         self.assertEqual(result.phase, "gate_b", result.reason)
-        self.assertEqual(len(reviews), 2)
-        self.assertEqual(len(diagnoses), 1)
+        self.assertEqual(len(diagnoses), 1, result.reason)
+        if scenario in {"unbound", "unboxed"}:
+            self.assertEqual(len(reviews), 1)
+            self.assertEqual(len(result.candidates), 1)
+            self.assertFalse(result.attempts)
+            self.assertFalse((Path(result.directory) / "revisions").exists())
+            self.assertIn("target_ref" if scenario == "unbound" else "全局外观要求", result.reason or "")
+            return
+        self.assertEqual(len(reviews), 2, result.reason)
         self._assert_numeric_revision(result, scenario)
 
     def _numeric_review(self, request: dict, reviews: list[dict], scenario: str) -> dict:
@@ -213,11 +236,13 @@ class WorkflowRoundTripTests(GenerationFixture):
             patch("shader_deep.agents.generation.agent.build_model", side_effect=AssertionError("generation must use the injected model")),
             patch("shader_deep.workflows.review.entry.build_model", side_effect=AssertionError("review must use the injected model")),
         ):
-            result = advance_workflow(root, GateADecision(action="generate_scene", sketch_id="S1", alternative_index=0), model=model)
+            result = advance_workflow(
+                root, approved(started, GateADecision(action="generate_scene", sketch_id="S1", alternative_index=0)), model=model
+            )
             if scenario == "manual":
                 self.assertFalse(result.attempts)
                 choice = GateBDecision(action="reroute", route="numeric_tuning", reason="校正左侧红色分量", parameter_names=("uRed",))
-                result = advance_workflow(root, choice, model=model)
+                result = advance_workflow(root, approved(result, choice), model=model)
         return result
 
     def _assert_numeric_revision(self, result: WorkflowState, scenario: str) -> None:
@@ -237,7 +262,21 @@ class WorkflowRoundTripTests(GenerationFixture):
         self.assertEqual(result.optimization["status"], "improved")
         self.assertEqual(result.attempts[-1].automatic, scenario != "manual")
         if scenario != "manual":
-            self.assertEqual(result.optimization["unprotected_matched_checks"], ["全局外观要求"])
+            self.assertFalse(result.optimization.get("unprotected_matched_checks"))
         with Image.open(root / before.preview_path) as baseline, Image.open(root / after.preview_path) as tuned:
             self.assertEqual(baseline.crop((16, 0, 32, 24)).tobytes(), tuned.crop((16, 0, 32, 24)).tobytes())
             self.assertAlmostEqual(tuned.getpixel((8, 8))[0], 160, delta=2)
+
+    @staticmethod
+    def _numeric_inputs(scenario: str) -> tuple[list[dict], dict]:
+        checks = [
+            {"check": "左侧红色分量", "source_ref": "F8", "region": {"left": 0, "top": 0, "right": 16, "bottom": 24}, "tolerance": None},
+            {"check": "整图主色", "source_ref": "F15", "region": {"left": 0, "top": 0, "right": 32, "bottom": 24}, "tolerance": None},
+            {"check": "全局外观要求", "source_ref": "user_requirement", "region": None, "tolerance": None},
+        ]
+        if scenario != "unboxed":
+            checks[-1]["region"] = {"left": 0, "top": 0, "right": 32, "bottom": 24}
+        parameter = {"name": "uRed", "type": "float", "default": 0.2, "min": 0.0, "max": 1.0}
+        if scenario != "unbound":
+            parameter["target_ref"] = "F8"
+        return checks, parameter

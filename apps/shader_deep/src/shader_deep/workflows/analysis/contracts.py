@@ -20,6 +20,7 @@ class AnalysisRevision:
 
     observation_dir: Path
     request: ObservationRevisionRequest
+    observation_sha256: str | None = None
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -32,3 +33,4 @@ class SceneAnalysisResult:
     error: str | None = None
     task_state: dict[str, JsonValue] | None = None
     reference_measurements: tuple[ReferenceMeasurement, ...] = ()
+    observation_sha256: str | None = None

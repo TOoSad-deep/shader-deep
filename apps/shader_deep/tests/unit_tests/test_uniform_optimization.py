@@ -75,7 +75,17 @@ class _SyntheticRenderer:
         image.paste((brightness, brightness, brightness, 255), (0, 0, 8, 4))
         return image
 
-    def read_regions(self, uniforms: Mapping[str, UniformValue], regions: Sequence[RegionBox]) -> tuple[bytes, ...]:
+    def read_regions(
+        self,
+        uniforms: Mapping[str, UniformValue],
+        regions: Sequence[RegionBox],
+        *,
+        output_sizes: Sequence[tuple[int, int] | None] | None = None,
+        composite_scaled: bool = False,
+    ) -> tuple[bytes, ...]:
+        if output_sizes or composite_scaled:
+            msg = "小图搜索替身只提供原帧像素"
+            raise ValueError(msg)
         self.reads.append(dict(uniforms))
         with self.image(uniforms) as image:
             pixels = []

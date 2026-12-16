@@ -1,0 +1,504 @@
+{
+  "clouds_duplicate": {
+    "version": "visual_revision_v1",
+    "modifiable": true,
+    "finishable": false,
+    "pending_targets": [],
+    "target_effects": {},
+    "effect": "no_visual_effect",
+    "reason": null,
+    "source_changed": true,
+    "intent": "visual_change",
+    "structure_verified": false,
+    "digests": {
+      "candidate": "7276508c9c11818c051e29adbf424b5b93f24866d9308b39f73838f7aee1358e",
+      "reference": "3ad8dfcdbc20cfe84aa2830c2b7eae92607a8a7380292b7466cc2622852ea3ba",
+      "parent": "7276508c9c11818c051e29adbf424b5b93f24866d9308b39f73838f7aee1358e",
+      "baseline": "7276508c9c11818c051e29adbf424b5b93f24866d9308b39f73838f7aee1358e"
+    },
+    "direct": {
+      "changed_pixels": 0,
+      "bbox": null,
+      "max_difference": 0.0,
+      "raw_changed_pixels": 0,
+      "black_changed_pixels": 0,
+      "white_changed_pixels": 0,
+      "target_changed_pixels": {},
+      "outside_target_changed_pixels": null,
+      "outside_impact_changed_pixels": null,
+      "soft_changed_pixels": []
+    },
+    "cumulative": {
+      "changed_pixels": 0,
+      "bbox": null,
+      "max_difference": 0.0,
+      "raw_changed_pixels": 0,
+      "black_changed_pixels": 0,
+      "white_changed_pixels": 0,
+      "target_changed_pixels": {},
+      "outside_target_changed_pixels": null,
+      "outside_impact_changed_pixels": null,
+      "soft_changed_pixels": []
+    },
+    "candidate_error": {
+      "white_rgb_mae": 10.803372448979593,
+      "alpha_mae": 0.0,
+      "targets": {}
+    },
+    "parent_error": {
+      "white_rgb_mae": 10.803372448979593,
+      "alpha_mae": 0.0,
+      "targets": {}
+    },
+    "baseline_error": {
+      "white_rgb_mae": 10.803372448979593,
+      "alpha_mae": 0.0,
+      "targets": {}
+    },
+    "locks": []
+  },
+  "clouds_first": {
+    "version": "visual_revision_v1",
+    "modifiable": true,
+    "finishable": true,
+    "pending_targets": [],
+    "target_effects": {
+      "behind": {
+        "change": "changed",
+        "visual": "pending_review"
+      }
+    },
+    "effect": "target_changed",
+    "reason": null,
+    "source_changed": true,
+    "intent": "visual_change",
+    "structure_verified": false,
+    "digests": {
+      "candidate": "07935c215089f6396fa53c2518bf6348f79c1f803f57f35d686610df4acc6ef3",
+      "reference": "3ad8dfcdbc20cfe84aa2830c2b7eae92607a8a7380292b7466cc2622852ea3ba",
+      "parent": "9d75a530a5e89e38ac62c80fb6c10fbaf74cd4cdf2682627fea45e60ff84b422",
+      "baseline": "9d75a530a5e89e38ac62c80fb6c10fbaf74cd4cdf2682627fea45e60ff84b422"
+    },
+    "direct": {
+      "changed_pixels": 14051,
+      "bbox": [
+        36,
+        154,
+        985,
+        686
+      ],
+      "max_difference": 141.0,
+      "raw_changed_pixels": 14051,
+      "black_changed_pixels": 14051,
+      "white_changed_pixels": 14051,
+      "target_changed_pixels": {
+        "behind": 5190
+      },
+      "outside_target_changed_pixels": 8861,
+      "outside_impact_changed_pixels": null,
+      "soft_changed_pixels": []
+    },
+    "cumulative": {
+      "changed_pixels": 14051,
+      "bbox": [
+        36,
+        154,
+        985,
+        686
+      ],
+      "max_difference": 141.0,
+      "raw_changed_pixels": 14051,
+      "black_changed_pixels": 14051,
+      "white_changed_pixels": 14051,
+      "target_changed_pixels": {
+        "behind": 5190
+      },
+      "outside_target_changed_pixels": 8861,
+      "outside_impact_changed_pixels": null,
+      "soft_changed_pixels": []
+    },
+    "candidate_error": {
+      "white_rgb_mae": 10.58041581632653,
+      "alpha_mae": 0.0,
+      "targets": {
+        "behind": {
+          "white_rgb_mae": 24.505884223918574,
+          "alpha_mae": 0.0
+        }
+      }
+    },
+    "parent_error": {
+      "white_rgb_mae": 10.47780612244898,
+      "alpha_mae": 0.0,
+      "targets": {
+        "behind": {
+          "white_rgb_mae": 17.516839836019226,
+          "alpha_mae": 0.0
+        }
+      }
+    },
+    "baseline_error": {
+      "white_rgb_mae": 10.47780612244898,
+      "alpha_mae": 0.0,
+      "targets": {
+        "behind": {
+          "white_rgb_mae": 17.516839836019226,
+          "alpha_mae": 0.0
+        }
+      }
+    },
+    "locks": []
+  },
+  "clouds_last": {
+    "version": "visual_revision_v1",
+    "modifiable": true,
+    "finishable": true,
+    "pending_targets": [],
+    "target_effects": {
+      "behind": {
+        "change": "changed",
+        "visual": "pending_review"
+      }
+    },
+    "effect": "target_changed",
+    "reason": null,
+    "source_changed": true,
+    "intent": "visual_change",
+    "structure_verified": false,
+    "digests": {
+      "candidate": "bf3c90ea32e8c5e3c929aa12de5019041201e9d994d002553284e7b5d1af1f48",
+      "reference": "3ad8dfcdbc20cfe84aa2830c2b7eae92607a8a7380292b7466cc2622852ea3ba",
+      "parent": "c00c0e04815ef0a415be799212ecb92576b4815309503617da1c7af987ca3dc6",
+      "baseline": "9d75a530a5e89e38ac62c80fb6c10fbaf74cd4cdf2682627fea45e60ff84b422"
+    },
+    "direct": {
+      "changed_pixels": 3719,
+      "bbox": [
+        545,
+        280,
+        670,
+        418
+      ],
+      "max_difference": 115.0,
+      "raw_changed_pixels": 3719,
+      "black_changed_pixels": 3719,
+      "white_changed_pixels": 3719,
+      "target_changed_pixels": {
+        "behind": 3081
+      },
+      "outside_target_changed_pixels": 638,
+      "outside_impact_changed_pixels": null,
+      "soft_changed_pixels": []
+    },
+    "cumulative": {
+      "changed_pixels": 24147,
+      "bbox": [
+        36,
+        154,
+        985,
+        700
+      ],
+      "max_difference": 187.0,
+      "raw_changed_pixels": 24147,
+      "black_changed_pixels": 24147,
+      "white_changed_pixels": 24147,
+      "target_changed_pixels": {
+        "behind": 5422
+      },
+      "outside_target_changed_pixels": 18725,
+      "outside_impact_changed_pixels": null,
+      "soft_changed_pixels": []
+    },
+    "candidate_error": {
+      "white_rgb_mae": 10.373914965986394,
+      "alpha_mae": 0.0,
+      "targets": {
+        "behind": {
+          "white_rgb_mae": 22.970190132880973,
+          "alpha_mae": 0.0
+        }
+      }
+    },
+    "parent_error": {
+      "white_rgb_mae": 10.425587585034014,
+      "alpha_mae": 0.0,
+      "targets": {
+        "behind": {
+          "white_rgb_mae": 23.59967839977382,
+          "alpha_mae": 0.0
+        }
+      }
+    },
+    "baseline_error": {
+      "white_rgb_mae": 10.47780612244898,
+      "alpha_mae": 0.0,
+      "targets": {
+        "behind": {
+          "white_rgb_mae": 17.516839836019226,
+          "alpha_mae": 0.0
+        }
+      }
+    },
+    "locks": []
+  },
+  "spheres_members": {
+    "version": "visual_revision_v1",
+    "modifiable": true,
+    "finishable": true,
+    "pending_targets": [
+      "E5"
+    ],
+    "target_effects": {
+      "E2": {
+        "change": "changed",
+        "visual": "pending_review"
+      },
+      "E3": {
+        "change": "changed",
+        "visual": "pending_review"
+      },
+      "E4": {
+        "change": "changed",
+        "visual": "pending_review"
+      },
+      "E5": {
+        "change": "unchanged",
+        "visual": "pending_review"
+      },
+      "R1": {
+        "change": "changed",
+        "visual": "pending_review"
+      }
+    },
+    "effect": "partial_change",
+    "reason": null,
+    "source_changed": true,
+    "intent": "visual_change",
+    "structure_verified": false,
+    "digests": {
+      "candidate": "0282a02ff3c350ed193aabe4fe97efc2fe511d3af2cd6652b8af51ef4e160c6c",
+      "reference": "13913e78a0908e004db68eec72ebc77703a3a02bb59637c10c69ca93c5082a4d",
+      "parent": "a8d24431f1947631f144ea3cc8170a45bb5b783409e49019220d7af212e517f9",
+      "baseline": "a8d24431f1947631f144ea3cc8170a45bb5b783409e49019220d7af212e517f9"
+    },
+    "direct": {
+      "changed_pixels": 45581,
+      "bbox": [
+        24,
+        19,
+        561,
+        174
+      ],
+      "max_difference": 231.0,
+      "raw_changed_pixels": 45581,
+      "black_changed_pixels": 45581,
+      "white_changed_pixels": 45581,
+      "target_changed_pixels": {
+        "E2": 17309,
+        "E3": 11178,
+        "E4": 15843,
+        "E5": 0,
+        "R1": 45581
+      },
+      "outside_target_changed_pixels": 0,
+      "outside_impact_changed_pixels": null,
+      "soft_changed_pixels": []
+    },
+    "cumulative": {
+      "changed_pixels": 45581,
+      "bbox": [
+        24,
+        19,
+        561,
+        174
+      ],
+      "max_difference": 231.0,
+      "raw_changed_pixels": 45581,
+      "black_changed_pixels": 45581,
+      "white_changed_pixels": 45581,
+      "target_changed_pixels": {
+        "E2": 17309,
+        "E3": 11178,
+        "E4": 15843,
+        "E5": 0,
+        "R1": 45581
+      },
+      "outside_target_changed_pixels": 0,
+      "outside_impact_changed_pixels": null,
+      "soft_changed_pixels": []
+    },
+    "candidate_error": {
+      "white_rgb_mae": 64.36078260754921,
+      "alpha_mae": 0.0,
+      "targets": {
+        "E2": {
+          "white_rgb_mae": 61.50951612903226,
+          "alpha_mae": 0.0
+        },
+        "E3": {
+          "white_rgb_mae": 59.564632352941175,
+          "alpha_mae": 0.0
+        },
+        "E4": {
+          "white_rgb_mae": 60.91569852941177,
+          "alpha_mae": 0.0
+        },
+        "E5": {
+          "white_rgb_mae": 60.47450505050505,
+          "alpha_mae": 0.0
+        },
+        "R1": {
+          "white_rgb_mae": 61.44526901669759,
+          "alpha_mae": 0.0
+        }
+      }
+    },
+    "parent_error": {
+      "white_rgb_mae": 65.69141979459188,
+      "alpha_mae": 0.0,
+      "targets": {
+        "E2": {
+          "white_rgb_mae": 62.42958333333333,
+          "alpha_mae": 0.0
+        },
+        "E3": {
+          "white_rgb_mae": 65.82783088235294,
+          "alpha_mae": 0.0
+        },
+        "E4": {
+          "white_rgb_mae": 61.213284313725495,
+          "alpha_mae": 0.0
+        },
+        "E5": {
+          "white_rgb_mae": 60.47450505050505,
+          "alpha_mae": 0.0
+        },
+        "R1": {
+          "white_rgb_mae": 63.109709338280766,
+          "alpha_mae": 0.0
+        }
+      }
+    },
+    "baseline_error": {
+      "white_rgb_mae": 65.69141979459188,
+      "alpha_mae": 0.0,
+      "targets": {
+        "E2": {
+          "white_rgb_mae": 62.42958333333333,
+          "alpha_mae": 0.0
+        },
+        "E3": {
+          "white_rgb_mae": 65.82783088235294,
+          "alpha_mae": 0.0
+        },
+        "E4": {
+          "white_rgb_mae": 61.213284313725495,
+          "alpha_mae": 0.0
+        },
+        "E5": {
+          "white_rgb_mae": 60.47450505050505,
+          "alpha_mae": 0.0
+        },
+        "R1": {
+          "white_rgb_mae": 63.109709338280766,
+          "alpha_mae": 0.0
+        }
+      }
+    },
+    "locks": []
+  },
+  "spheres_blue_only": {
+    "version": "visual_revision_v1",
+    "modifiable": true,
+    "finishable": false,
+    "pending_targets": [
+      "E5"
+    ],
+    "target_effects": {
+      "E5": {
+        "change": "unchanged",
+        "visual": "pending_review"
+      }
+    },
+    "effect": "no_target_effect",
+    "reason": null,
+    "source_changed": true,
+    "intent": "visual_change",
+    "structure_verified": false,
+    "digests": {
+      "candidate": "0282a02ff3c350ed193aabe4fe97efc2fe511d3af2cd6652b8af51ef4e160c6c",
+      "reference": "13913e78a0908e004db68eec72ebc77703a3a02bb59637c10c69ca93c5082a4d",
+      "parent": "a8d24431f1947631f144ea3cc8170a45bb5b783409e49019220d7af212e517f9",
+      "baseline": "a8d24431f1947631f144ea3cc8170a45bb5b783409e49019220d7af212e517f9"
+    },
+    "direct": {
+      "changed_pixels": 45581,
+      "bbox": [
+        24,
+        19,
+        561,
+        174
+      ],
+      "max_difference": 231.0,
+      "raw_changed_pixels": 45581,
+      "black_changed_pixels": 45581,
+      "white_changed_pixels": 45581,
+      "target_changed_pixels": {
+        "E5": 0
+      },
+      "outside_target_changed_pixels": 45581,
+      "outside_impact_changed_pixels": null,
+      "soft_changed_pixels": []
+    },
+    "cumulative": {
+      "changed_pixels": 45581,
+      "bbox": [
+        24,
+        19,
+        561,
+        174
+      ],
+      "max_difference": 231.0,
+      "raw_changed_pixels": 45581,
+      "black_changed_pixels": 45581,
+      "white_changed_pixels": 45581,
+      "target_changed_pixels": {
+        "E5": 0
+      },
+      "outside_target_changed_pixels": 45581,
+      "outside_impact_changed_pixels": null,
+      "soft_changed_pixels": []
+    },
+    "candidate_error": {
+      "white_rgb_mae": 64.36078260754921,
+      "alpha_mae": 0.0,
+      "targets": {
+        "E5": {
+          "white_rgb_mae": 60.47450505050505,
+          "alpha_mae": 0.0
+        }
+      }
+    },
+    "parent_error": {
+      "white_rgb_mae": 65.69141979459188,
+      "alpha_mae": 0.0,
+      "targets": {
+        "E5": {
+          "white_rgb_mae": 60.47450505050505,
+          "alpha_mae": 0.0
+        }
+      }
+    },
+    "baseline_error": {
+      "white_rgb_mae": 65.69141979459188,
+      "alpha_mae": 0.0,
+      "targets": {
+        "E5": {
+          "white_rgb_mae": 60.47450505050505,
+          "alpha_mae": 0.0
+        }
+      }
+    },
+    "locks": []
+  }
+}

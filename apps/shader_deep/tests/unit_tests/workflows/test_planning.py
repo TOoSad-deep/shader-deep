@@ -17,13 +17,13 @@ from shader_deep.cli.planning import main
 from shader_deep.domain.scene_observations import REFERENCE_MEASUREMENT_LIMIT, ObservationIssue, SceneObservations
 from shader_deep.domain.scene_planning import ObservationRevisionRequest
 from shader_deep.domain.visual_review import PixelRegion
-from shader_deep.infrastructure.storage.observation_package import read_observation_package, write_observation_package
+from shader_deep.infrastructure.storage.observation_package import read_observation_package, read_observation_snapshot, write_observation_package
 from shader_deep.infrastructure.storage.planning_package import read_planning_package
 from shader_deep.workflows.analysis.contracts import AnalysisRevision
 from shader_deep.workflows.analysis.entry import run_analysis
 from shader_deep.workflows.options import AnalysisOptions
 from shader_deep.workflows.planning import PlanningOptions, run_planning
-from shader_deep.workflows.planning.cascade import observation_impact
+from shader_deep.workflows.planning.cascade import PlanningRevision, observation_impact
 from shader_deep.workflows.planning.configuration import apply_planning_overrides, load_planning_options
 from tests.unit_tests.agents.test_native_analysis import NativeRoutingModel, call as observation_call, context
 from tests.unit_tests.agents.test_native_planning import PlanningModel, call, fixed_context, observation_package, planning
@@ -57,6 +57,8 @@ class PlanningWorkflowTests(unittest.TestCase):
         self.assertIsNone(outcome.execution["reasoning_effort"])
         result = json.loads((outcome.run_dir / "result.json").read_text())
         self.assertEqual(result["report_path"], "report")
+        self.assertEqual(outcome.report_sha256, package.content_sha256)
+        self.assertEqual(result["report_sha256"], package.content_sha256)
         self.assertEqual(result["execution"]["accepted_revision"], result["execution"]["seen_revision"])
 
     def test_partial_planning_keeps_upstream_element_gap(self) -> None:
@@ -78,7 +80,7 @@ class PlanningWorkflowTests(unittest.TestCase):
         self.assertTrue(all(fixed_context(messages)["generation_constraints"]["time"] == render.time for messages in model.requests))
 
     def test_publish_failure_returns_failed_with_frozen_submission(self) -> None:
-        with patch("shader_deep.workflows.planning.entry.write_planning_package", side_effect=OSError("disk full")):
+        with patch("shader_deep.workflows.planning.entry.publish_planning_package", side_effect=OSError("disk full")):
             outcome = self.run_case()
         self.assertEqual(outcome.status, "failed")
         self.assertIsNone(outcome.report_dir)
@@ -121,8 +123,49 @@ class PlanningWorkflowTests(unittest.TestCase):
         previous = context(observer.requests[0])["observation_revision"]
         self.assertEqual(previous["previous_observations"]["relations"][0]["id"], "R1")
         self.assertEqual(previous["request"], revision)
+        self.assertEqual(previous["previous_observation_sha256"], read_observation_snapshot(source).content_sha256)
         self.assertEqual((source / "manifest.json").read_bytes(), old_manifest)
         self.assertEqual(read_observation_package(outcome.report_dir)[1].relations[0].id, "R2")
+
+    def test_stale_observation_version_cannot_drive_directed_planning_revision(self) -> None:
+        outcome = self.run_case()
+        published = read_planning_package(outcome.report_dir)
+        source = self.directory / "observation"
+        path = source / "manifest.json"
+        manifest = json.loads(path.read_bytes())
+        manifest["context_notes"] = ["更新过的整图说明"]
+        path.write_text(json.dumps(manifest), encoding="utf-8")
+        revision = PlanningRevision(published.report, ("R1",), observation_sha256=published.source.observation_sha256)
+        with patch("shader_deep.workflows.planning.entry.build_model") as model, self.assertRaisesRegex(ValueError, "观察版本已改变"):
+            run_planning(source, "规划全图", options=PlanningOptions(output_dir=self.directory / "runs"), revision=revision)
+        model.assert_not_called()
+
+    def test_cli_partial_override_and_observations_share_one_reference_read(self) -> None:
+        source = observation_package(self.directory / "observation")
+        reference = source / "reference.png"
+        expected = read_observation_snapshot(source).reference_bytes
+        read = Path.read_bytes
+
+        def read_then_remove(path: Path) -> bytes:
+            data = read(path)
+            if path == reference:
+                path.unlink()
+            return data
+
+        stdout, stderr = io.StringIO(), io.StringIO()
+        args = ["shader-deep-plan", str(source), "规划全图", "--output-dir", str(self.directory / "runs"), "--width", "72", "--time", "1.5"]
+        with (
+            patch("sys.argv", args),
+            patch.object(Path, "read_bytes", read_then_remove),
+            patch("shader_deep.workflows.planning.entry.build_model", return_value=PlanningModel()),
+            redirect_stdout(stdout),
+            redirect_stderr(stderr),
+        ):
+            self.assertEqual(main(), 0, stderr.getvalue())
+        package = read_planning_package(Path(json.loads(stdout.getvalue())["report_dir"]))
+        self.assertEqual(package.source.reference_bytes, expected)
+        self.assertEqual(package.source.constraints.height, package.source.reference_dimensions[1])
+        self.assertEqual((package.source.constraints.width, package.source.constraints.time), (72, 1.5))
 
     def test_risk_probe_is_round_tripped_by_normal_planning_entry(self) -> None:
         body = planning()

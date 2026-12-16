@@ -17,7 +17,7 @@ from pydantic import JsonValue  # noqa: TC002  # Pydantic 在运行时解析凭�
 
 from shader_deep.domain.review_items import CheckAnswer  # noqa: TC001  # Pydantic 在运行时解析接受快照的答案.
 from shader_deep.domain.visual_review import Digest, ReviewModel, ReviewSubmission
-from shader_deep.infrastructure.storage.planning_inputs import parse_json
+from shader_deep.infrastructure.storage.package_bytes import parse_json
 from shader_deep.infrastructure.storage.review_package import (
     MAX_TEXT_BYTES,
     _asset,

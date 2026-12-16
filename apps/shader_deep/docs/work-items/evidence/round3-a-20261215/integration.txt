@@ -1,0 +1,11 @@
+# 先用现有最小渲染测试检查浏览器, 失败即停止, 避免整组测试反复启动失败.
+uv run --no-sync python -W error -m unittest tests.integration_tests.test_renderer.WebGL2RenderTests.test_solid_color_and_exact_dimensions -q
+----------------------------------------------------------------------
+Ran 1 test in 1.100s
+
+OK
+uv run --no-sync python -W error -m unittest discover -s tests/integration_tests -q -f
+----------------------------------------------------------------------
+Ran 108 tests in 217.795s
+
+OK

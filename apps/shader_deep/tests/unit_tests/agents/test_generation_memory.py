@@ -15,6 +15,7 @@ from langchain_core.exceptions import ModelConnectionError
 from PIL import Image
 
 from shader_deep.agents.generation.agent import _execute
+from shader_deep.agents.generation.middleware import GenerationContextMiddleware
 from shader_deep.domain.blackboard import add_result, add_target, add_task
 from shader_deep.domain.local_probe import VerifiedSnippet
 from shader_deep.domain.scene_planning import RiskProbe
@@ -35,6 +36,8 @@ from tests.unit_tests.fixtures._planning_fixture import planning_report
 from tests.unit_tests.workflows.test_upstream_review_criteria import scene_task
 
 if TYPE_CHECKING:
+    from langchain.agents.middleware import ModelRequest
+
     from shader_deep.agents.generation.tools.session import RenderSession
 
 CODE_A = BASE_CODE + "\n// memory-candidate-a"
@@ -279,6 +282,8 @@ class GenerationMemoryTests(GenerationFixture):
                 self.assertNotIn(point["candidate_id"], finishable(request))
                 return self.call("read_materials", {"items": [{"id": point["preview_material_id"]}]})
             self.assertIn("data:image/png;base64," + base64.b64encode(turning_png).decode(), memory_images(request))
+            recalled = _default_json(request, self.references["point"]["render_record_material_id"])
+            self.assertEqual(recalled["render"]["uniforms"], {"uX": 0.5})
             self.assertIn(self.references["point"]["candidate_id"], finishable(request))
             return self.finish(self.references["point"])
 
@@ -302,6 +307,43 @@ class GenerationMemoryTests(GenerationFixture):
             material = self.references[name]
             for key in ("code_material_id", "preview_material_id", "result_material_id", "render_record_material_id"):
                 self.assertEqual(index[material[key]]["source"]["operation"], "optimize_uniforms")
+        for field in ("preview_material_id", "render_record_material_id"):
+            with self.subTest(field=field):
+                self._assert_recalled_point_requires(result, field)
+
+    def _assert_recalled_point_requires(self, result: OptimizationResult, field: str) -> None:
+        self.requests.clear()
+        self.references.clear()
+        original = GenerationContextMiddleware._prepare
+
+        def strip(middleware: GenerationContextMiddleware, request: ModelRequest) -> ModelRequest:
+            prepared = original(middleware, request)
+            if "point" not in self.references:
+                return prepared
+            marker = f'"material_id": "{self.references["point"][field]}"'
+            for message in prepared.messages:
+                if not isinstance(message.content, list):
+                    continue
+                for i, block in enumerate(message.content):
+                    if isinstance(block, dict) and block.get("text", "").startswith("{" + marker):
+                        message.content.pop(i + 1)
+                        return prepared
+            msg = "预期的拐点材料未进入请求"
+            raise AssertionError(msg)
+
+        with (
+            patch("shader_deep.agents.generation.tools.render.WebGL2Renderer", _ParameterRenderer),
+            patch("shader_deep.agents.generation.tools.optimize.optimize_uniforms", return_value=result),
+            patch("shader_deep.workflows.generation._execute", wraps=_execute) as executed,
+            patch.object(GenerationContextMiddleware, "_prepare", strip),
+            self.assertRaisesRegex(ValueError, "生成请求"),
+        ):
+            run_generation(self.state, "G1", asset_root=self.root, options=self.options)
+        session = executed.call_args.args[0]
+        self.assertIn(self.references["winner"]["candidate_id"], session.presented)
+        self.assertNotIn(self.references["point"]["candidate_id"], session.presented)
+        self.assertIsNone(session.selected)
+        self.assertEqual(len(self.requests), 3)
 
     def test_planning_memory_rejects_reference_changed_after_capture(self) -> None:
         report = planning_report(self.root)

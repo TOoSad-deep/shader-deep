@@ -129,6 +129,10 @@
       promptField(mode),
       mode === "review" ? field("nr-review", "评审任务 JSON", '<textarea id="nr-review" rows="14" spellcheck="false" required></textarea><p class="tiny">可编辑范围、目标、六维检查项和局部像素区域。两张图片按这份标准独立评审。</p>') : "",
       mode === "glsl" ? "" : field("nr-name", "运行名称（可选）", '<input id="nr-name" maxlength="160">'),
+      mode === "workflow" ? '<details class="accordion"><summary>门禁设置（可选）</summary><div class="accordion-body">' +
+        '<label><input id="nr-strict-adoption" type="checkbox"> 严格采用。有差异、回归或缺证时填写人工采用理由。</label>' +
+        '<label><input id="nr-autonomous" type="checkbox"> 自主推进。在本次预算内执行可自动判断的步骤，交付仍由人确认。</label>' +
+        '</div></details>' : "",
       hasBudget ? '<details class="accordion"><summary>渲染条件与预算</summary><div class="accordion-body">' +
         (mode === "workflow" ? '<div class="field-grid-2">' +
           num("nr-scene-attempts", "每轮整图最多渲染次数", 1, "", "1", "默认 64") +
@@ -296,6 +300,8 @@
       if (input && input.value !== "") body[key] = input.valueAsNumber;
     }
     if (el("nr-memory")) body.visual_memory = el("nr-memory").checked;
+    if (el("nr-strict-adoption")?.checked) body.strict_adoption = true;
+    if (el("nr-autonomous")?.checked) body.autonomous = true;
     if (mode === "import") body.package_files = await packageInput();
     body.client_request_id = requestId ||= crypto.randomUUID();
     return body;

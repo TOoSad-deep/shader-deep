@@ -151,13 +151,15 @@ uv run --no-sync --env-file .env --with 'langgraph-cli[inmem]' \
 
 图模式逐节点执行准备原图、观察、规划、标准草拟、生成与渲染、独立评审、按需诊断和交付。两道门禁会返回当前状态等待人工提交下一次操作。对照、局部试验晋升和修订动作在各自的节点内调用对应业务流程。
 
-输出返回 `run_id`、`workflow` 和其中的 `revision`。可用 `{"operation":{"action":"inspect","run_id":"run-..."}}` 查看最新门禁和本地制品路径。审核制品后，用 `{"operation":{"action":"advance","run_id":"run-...","decision":{"action":"generate_scene","sketch_id":"S1","expected_revision":3}}}` 提交实际选定的方案与当前版本号。后续门禁沿用命令行的决策字段。制品保存在 `runs/studio/workflows/`。Studio 依赖本机服务，模型与追踪依照 `.env` 的目的地发送本次任务的数据。
+输出返回 `run_id`、`workflow` 和其中的 `revision`。可用 `{"operation":{"action":"inspect","run_id":"run-..."}}` 查看最新门禁和本地制品路径。审核制品后，用 `{"operation":{"action":"advance","run_id":"run-...","decision":{"action":"generate_scene","run_id":"run-...","sketch_id":"S1","expected_revision":3}}}` 提交实际选定的方案与当前版本号。后续门禁沿用命令行的决策字段。制品保存在 `runs/studio/workflows/`。Studio 依赖本机服务，模型与追踪依照 `.env` 的目的地发送本次任务的数据。
 
-阶段执行期间 `pending_stage` 表示正在处理的节点。若服务中断且该线程无法继续，可查看已保存的制品，或用最新 `revision` 提交 `archive` 归档此次运行。过期的门禁决定会被拒绝。
+阶段执行期间 `pending_stage` 表示正在处理的节点。若服务中断且该线程无法继续，可查看已保存的制品，或核对运行名和最新版本后提交 `archive` 归档此次运行。已登记决定的重放只返回原回执和当前进度，不能领取另一次提交的待执行节点。
 
 ## 运行
 
 ### 分阶段生成与验收
+
+新建完整工作流可选择 **严格采用** 和 **自主推进**。严格采用会在有视觉偏差、回归或证据不足时要求人记录采用理由。自主推进只执行已有证据与预算都支持的明确动作; 最终交付仍由人决定。工作台会显示停止原因, 可手动接手。已完成运行可通过 **继续探索** 捕获原代码、参数、预览、规划和评审, 在独立预算内尝试其他实现。默认运行仍沿用手动门禁。[工作流命令与策略](src/shader_deep/workflows/optimization_workflow/README.md) · [继续探索示例](src/shader_deep/workflows/optimization_workflow/EXPLORATION.md)
 
 从静态 PNG 启动带两道人工作业门禁的流程。入口先按正式评审的图像规则校验原图，通过后才开始观察。动画 PNG 请先选定要复现的一帧并导出为静态 PNG。第一次运行保存观察、方案及评审标准草案，并返回运行目录。
 
@@ -166,14 +168,20 @@ uv run --no-sync --env-file .env python -m shader_deep.cli.workflow \
   start reference.png "复现玻璃的层叠与边缘光"
 ```
 
-在第一道门禁核对观察和标准，明确选定一套方案。最小决策文件内容为 `{"action":"generate_scene","sketch_id":"S1"}`。可以提供 `criteria` 替换草案，也可以用 `run_probe` 批准一至两个局部试验，或用 `compare_plans` 并行比较两条路线。运行 `panel /path/to/run-directory` 可查看当前决策所需材料。
+在第一道门禁核对观察和标准，明确选定一套方案。所有门禁写操作都须带上审核时的运行名和版本，包括重试、重规划和归档。决策文件示例为 `{"action":"generate_scene","run_id":"run-example","expected_revision":10,"sketch_id":"S1"}`。可以提供 `criteria` 替换草案，也可以用 `run_probe` 批准一至两个局部试验，或用 `compare_plans` 并行比较两条路线。运行 `panel /path/to/run-directory` 可查看当前决策所需材料。
 
 ```sh
 uv run --no-sync --env-file .env python -m shader_deep.cli.workflow \
   advance /path/to/run-directory decision.json
 ```
 
-生成后用 `status /path/to/run-directory` 查看本轮候选、V2 评审及诊断。候选已经渲染、评审临时失败时，可在门禁 B 向 `advance` 提交 `{"action":"retry_review"}`。工作流在同一帧按原标准重新评审，使用剩余模型额度，无须再生成。其余动作包括 `accept`、`revise`、`reroute`、`rollback` 和 `archive`。整图 `accept` 交付最终文件。参数化候选同时交付基线 GLSL、实参记录及可直接运行的单文件 GLSL。局部 `accept` 把通过评审的片段送回整图。网页可通过「图片 → 分阶段生成与验收」执行同一流程。
+`advance` 的输出保留当前快照各字段，并另列 `decision_receipt`。其中 `result.revision` 和 `result.candidate_id` 指向这次决定结算时的版本和稿件。后续重放仍返回原结果。只读取快照时用 `status /path/to/run-directory` 查看本轮候选、V2 评审及诊断。首轮候选已经渲染、评审临时失败时，可在门禁 B 向 `advance` 提交 `{"action":"retry_review","run_id":"run-example","expected_revision":12,"candidate_id":"run-generation:C1"}`（示例值须替换为原门禁 `panel` 的运行名、版本和完整候选 ID）。工作流在同一帧按原标准重新评审，使用剩余模型额度，无须再生成。其余动作包括 `accept`、`revise`、`reroute`、`rollback` 和 `archive`。整图 `accept` 交付最终文件。参数化候选同时交付基线 GLSL、实参记录及可直接运行的单文件 GLSL。局部 `accept` 把通过评审的片段送回整图。网页可通过「图片 → 分阶段生成与验收」执行同一流程。
+
+更换方案时，普通纯色试画须在两边都有[独立求值依据](src/shader_deep/workflows/planning/README.md#纯色试画的独立依据)才能复用。新增底层取样或依据不明时，工作流跳过旧片段，仍可继续生成整图。
+
+从已评整图发起同帧修订时，门禁 B 区分起点 B 和新稿 C。点击稿件切换预览，查看相对上一步和本轮起点的变化、留待复核的成员及推荐理由。新稿未评完时可重试 C 或保留 B。两稿评完可选其中一稿交付。CLI 提交修订后的重评或保留决定时，使用 `panel` 返回的运行名、候选 ID 和版本号。旧决定可用 `preview-decision RUN_DIR DECISION.json` 只读对照，不会自动补选当前候选。详见[跨轮修订、保护与模式](src/shader_deep/workflows/optimization_workflow/README.md#跨轮修订保护与模式)。
+
+新工作流默认检查实际变化、允许直接修改上轮已评源码。视觉推荐默认仅展示，匿名复核默认关闭。试点设置在创建工作流时固定。默认 `observe` 把对照结果写入[独立评估档案](src/shader_deep/workflows/optimization_workflow/README.md#逐项比较与旁路归档)，不使用行动预算复核。可用 `SHADER_DEEP_OBSERVE_COMPARISON=0` 创建同版本的无旁路对照组。真实模型的视觉改善需要另做盲评，当前验证范围见[实施与核验记录](docs/work-items/visual-revision-design-20261214.md#9-实施与核验记录)。
 
 流程默认最多 4 个大轮次，每轮整图生成最多尝试 64 次渲染。整条流程共用 100 次逻辑模型调用和 256,000 个输出 token。网页「新建运行 → 渲染条件与预算」可调整这些额度。CLI 可用 `--max-scene-attempts`、`--max-model-calls` 和 `--max-output-tokens` 分别指定渲染次数与两项总预算。若要限制输入与输出总和，同时指定 `--max-total-tokens` 和部署中所有参与模型的最大单请求上下文容量 `--model-context-tokens`。工作流生成默认使用按需视觉记忆，可在 `start` 时传 `--no-visual-memory` 关闭。像素误差用于参数搜索和回归保护，最终整图仍由人工确认。实现及验证记录见[流程优化实施](docs/work-items/workflow-optimization-implementation-20261125.md)。
 
@@ -192,6 +200,10 @@ make web
 - **自由画布**。选择模板或连接节点, 为参考节点上传 PNG, 执行整图或选中节点及其依赖。节点显示本次实际输出的文件。历史、停止与 GLSL 沙盒使用同一服务。
 - **评测中心**。从基准题库选题组成批次, 在工作台处理各题的门禁, 再依据评测标准填写判分理由。能力矩阵按已判题目计算。题库使用仓库中的 [shader_effects_v0](benchmarks/README.md) 清单。配套媒体需要单独准备。可通过 `SHADER_DEEP_BENCHMARK_DIR` 指向完整清单目录, 媒体放在清单约定的位置。
 - **GLSL 沙盒**。输入代码或打开真实候选, 在浏览器中编译和调参, 比较参考图并导出 PNG、GLSL 和参数。同一标签页刷新后可恢复代码、参数和本地参考图；小图按预览区放大, 取样与导出使用原始尺寸。像素对照分别列出 RGB 和透明度误差。带回工作台的修订建议需在原任务中提交。
+
+**工作流升级提示**　新运行使用 v2 快照。所有人工门禁写入均需携带原运行名和查看时的版本，涉及候选的动作还要指明原对象。工作台会随当前表单提交这些信息。旧运行可查阅，继续前需要独立核对来源并显式迁移。详见[门禁和恢复](src/shader_deep/workflows/optimization_workflow/README.md#快照版本与恢复)与[路线 A 实施记录](docs/work-items/architecture-round3-implementation-20261215.md)。
+
+完整工作流默认由人工在门禁 A 选择方案, 在门禁 B 确认交付。「新建运行」的「门禁设置」可分别开启严格采用和自主推进。有差异、回归或缺证时, 严格采用要求填写理由。自主推进复用本次预算, 在需要人工选择时暂停, 可通过右栏请求停止。完成正式交付后, 可从原运行右栏继续探索, 为新任务选择画法关系、方案、意图和预算。原交付仍可独立查看和下载。
 
 工作台将任务写入 `runs/web/web-*/`, 画布和评测分别使用同一输出目录下的 `canvas/` 和 `bench-batches/`。重新打开相同输出目录会恢复带索引的历史, 可继续已保存的门禁。服务意外中断后仍在工作的原子进程显示为「等待原进程退出」, 此时不会启动另一项工作台任务。原进程退出后, 缺少确认记录的结果标记为中断, 需要用户决定是否重新运行。旧任务缺少索引时, 可通过「新建运行」导入已发布的观察包或规划包。关闭浏览器后服务继续工作, 终端 Ctrl+C 会停止当前服务管理的执行。工作台和评测共用一个执行名额。画布另有一个运行名额, 同一画布内最多并行两个依赖已满足的节点。不同工作台服务需要独立的输出目录。
 
@@ -390,6 +402,8 @@ if planned.report_dir is not None:
 ```
 
 `run_generation_from_planning` 的 `options=None` 继承规划尺寸与时间。显式传入完整 `GenerationOptions` 时，渲染字段按该对象执行。调用方调整预算时，可基于规划条件构造新的完整选项。
+
+替换整图合成正文的备选需要完整层序、取样阶段与依据。旧包缺少这些材料时，工作台在门禁 A 展示原文和待填项。独立生成可传 `--composition-confirmation 确认.json`，也可以重新规划。字段与 Python 示例见[合成依赖说明](src/shader_deep/workflows/planning/README.md#合成依赖确认)。
 
 ### 工具、规则与交付
 
@@ -651,6 +665,26 @@ if outcome.selected_candidate is not None:
 提示词要求先渲染, 再对照真实预览进行修正或结束。候选选择只结束当前生成任务, 不修改原任务的基线, 也不自动建立全局采用或用户接受记录。
 
 未绑定报告的任务沿用上述 Context Builder 入口. 报告生成由公开 `run_generation_from_report` 统一准备, 内部每轮复用固定原图、有效方案和基线材料, 并刷新候选与错误; 不把带报告绑定的任务直接交给旧 `run_generation`. 当前分析在 `agents/analysis/` 为单个观察角色构造固定材料与受限工具. 原生分析接受 SDK 的上下文摘要与工具输出外置; 生成不额外调用摘要模型, 保留有限轮数下的完整有效历史. 独立视觉评审通过 `run_review` 接收固定双图和任务标准, 使用专用上下文发布评审包.
+
+## 母版复用试点对照
+
+先按[试点评测设计](docs/work-items/scene-template-reuse-design-20261210.md)冻结盲评表。在应用目录使用已配置的模型和可运行 Chromium 的环境执行:
+
+```sh
+uv run --no-sync --env-file .env python -m scripts.template_reuse_pilot snapshot runs/template-reuse-pilot
+uv run --no-sync --env-file .env python -m scripts.template_reuse_pilot start runs/template-reuse-pilot
+uv run --no-sync --env-file .env python -m scripts.template_reuse_pilot advance runs/template-reuse-pilot --select-default
+```
+
+默认对两张卡片题分别运行中性和原题要求, 对照固定原版提交与新建实验时的试点源码。可用 `--variant`、`--case`、`--prompt` 缩小运行范围。门禁 A 通过 `--select-default` 统一选择已完成的 S1 默认方案并冻结该次工作流生成的评审标准。仍有待裁定的观察争议、方案受阻或标准准备失败时, 保留该单元的状态。运行停在正式评审或受阻处, 交付仍需人工决定。每个单元保存输入与源码摘要、工作流制品、实验门禁决定和状态。可用 `run --select-default` 连续执行两个阶段。候选已渲染但缺正式评审时, 可用 `retry-review` 加单个单元选择参数, 原样复评一次。需要从头重跑时, 使用 `--repeat` 建立独立运行。
+
+`plan` 可以给两个版本相同的正式观察包, 需指定 `--observation`、单个 `--case` 和单种 `--prompt`。共用的观察包须能由基线读取。预留图片可用 `--png`、自定义 `--case` 和 `--prompt neutral` 接入, 可选 `--request` 覆盖默认中性要求。
+
+## 第三轮离线验收
+
+在应用目录运行 `uv run --no-sync python -m scripts.round3_evaluation --schema` 查看当前源码、评测器、依赖锁摘要与数据合同。按[第三轮证据核查说明](docs/round3-evaluation.md)分别登记工程回归、固定稿推荐、双臂执行、三臂生成或自主等路径。未登记组不产生名额。旧 `scripts/visual_revision_evaluation.py` 保留历史数字供诊断，不能签发第三轮结论。
+
+完全相同的 PNG 获单侧优胜时，配对记为争议，等待复核。自主、人工指定、试画和直接整图四组最多报告到达覆盖 `reached_only`。各阶段到达率、完成率、停因与有效提名分开统计。
 
 ## 开发检查
 
